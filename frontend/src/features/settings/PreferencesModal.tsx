@@ -61,6 +61,8 @@ export function PreferencesModal({
       ) {
         return
       }
+      // A dialog opened from inside the modal (portal on the body) closes first
+      if (event.target instanceof Element && event.target.closest('[aria-modal="true"]')) return
       event.stopPropagation()
       event.stopImmediatePropagation()
       event.preventDefault()
@@ -75,6 +77,8 @@ export function PreferencesModal({
   if (!open) return null
 
   function handleDialogKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    // React events also bubble out of portals: a dialog opened from here handles its own Escape
+    if (event.target instanceof Node && !dialogRef.current?.contains(event.target)) return
     if (event.key === 'Escape') {
       event.stopPropagation()
       event.preventDefault()

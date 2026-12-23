@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { ApiError } from '../api/errors'
 import { redactDiagnosticText } from '../lib/redactDiagnostic'
 import { copyTextToClipboard } from '../utils/clipboard'
+import { ProtectedSurface } from './ProtectedSurface'
 
 export type AppErrorBoundaryProps = {
   children: ReactNode
@@ -248,7 +249,7 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
           : 'O serviço local do Orin está temporariamente indisponível. Aguarde alguns instantes e tente novamente.'
 
       return (
-        <main style={containerStyle}>
+        <ProtectedSurface as="main" style={containerStyle}>
           <section
             style={cardStyle}
             role="status"
@@ -274,7 +275,7 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
               )}
             </div>
           </section>
-        </main>
+        </ProtectedSurface>
       )
     }
 
@@ -284,7 +285,7 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
         : 'Não foi possível exibir esta tela'
 
     return (
-      <main style={containerStyle}>
+      <ProtectedSurface as="main" style={containerStyle}>
         <section
           style={cardStyle}
           role="alert"
@@ -323,7 +324,7 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
             </p>
           )}
         </section>
-      </main>
+      </ProtectedSurface>
     )
   }
 }

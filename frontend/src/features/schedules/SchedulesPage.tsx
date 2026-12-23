@@ -29,6 +29,7 @@ import {
   type ScheduleRun,
 } from '../../api/schedules'
 import { Brand } from '../../components/Brand'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { resetSettingsBadgeCache } from '../settings/useSettingsBadges'
 import { sortSchedulesByBand } from './scheduleBands'
 import './schedules.css'
@@ -167,6 +168,7 @@ function parseSelectionKey(value: string): { provider: string; modelId: string }
 
 export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
   const client = useMemo(() => createBrowserApiClient(), [])
+  const protectedAutonomy = useProtectedSurface()
   const [items, setItems] = useState<ScheduledChat[]>([])
   const [projects, setProjects] = useState<Project[]>([])
   const [availableModels, setAvailableModels] = useState<ProviderModel[]>([])
@@ -816,7 +818,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={4} className="schedules-table__empty" data-testid="schedules-empty-state">
+                  <td colSpan={4} className="schedules-table__empty" data-testid="schedules-empty-state" data-theme-empty-state="schedules">
                     {searchQuery.trim()
                       ? 'Nenhuma ação corresponde à busca atual.'
                       : activeTab === 'active'
@@ -1061,7 +1063,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
             )}
 
             {(!editingId || (editingItem !== null && !editingItem.byAgent)) && (
-              <div className="schedules-drawer__field" data-testid="schedule-full-autonomy-section">
+              <div className="schedules-drawer__field" data-testid="schedule-full-autonomy-section" {...protectedAutonomy}>
                 <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
                   <input
                     type="checkbox"

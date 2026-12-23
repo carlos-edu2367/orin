@@ -24,6 +24,23 @@ test('buildOrinPcWindowOptions enforces secure webPreferences matching main wind
   assert.equal(opts.webPreferences.nodeIntegration, false)
   assert.equal(opts.webPreferences.sandbox, true)
   assert.equal(opts.icon, '/app/icon.png')
+  assert.equal(opts.backgroundColor, '#101014')
+})
+
+test('buildOrinPcWindowOptions accepts valid backgroundColor and falls back on invalid values', () => {
+  const themed = buildOrinPcWindowOptions({
+    preloadPath: '/app/preload.cjs',
+    iconPath: '/app/icon.png',
+    backgroundColor: '#FAF9F6',
+  })
+  assert.equal(themed.backgroundColor, '#faf9f6')
+
+  const fallback = buildOrinPcWindowOptions({
+    preloadPath: '/app/preload.cjs',
+    iconPath: '/app/icon.png',
+    backgroundColor: 'not-a-color',
+  })
+  assert.equal(fallback.backgroundColor, '#101014')
 })
 
 test('createOrinPcWindowController reuses single window, focuses if minimized, and recreates after close', async () => {

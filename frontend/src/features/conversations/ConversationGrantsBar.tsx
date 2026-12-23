@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ConversationPermissionGrant } from '../../api/conversations'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import './conversationGrantsBar.css'
 
 export interface ConversationGrantsBarProps {
@@ -8,6 +9,7 @@ export interface ConversationGrantsBarProps {
 }
 
 export function ConversationGrantsBar({ grants, onRevoke }: ConversationGrantsBarProps) {
+  const protectedSurface = useProtectedSurface()
   const [revokingId, setRevokingId] = useState<string | null>(null)
 
   if (grants.length === 0) return null
@@ -28,6 +30,7 @@ export function ConversationGrantsBar({ grants, onRevoke }: ConversationGrantsBa
       data-testid="conversation-grants-bar"
       role="region"
       aria-label="Permissões ativas nesta conversa"
+      {...protectedSurface}
     >
       <span className="conversation-grants-bar__label">Permitido nesta conversa:</span>
       <ul className="conversation-grants-bar__list">

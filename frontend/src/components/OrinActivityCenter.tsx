@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { OrinProtectedSeal, useProtectedSurface } from './ProtectedSurface'
 import { createBrowserApiClient, type ApiClient } from '../api/client'
 import { ApiError } from '../api/errors'
 import { isKeyboardCaptureEvent } from '../features/keybindings/keyboardCapture'
@@ -35,9 +36,10 @@ import { oneRowPerAttempt, type AuditAttemptRow } from '../lib/auditRows'
 import { notifySystem, type SystemNotice } from '../features/notifications/systemNotify'
 import { hasPendingApprovalOnActiveScreen } from '../features/notifications/pendingAttention'
 import {
-  createGlobalEventsClient,
   isPulseGlobalEventKind,
+  subscribeGlobalEvents,
 } from '../features/realtime/globalEventsClient'
+import { useSession } from '../app/useSession'
 import { getCodeModeSettings } from '../api/codeMode'
 import { emitPulseUpdatedEvent } from '../features/pulse/pulseNavigation'
 import {
@@ -583,7 +585,10 @@ export function OrinActivityCenter({
   className,
   onApprovalResolved,
 }: OrinActivityCenterProps) {
+  const protectedPopover = useProtectedSurface({ position: 'preserve', zIndex: 'preserve' })
   const apiClient = useMemo(() => client ?? createBrowserApiClient(), [client])
+  const session = useSession()
+  const sessionUserKey = session.mode === 'local' ? 'local-user' : (session.user?.userId ?? null)
   const navigate = useNavigate()
   const { primaryPulse } = usePulseLive()
   const primaryPulseIdentity = useMemo(
@@ -1113,11 +1118,13 @@ export function OrinActivityCenter({
     }
 
     void refreshActivityCenter()
-    const globalEvents = createGlobalEventsClient({
+    const unsubscribeGlobalEvents = subscribeGlobalEvents({
       client: apiClient,
+      sessionUserKey,
       pollIntervalMs: POLL_INTERVAL_MS,
       onEvent: (event) => {
         if (!mountedRef.current) return
+        if (event.kind === 'theme.changed') return
         if (isPulseGlobalEventKind(event.kind)) {
           emitPulseUpdatedEvent(event)
           if (
@@ -1168,7 +1175,7 @@ export function OrinActivityCenter({
     return () => {
       mountedRef.current = false
       clearScheduledRefresh()
-      globalEvents.stop()
+      unsubscribeGlobalEvents()
       if (coalesceTimerRef.current !== null) {
         window.clearTimeout(coalesceTimerRef.current)
         coalesceTimerRef.current = null
@@ -1180,7 +1187,7 @@ export function OrinActivityCenter({
       window.removeEventListener('orin:projects-updated', handleRefreshEvent)
       window.removeEventListener('orin:activity-center-refresh', handleRefreshEvent)
     }
-  }, [apiClient, refreshActivityCenter])
+  }, [apiClient, refreshActivityCenter, sessionUserKey])
 
   useEffect(() => {
     if (!open) return
@@ -1498,6 +1505,7 @@ export function OrinActivityCenter({
           data-testid="orin-activity-center-popover"
           role="dialog"
           aria-label="Central de atividades e aprovações do Orin"
+          {...protectedPopover}
         >
           <header className="orin-activity-center__header">
             <div className="orin-activity-center__header-titles">
@@ -1508,6 +1516,7 @@ export function OrinActivityCenter({
                   : 'Tudo em dia'}
               </span>
             </div>
+            <OrinProtectedSeal />
             {unreadUpdates.length > 0 && (
               <button
                 type="button"

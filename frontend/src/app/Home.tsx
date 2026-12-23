@@ -558,7 +558,7 @@ export function Home({ client, bootstrap }: HomeProps) {
       )}
 
       <section className="home__stage" data-testid="home-submit-state" data-submitting={submitting}>
-        <div className="home__hero">
+        <div className="home__hero" data-theme-slot="home-hero">
           <div
             className="home__hero-mascot"
             data-testid="home-hero-mascot"

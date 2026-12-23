@@ -46,6 +46,10 @@ datas += [
     (str(ROOT / "src" / "agentos" / "live_voice" / "workers"), "agentos/live_voice/workers"),
     # Orin PC provisioning scripts, wsl.conf, agent, Chromium wrapper, VS Code extension, and XFCE defaults.
     (str(ROOT / "src" / "agentos" / "orin_pc" / "assets"), "agentos/orin_pc/assets"),
+    # Theme contract JSON files (schema, tokens, parts) loaded at runtime by themes models & css_filter.
+    (str(ROOT / "src" / "agentos" / "themes" / "contract"), "agentos/themes/contract"),
+    # Example themes of the gallery (theme.json, images, fonts and their licenses).
+    (str(ROOT / "src" / "agentos" / "themes" / "presets"), "agentos/themes/presets"),
 ]
 binaries = collect_dynamic_libs("pypdfium2")
 # ripgrep for Grep: required in packaged builds (see packaging/vendor/ripgrep/README.md).
@@ -62,6 +66,9 @@ a = Analysis(
         "uvicorn.logging", "uvicorn.loops.auto", "uvicorn.protocols.http.auto",
         "websockets", "websockets.asyncio", "websockets.asyncio.client",
         *collect_submodules("websockets"),
+        # tinycss2 is lazy-imported by agentos.themes.css_filter and depends on webencodings.
+        "tinycss2", *collect_submodules("tinycss2"),
+        "webencodings", *collect_submodules("webencodings"),
         # Child services are imported from their string entrypoints only after
         # the frozen launcher re-executes itself.
         "agentos.api.asgi", "agentos.workers.publisher", "agentos.workers.scheduler",

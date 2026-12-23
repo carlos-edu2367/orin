@@ -42,7 +42,7 @@
   gap: 8px;
   padding: 4px 8px 6px;
   margin-bottom: 4px;
-  border-bottom: 1px solid var(--orin-border-subtle, var(--line));
+  border-bottom: var(--orin-border-w) solid var(--orin-border-subtle, var(--line));
 }
 
 .effort-picker__title {

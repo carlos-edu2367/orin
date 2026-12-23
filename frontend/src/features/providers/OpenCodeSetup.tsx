@@ -1,5 +1,6 @@
 import type { FormEvent } from 'react'
 import type { BrowserSessionBootstrap } from '../../api/browserSession'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import type { ProviderActionState } from './useProviderState'
 
 export function OpenCodeSetup({
@@ -35,10 +36,11 @@ export function OpenCodeSetup({
   onBaseUrlChange: (value: string) => void
   onEnabledChange: (value: boolean) => void
 }) {
+  const protectedSurface = useProtectedSurface()
   const cloud = mode === 'cloud'
   const unavailable = bootstrap.status === 'missing_csrf'
   return (
-    <form className="ollama-flow" onSubmit={onSave}>
+    <form className="ollama-flow" onSubmit={onSave} {...protectedSurface}>
       <section className="ollama-flow__overview">
         <div className="ollama-flow__overview-copy">
           <p className="ollama-flow__kicker">CONEXÃO OPENCODE</p>

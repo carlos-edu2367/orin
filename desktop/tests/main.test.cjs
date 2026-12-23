@@ -62,6 +62,8 @@ function runMainScenario(fn) {
       this.id = nextWebContentsId++
       this.sent = []
       this.currentUrl = SPLASH_URL
+      this.mainFrame = { url: SPLASH_URL, parent: null }
+      this.mainFrame.top = this.mainFrame
       this.windowOpenHandler = null
       this.backgroundThrottlingCalls = []
     }
@@ -87,6 +89,8 @@ function runMainScenario(fn) {
       this.showCalls = 0
       this.restoreCalls = 0
       this.focusCalls = 0
+      this.backgroundColorCalls = []
+      this.titleBarOverlayCalls = []
       if (!createdWindow) createdWindow = this
       createdWindows.push(this)
     }
@@ -102,6 +106,8 @@ function runMainScenario(fn) {
     setAlwaysOnTop() {}
     setTitle() {}
     setOverlayIcon() {}
+    setBackgroundColor(color) { this.backgroundColorCalls.push(color) }
+    setTitleBarOverlay(overlay) { this.titleBarOverlayCalls.push(overlay) }
     flashFrame() {}
     destroy() {
       if (this._destroyed) return
@@ -110,12 +116,15 @@ function runMainScenario(fn) {
     }
     async loadFile(filePath) {
       this.loadFileCalls.push(filePath)
-      this.webContents.currentUrl = pathToFileURL(filePath).href
+      const url = pathToFileURL(filePath).href
+      this.webContents.currentUrl = url
+      this.webContents.mainFrame.url = url
     }
     async loadURL(url) {
       this.loadURLCalls.push(url)
       await loadURLHook(url, this)
       this.webContents.currentUrl = url
+      this.webContents.mainFrame.url = url
     }
     reload() {
       this.reloadCalls += 1
@@ -979,4 +988,307 @@ test('main.cjs isolates configureWindowsGpuSwitches errors from autoplay-policy 
       delete require.cache[GPU_FLAGS_CJS]
     }
   }
+})
+
+test('desktop:set-window-theme enforces main window main frame on app origin and strict payload validation', async () => {
+  await runMainScenario(async (ctx) => {
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+
+    const setWindowTheme = ctx.ipcHandlers.get('desktop:set-window-theme')
+    const openOrinPc = ctx.ipcHandlers.get('desktop:open-orin-pc-window')
+    assert.equal(typeof setWindowTheme, 'function')
+
+    const mainWin = ctx.getWindow()
+    assert.equal(mainWin.opts.backgroundColor, '#101014')
+    assert.deepEqual(mainWin.opts.titleBarOverlay, {
+      color: '#00000000',
+      symbolColor: '#f4f3f8',
+      height: 40,
+    })
+
+    const mainEvent = {
+      sender: mainWin.webContents,
+      senderFrame: mainWin.webContents.mainFrame,
+    }
+    assert.equal(await openOrinPc(mainEvent), true)
+    const pcWin = ctx.getWindows()[1]
+    const pcEvent = {
+      sender: pcWin.webContents,
+      senderFrame: pcWin.webContents.mainFrame,
+    }
+
+    const prefsPath = path.join(ctx.tmpDir, 'orin-preferences.json')
+    const validTheme = { background: '#faf9f6', symbol: '#18181b' }
+
+    // Rejects splash, external origin, subframe/iframe, and Orin PC window
+    assert.equal(await setWindowTheme({ sender: mainWin.webContents, senderFrame: { url: SPLASH_URL, parent: null } }, validTheme), false)
+    assert.equal(await setWindowTheme({ sender: mainWin.webContents, senderFrame: { url: 'https://evil.example/', parent: null } }, validTheme), false)
+    const iframeFrame = {
+      url: 'http://127.0.0.1:49200/embed',
+      parent: mainWin.webContents.mainFrame,
+      top: mainWin.webContents.mainFrame,
+    }
+    assert.equal(await setWindowTheme({ sender: mainWin.webContents, senderFrame: iframeFrame }, validTheme), false)
+    assert.equal(await setWindowTheme(pcEvent, validTheme), false)
+
+    // Rejects malformed payloads without changing window or writing preferences
+    const badPayloads = [
+      undefined,
+      '#112233',
+      { background: '#fff', symbol: '#000' },
+      { background: '#112233\n', symbol: '#445566' },
+      { background: '#112233', symbol: '#445566', extra: true },
+      ['#112233', '#445566'],
+    ]
+    for (const bad of badPayloads) {
+      assert.equal(await setWindowTheme(mainEvent, bad), false)
+    }
+
+    assert.deepEqual(mainWin.backgroundColorCalls, [])
+    assert.deepEqual(mainWin.titleBarOverlayCalls, [])
+    assert.deepEqual(pcWin.backgroundColorCalls, [])
+    assert.equal(fs.existsSync(prefsPath), false)
+  })
+})
+
+test('desktop:set-window-theme updates main and Orin PC windows, persists across reopen, skips no-op writes, and guards set-preferences', async () => {
+  let savedPrefsContent = null
+
+  await runMainScenario(async (ctx) => {
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+
+    const setWindowTheme = ctx.ipcHandlers.get('desktop:set-window-theme')
+    const setPreferences = ctx.ipcHandlers.get('desktop:set-preferences')
+    const openOrinPc = ctx.ipcHandlers.get('desktop:open-orin-pc-window')
+
+    const mainWin = ctx.getWindow()
+    const mainEvent = {
+      sender: mainWin.webContents,
+      senderFrame: mainWin.webContents.mainFrame,
+    }
+
+    assert.equal(await openOrinPc(mainEvent), true)
+    const pcWin = ctx.getWindows()[1]
+    assert.equal(pcWin.opts.backgroundColor, '#101014')
+
+    const fsp = require('node:fs/promises')
+    const origRename = fsp.rename
+    const prefsPath = path.join(ctx.tmpDir, 'orin-preferences.json')
+    let prefWrites = 0
+    fsp.rename = async function (src, dest, ...rest) {
+      if (path.resolve(String(dest)) === path.resolve(prefsPath)) {
+        assert.notEqual(path.resolve(String(src)), path.resolve(prefsPath))
+        prefWrites += 1
+      }
+      return origRename.call(this, src, dest, ...rest)
+    }
+
+    try {
+      // Null when already default does not rewrite file
+      assert.equal(await setWindowTheme(mainEvent, null), true)
+      assert.equal(prefWrites, 0)
+
+      // Applying custom theme updates main window, overlay, Orin PC window and persists once
+      assert.equal(await setWindowTheme(mainEvent, { background: '#FAF9F6', symbol: '#18181B' }), true)
+      assert.equal(prefWrites, 1)
+      assert.equal(mainWin.backgroundColorCalls.at(-1), '#faf9f6')
+      assert.deepEqual(mainWin.titleBarOverlayCalls.at(-1), {
+        color: '#00000000',
+        symbolColor: '#18181b',
+        height: 40,
+      })
+      assert.equal(pcWin.backgroundColorCalls.at(-1), '#faf9f6')
+
+      // Repeating same theme (different casing) does NOT rewrite preferences file
+      assert.equal(await setWindowTheme(mainEvent, { background: '#faf9f6', symbol: '#18181b' }), true)
+      assert.equal(prefWrites, 1)
+
+      // Closing and reopening Orin PC window creates it with the active background color
+      pcWin.destroy()
+      assert.equal(await openOrinPc(mainEvent), true)
+      const pcWin2 = ctx.getWindows()[2]
+      assert.equal(pcWin2.opts.backgroundColor, '#faf9f6')
+
+      // desktop:set-preferences must preserve windowTheme and ignore any injected/erased windowTheme
+      await setPreferences(mainEvent, { closeBehavior: 'background', windowTheme: null })
+      assert.equal(prefWrites, 2)
+      const storedAfterPref = JSON.parse(fs.readFileSync(prefsPath, 'utf8'))
+      assert.deepEqual(storedAfterPref, {
+        closeBehavior: 'background',
+        windowTheme: { background: '#faf9f6', symbol: '#18181b' },
+      })
+
+      await setPreferences(mainEvent, {
+        closeBehavior: 'background',
+        windowTheme: { background: '#000000', symbol: '#ffffff' },
+      })
+      assert.equal(prefWrites, 2)
+      assert.deepEqual(JSON.parse(fs.readFileSync(prefsPath, 'utf8')), storedAfterPref)
+
+      savedPrefsContent = fs.readFileSync(prefsPath, 'utf8')
+
+      // Resetting with null restores defaults on both windows and persists once
+      assert.equal(await setWindowTheme(mainEvent, null), true)
+      assert.equal(prefWrites, 3)
+      assert.equal(mainWin.backgroundColorCalls.at(-1), '#101014')
+      assert.deepEqual(mainWin.titleBarOverlayCalls.at(-1), {
+        color: '#00000000',
+        symbolColor: '#f4f3f8',
+        height: 40,
+      })
+      assert.equal(pcWin2.backgroundColorCalls.at(-1), '#101014')
+
+      // Repeating null does not rewrite
+      assert.equal(await setWindowTheme(mainEvent, null), true)
+      assert.equal(prefWrites, 3)
+    } finally {
+      fsp.rename = origRename
+    }
+  })
+
+  // Next launch restores saved backgroundColor and symbolColor before first paint
+  await runMainScenario(async (ctx) => {
+    fs.writeFileSync(path.join(ctx.tmpDir, 'orin-preferences.json'), savedPrefsContent, 'utf8')
+    await ctx.boot()
+    const mainWin = ctx.getWindow()
+    assert.equal(mainWin.opts.backgroundColor, '#faf9f6')
+    assert.deepEqual(mainWin.opts.titleBarOverlay, {
+      color: '#00000000',
+      symbolColor: '#18181b',
+      height: 40,
+    })
+  })
+})
+
+test('corrupt or invalid stored windowTheme falls back to default colors on startup', async () => {
+  await runMainScenario(async (ctx) => {
+    fs.writeFileSync(path.join(ctx.tmpDir, 'orin-preferences.json'), '{not-valid-json', 'utf8')
+    await ctx.boot()
+    const mainWin = ctx.getWindow()
+    assert.equal(mainWin.opts.backgroundColor, '#101014')
+    assert.deepEqual(mainWin.opts.titleBarOverlay, {
+      color: '#00000000',
+      symbolColor: '#f4f3f8',
+      height: 40,
+    })
+  })
+
+  await runMainScenario(async (ctx) => {
+    fs.writeFileSync(
+      path.join(ctx.tmpDir, 'orin-preferences.json'),
+      JSON.stringify({ closeBehavior: 'quit', windowTheme: { background: '#fff', symbol: 'bad' } }),
+      'utf8',
+    )
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+    const getPreferences = ctx.ipcHandlers.get('desktop:get-preferences')
+    const mainWin = ctx.getWindow()
+    assert.equal(mainWin.opts.backgroundColor, '#101014')
+    assert.deepEqual(mainWin.opts.titleBarOverlay, {
+      color: '#00000000',
+      symbolColor: '#f4f3f8',
+      height: 40,
+    })
+    assert.deepEqual(
+      await getPreferences({ senderFrame: mainWin.webContents.mainFrame }),
+      { closeBehavior: 'quit' },
+    )
+  })
+})
+
+test('desktop:set-window-theme tolerates platforms without overlay/background methods and destroyed windows', async () => {
+  await runMainScenario(async (ctx) => {
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+    const setWindowTheme = ctx.ipcHandlers.get('desktop:set-window-theme')
+    const mainWin = ctx.getWindow()
+    const mainEvent = {
+      sender: mainWin.webContents,
+      senderFrame: mainWin.webContents.mainFrame,
+    }
+
+    mainWin.setTitleBarOverlay = undefined
+    mainWin.setBackgroundColor = () => { throw new Error('unsupported') }
+    assert.equal(await setWindowTheme(mainEvent, { background: '#112233', symbol: '#ddeeff' }), true)
+
+    mainWin.destroy()
+    assert.equal(await setWindowTheme(mainEvent, { background: '#223344', symbol: '#ccddee' }), false)
+  })
+})
+
+test('preferences writes are atomic (temp + rename) and serialized under concurrent calls', async () => {
+  await runMainScenario(async (ctx) => {
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+    const setWindowTheme = ctx.ipcHandlers.get('desktop:set-window-theme')
+    const setPreferences = ctx.ipcHandlers.get('desktop:set-preferences')
+    const mainWin = ctx.getWindow()
+    const mainEvent = {
+      sender: mainWin.webContents,
+      senderFrame: mainWin.webContents.mainFrame,
+    }
+
+    const fsp = require('node:fs/promises')
+    const origWriteFile = fsp.writeFile
+    const origRename = fsp.rename
+    const prefsPath = path.join(ctx.tmpDir, 'orin-preferences.json')
+    let inFlight = 0
+    let maxConcurrent = 0
+    let writeIndex = 0
+    const renameTargets = []
+
+    fsp.writeFile = async function (target, data, ...rest) {
+      const targetStr = String(target)
+      if (path.dirname(path.resolve(targetStr)) === path.resolve(ctx.tmpDir) && targetStr.includes('orin-preferences.json')) {
+        assert.notEqual(path.resolve(targetStr), path.resolve(prefsPath), 'preferences must be written to temp file before rename')
+        inFlight += 1
+        maxConcurrent = Math.max(maxConcurrent, inFlight)
+        const myIdx = writeIndex++
+        // Delay earlier write longer than later writes to expose any missing serialization
+        await new Promise((r) => setTimeout(r, myIdx === 0 ? 40 : 5))
+        try {
+          return await origWriteFile.call(this, target, data, ...rest)
+        } finally {
+          inFlight -= 1
+        }
+      }
+      return origWriteFile.call(this, target, data, ...rest)
+    }
+
+    fsp.rename = async function (src, dest, ...rest) {
+      if (path.resolve(String(dest)) === path.resolve(prefsPath)) {
+        renameTargets.push({ src: String(src), dest: String(dest) })
+      }
+      return origRename.call(this, src, dest, ...rest)
+    }
+
+    try {
+      await Promise.all([
+        setWindowTheme(mainEvent, { background: '#111111', symbol: '#eeeeee' }),
+        setPreferences(mainEvent, { closeBehavior: 'quit' }),
+        setWindowTheme(mainEvent, { background: '#223344', symbol: '#ddeeff' }),
+      ])
+
+      assert.equal(maxConcurrent, 1, 'preference writes must be serialized')
+      assert.ok(renameTargets.length >= 1, 'preferences must be persisted via atomic rename')
+      const stored = JSON.parse(fs.readFileSync(prefsPath, 'utf8'))
+      assert.deepEqual(stored, {
+        closeBehavior: 'quit',
+        windowTheme: { background: '#223344', symbol: '#ddeeff' },
+      })
+      // No leftover .tmp files
+      const leftovers = fs.readdirSync(ctx.tmpDir).filter((name) => name.startsWith('orin-preferences.json.'))
+      assert.deepEqual(leftovers, [])
+    } finally {
+      fsp.writeFile = origWriteFile
+      fsp.rename = origRename
+    }
+  })
 })

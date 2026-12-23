@@ -22,9 +22,9 @@
   flex-direction: column;
   width: min(640px, 100%);
   max-height: 100%;
-  border-radius: var(--orin-radius-sheet);
+  border-radius: var(--orin-part-modal-radius, var(--orin-radius-sheet));
   overflow: hidden;
-  color: var(--orin-text-primary);
+  color: var(--orin-part-modal-color, var(--orin-text-primary));
   outline: none;
 }
 
@@ -34,7 +34,7 @@
   justify-content: space-between;
   gap: 14px;
   padding: 18px 20px 14px;
-  border-bottom: 1px solid var(--orin-glass-border);
+  border-bottom: var(--orin-border-w) solid var(--orin-glass-border);
   background: linear-gradient(180deg, var(--orin-glass-fill-top), transparent);
   flex-shrink: 0;
 }
@@ -86,12 +86,12 @@ html[data-desktop="true"] .pulse-studio__header {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: var(--orin-radius-pill);
+  border-radius: var(--orin-part-badge-radius, var(--orin-radius-pill));
   font-size: 0.72rem;
   font-weight: var(--orin-font-weight-medium);
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-translucent-strong);
-  color: var(--orin-text-secondary);
+  border: var(--orin-part-badge-border-width, var(--orin-border-w)) var(--orin-part-badge-border-style, solid) var(--orin-part-badge-border-color, var(--orin-border));
+  background: var(--orin-part-badge-bg, var(--orin-surface-translucent-strong));
+  color: var(--orin-part-badge-color, var(--orin-text-secondary));
   white-space: nowrap;
 }
 
@@ -115,10 +115,10 @@ html[data-desktop="true"] .pulse-studio__header {
   width: 34px;
   height: 34px;
   padding: 0;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-glass-border);
-  background: var(--orin-surface-translucent);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-icon-button-radius, var(--orin-radius-pill));
+  border: var(--orin-part-icon-button-border-width, var(--orin-border-w)) var(--orin-part-icon-button-border-style, solid) var(--orin-part-icon-button-border-color, var(--orin-glass-border));
+  background: var(--orin-part-icon-button-bg, var(--orin-surface-translucent));
+  color: var(--orin-part-icon-button-color, var(--orin-text-secondary));
   cursor: pointer;
   transition:
     background-color 150ms var(--orin-spring-snappy),
@@ -127,9 +127,9 @@ html[data-desktop="true"] .pulse-studio__header {
 }
 
 .pulse-studio__close-btn:hover {
-  background: var(--orin-surface-hover);
-  border-color: var(--orin-border-strong);
-  color: var(--orin-text-primary);
+  background: var(--orin-part-icon-button-bg-hover, var(--orin-surface-hover));
+  border-color: var(--orin-part-icon-button-border-color-hover, var(--orin-border-strong));
+  color: var(--orin-part-icon-button-color-hover, var(--orin-text-primary));
 }
 
 .pulse-studio__close-btn:focus-visible {
@@ -144,7 +144,7 @@ html[data-desktop="true"] .pulse-studio__header {
   align-items: center;
   gap: 6px;
   padding: 10px 20px;
-  border-bottom: 1px solid var(--orin-glass-border);
+  border-bottom: var(--orin-border-w) solid var(--orin-glass-border);
   flex-shrink: 0;
 }
 
@@ -155,10 +155,10 @@ html[data-desktop="true"] .pulse-studio__header {
   justify-content: center;
   gap: 6px;
   padding: 8px 12px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-tab-radius, var(--orin-radius-pill));
+  border: var(--orin-part-tab-border-width, var(--orin-border-w)) var(--orin-part-tab-border-style, solid) var(--orin-part-tab-border-color, transparent);
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--orin-text-secondary));
   font-size: 0.85rem;
   font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
@@ -169,11 +169,19 @@ html[data-desktop="true"] .pulse-studio__header {
 }
 
 .pulse-studio__tab:hover {
-  background: var(--orin-surface-hover);
-  color: var(--orin-text-primary);
+  background: var(--orin-part-tab-bg-hover, var(--orin-surface-hover));
+  color: var(--orin-part-tab-color-hover, var(--orin-text-primary));
 }
 
 .pulse-studio__tab.is-active {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   background: var(--orin-accent-bg);
   border-color: var(--orin-accent-border);
   color: var(--orin-text-primary);
@@ -214,7 +222,7 @@ html[data-desktop="true"] .pulse-studio__header {
   gap: 12px;
   padding: 16px;
   border-radius: var(--orin-radius-card);
-  border: 1px solid var(--orin-glass-border);
+  border: var(--orin-border-w) solid var(--orin-glass-border);
   background: var(--orin-glass-fill-subtle);
 }
 
@@ -246,7 +254,7 @@ html[data-desktop="true"] .pulse-studio__header {
   gap: 18px;
   padding: 14px 16px;
   border-radius: 18px;
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-translucent);
 }
 
@@ -263,10 +271,10 @@ html[data-desktop="true"] .pulse-studio__header {
   align-items: flex-start;
   gap: 4px;
   padding: 10px 12px;
-  border-radius: 14px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-translucent);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-card-radius, var(--orin-r-14));
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-border));
+  background: var(--orin-part-card-bg, var(--orin-surface-translucent));
+  color: var(--orin-part-card-color, var(--orin-text-primary));
   text-align: left;
   cursor: pointer;
   transition:
@@ -275,11 +283,19 @@ html[data-desktop="true"] .pulse-studio__header {
 }
 
 .pulse-studio__family-btn:hover {
-  border-color: var(--orin-border-strong);
-  background: var(--orin-surface-hover);
+  border-color: var(--orin-part-card-border-color-hover, var(--orin-border-strong));
+  background: var(--orin-part-card-bg-hover, var(--orin-surface-hover));
 }
 
 .pulse-studio__family-btn.is-active {
+  --orin-part-card-bg: initial;
+  --orin-part-card-bg-hover: initial;
+  --orin-part-card-color: initial;
+  --orin-part-card-color-hover: initial;
+  --orin-part-card-frame: initial;
+  --orin-part-card-border-color: initial;
+  --orin-part-card-border-color-hover: initial;
+  --orin-part-card-shadow: initial;
   border-color: var(--orin-accent);
   background: var(--orin-surface-selected);
 }
@@ -312,10 +328,10 @@ html[data-desktop="true"] .pulse-studio__header {
   align-items: center;
   gap: 8px;
   padding: 12px 10px;
-  border-radius: 16px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-translucent);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-card-radius, var(--orin-r-16));
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-border));
+  background: var(--orin-part-card-bg, var(--orin-surface-translucent));
+  color: var(--orin-part-card-color, var(--orin-text-primary));
   text-align: center;
   cursor: pointer;
   transition:
@@ -325,12 +341,20 @@ html[data-desktop="true"] .pulse-studio__header {
 }
 
 .pulse-studio__avatar-card:hover {
-  border-color: var(--orin-border-strong);
-  background: var(--orin-surface-hover);
+  border-color: var(--orin-part-card-border-color-hover, var(--orin-border-strong));
+  background: var(--orin-part-card-bg-hover, var(--orin-surface-hover));
   transform: translateY(-1px);
 }
 
 .pulse-studio__avatar-card.is-active {
+  --orin-part-card-bg: initial;
+  --orin-part-card-bg-hover: initial;
+  --orin-part-card-color: initial;
+  --orin-part-card-color-hover: initial;
+  --orin-part-card-frame: initial;
+  --orin-part-card-border-color: initial;
+  --orin-part-card-border-color-hover: initial;
+  --orin-part-card-shadow: initial;
   border-color: var(--orin-accent);
   background: var(--orin-surface-selected);
 }
@@ -359,7 +383,7 @@ html[data-desktop="true"] .pulse-studio__header {
   gap: 12px;
   padding: 14px;
   border-radius: 18px;
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-translucent);
 }
 
@@ -379,10 +403,10 @@ html[data-desktop="true"] .pulse-studio__header {
 
 .pulse-studio__customizer-tab {
   padding: 5px 11px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-tab-radius, var(--orin-radius-pill));
+  border: var(--orin-part-tab-border-width, var(--orin-border-w)) var(--orin-part-tab-border-style, solid) var(--orin-part-tab-border-color, transparent);
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--orin-text-secondary));
   font-size: 0.76rem;
   font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
@@ -393,11 +417,19 @@ html[data-desktop="true"] .pulse-studio__header {
 }
 
 .pulse-studio__customizer-tab:hover {
-  background: var(--orin-surface-hover);
-  color: var(--orin-text-primary);
+  background: var(--orin-part-tab-bg-hover, var(--orin-surface-hover));
+  color: var(--orin-part-tab-color-hover, var(--orin-text-primary));
 }
 
 .pulse-studio__customizer-tab.is-active {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   background: var(--orin-surface-selected);
   border-color: var(--orin-accent-border);
   color: var(--orin-text-primary);
@@ -423,10 +455,10 @@ html[data-desktop="true"] .pulse-studio__header {
   justify-content: center;
   gap: 5px;
   padding: 10px 6px 8px;
-  border-radius: 14px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-glass-fill-subtle);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-card-radius, var(--orin-r-14));
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-border));
+  background: var(--orin-part-card-bg, var(--orin-glass-fill-subtle));
+  color: var(--orin-part-card-color, var(--orin-text-secondary));
   cursor: pointer;
   transition:
     border-color 140ms var(--orin-spring-snappy),
@@ -436,13 +468,21 @@ html[data-desktop="true"] .pulse-studio__header {
 }
 
 .pulse-studio__part-tile:hover {
-  border-color: var(--orin-border-strong);
-  background: var(--orin-surface-hover);
-  color: var(--orin-text-primary);
+  border-color: var(--orin-part-card-border-color-hover, var(--orin-border-strong));
+  background: var(--orin-part-card-bg-hover, var(--orin-surface-hover));
+  color: var(--orin-part-card-color-hover, var(--orin-text-primary));
   transform: translateY(-1px);
 }
 
 .pulse-studio__part-tile.is-active {
+  --orin-part-card-bg: initial;
+  --orin-part-card-bg-hover: initial;
+  --orin-part-card-color: initial;
+  --orin-part-card-color-hover: initial;
+  --orin-part-card-frame: initial;
+  --orin-part-card-border-color: initial;
+  --orin-part-card-border-color-hover: initial;
+  --orin-part-card-shadow: initial;
   border-color: var(--orin-accent);
   background: var(--orin-surface-selected);
   color: var(--orin-text-primary);
@@ -467,7 +507,7 @@ html[data-desktop="true"] .pulse-studio__header {
   gap: 8px;
   padding: 8px 12px;
   border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-glass-fill-pill);
 }
 
@@ -505,7 +545,7 @@ html[data-desktop="true"] .pulse-studio__header {
   width: 100%;
   height: 100%;
   border-radius: 50%;
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
 }
 
 /* ── Accent Swatches ── */
@@ -522,7 +562,7 @@ html[data-desktop="true"] .pulse-studio__header {
   gap: 8px;
   padding: 6px 12px;
   border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-border);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-translucent);
   color: var(--orin-text-primary);
   font-size: 0.8rem;
@@ -580,10 +620,10 @@ html[data-desktop="true"] .pulse-studio__header {
 .pulse-studio__textarea {
   width: 100%;
   padding: 9px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-3);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-field-radius, var(--orin-r-12));
+  border: var(--orin-part-field-border-width, var(--orin-border-w)) var(--orin-part-field-border-style, solid) var(--orin-part-field-border-color, var(--orin-border));
+  background: var(--orin-part-field-bg, var(--orin-surface-3));
+  color: var(--orin-part-field-color, var(--orin-text-primary));
   font-family: inherit;
   font-size: 0.86rem;
   line-height: 1.45;
@@ -605,7 +645,7 @@ html[data-desktop="true"] .pulse-studio__header {
   font-size: 0.82rem;
   min-height: 220px;
   resize: vertical;
-  color: var(--orin-mono-readable);
+  color: var(--orin-part-field-color, var(--orin-mono-readable));
 }
 
 /* ── Scoped Projects Chips ── */
@@ -621,10 +661,10 @@ html[data-desktop="true"] .pulse-studio__header {
   align-items: center;
   gap: 6px;
   padding: 6px 12px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-translucent);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-chip-radius, var(--orin-radius-pill));
+  border: var(--orin-part-chip-border-width, var(--orin-border-w)) var(--orin-part-chip-border-style, solid) var(--orin-part-chip-border-color, var(--orin-border));
+  background: var(--orin-part-chip-bg, var(--orin-surface-translucent));
+  color: var(--orin-part-chip-color, var(--orin-text-primary));
   font-size: 0.8rem;
   font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
@@ -634,11 +674,19 @@ html[data-desktop="true"] .pulse-studio__header {
 }
 
 .pulse-studio__chip:hover {
-  border-color: var(--orin-border-strong);
-  background: var(--orin-surface-hover);
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-border-strong));
+  background: var(--orin-part-chip-bg-hover, var(--orin-surface-hover));
 }
 
 .pulse-studio__chip.is-active {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-bg-hover: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-color-hover: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
+  --orin-part-chip-border-color-hover: initial;
+  --orin-part-chip-shadow: initial;
   border-color: var(--orin-accent);
   background: var(--orin-accent-bg);
   color: var(--orin-accent);
@@ -659,10 +707,10 @@ html[data-desktop="true"] .pulse-studio__header {
 
 .pulse-studio__preset-btn {
   padding: 7px 14px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-translucent);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-button-radius, var(--orin-radius-pill));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-border));
+  background: var(--orin-part-button-bg, var(--orin-surface-translucent));
+  color: var(--orin-part-button-color, var(--orin-text-primary));
   font-size: 0.82rem;
   font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
@@ -672,11 +720,19 @@ html[data-desktop="true"] .pulse-studio__header {
 }
 
 .pulse-studio__preset-btn:hover {
-  border-color: var(--orin-border-strong);
-  background: var(--orin-surface-hover);
+  border-color: var(--orin-part-button-border-color-hover, var(--orin-border-strong));
+  background: var(--orin-part-button-bg-hover, var(--orin-surface-hover));
 }
 
 .pulse-studio__preset-btn.is-active {
+  --orin-part-button-bg: initial;
+  --orin-part-button-bg-hover: initial;
+  --orin-part-button-color: initial;
+  --orin-part-button-color-hover: initial;
+  --orin-part-button-frame: initial;
+  --orin-part-button-border-color: initial;
+  --orin-part-button-border-color-hover: initial;
+  --orin-part-button-shadow: initial;
   border-color: var(--orin-accent);
   background: var(--orin-accent-bg);
   color: var(--orin-accent);
@@ -725,8 +781,8 @@ html[data-desktop="true"] .pulse-studio__header {
   gap: 8px;
   margin: 2px 0 0;
   padding: 8px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-accent-border);
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--orin-accent-border);
   background: var(--orin-accent-bg);
   color: var(--orin-text-primary);
   font-size: 0.76rem;
@@ -755,8 +811,8 @@ html[data-desktop="true"] .pulse-studio__header {
   justify-content: space-between;
   gap: 10px;
   padding: 8px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-translucent);
   font-size: 0.84rem;
 }
@@ -780,10 +836,10 @@ html[data-desktop="true"] .pulse-studio__header {
   align-items: flex-start;
   gap: 4px;
   padding: 10px 12px;
-  border-radius: 14px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-translucent);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-card-radius, var(--orin-r-14));
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-border));
+  background: var(--orin-part-card-bg, var(--orin-surface-translucent));
+  color: var(--orin-part-card-color, var(--orin-text-primary));
   text-align: left;
   cursor: pointer;
   transition:
@@ -792,11 +848,19 @@ html[data-desktop="true"] .pulse-studio__header {
 }
 
 .pulse-studio__choice-card:hover {
-  border-color: var(--orin-border-strong);
-  background: var(--orin-surface-hover);
+  border-color: var(--orin-part-card-border-color-hover, var(--orin-border-strong));
+  background: var(--orin-part-card-bg-hover, var(--orin-surface-hover));
 }
 
 .pulse-studio__choice-card.is-active {
+  --orin-part-card-bg: initial;
+  --orin-part-card-bg-hover: initial;
+  --orin-part-card-color: initial;
+  --orin-part-card-color-hover: initial;
+  --orin-part-card-frame: initial;
+  --orin-part-card-border-color: initial;
+  --orin-part-card-border-color-hover: initial;
+  --orin-part-card-shadow: initial;
   border-color: var(--orin-accent);
   background: var(--orin-surface-selected);
 }
@@ -821,7 +885,7 @@ html[data-desktop="true"] .pulse-studio__header {
   display: inline-flex;
   padding: 3px;
   border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-border);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-translucent);
   gap: 4px;
 }
@@ -829,10 +893,10 @@ html[data-desktop="true"] .pulse-studio__header {
 .pulse-studio__segmented-btn {
   flex: 1;
   padding: 6px 14px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-tab-radius, var(--orin-radius-pill));
+  border: var(--orin-part-tab-border-width, var(--orin-border-w)) var(--orin-part-tab-border-style, solid) var(--orin-part-tab-border-color, transparent);
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--orin-text-secondary));
   font-size: 0.82rem;
   font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
@@ -843,6 +907,14 @@ html[data-desktop="true"] .pulse-studio__header {
 }
 
 .pulse-studio__segmented-btn.is-active {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   background: var(--orin-accent-bg);
   border-color: var(--orin-accent-border);
   color: var(--orin-text-primary);
@@ -861,8 +933,8 @@ html[data-desktop="true"] .pulse-studio__header {
   gap: 14px;
   width: 100%;
   padding: 12px 14px;
-  border-radius: 14px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-14);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-translucent);
   color: var(--orin-text-primary);
   text-align: left;
@@ -923,9 +995,9 @@ html[data-desktop="true"] .pulse-studio__header {
   justify-content: space-between;
   gap: 14px;
   padding: 14px 16px;
-  border-radius: var(--orin-radius-card);
-  border: 1px solid var(--orin-glass-border);
-  background: var(--orin-glass-fill-subtle);
+  border-radius: var(--orin-part-card-radius, var(--orin-radius-card));
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-glass-border));
+  background: var(--orin-part-card-bg, var(--orin-glass-fill-subtle));
 }
 
 .pulse-studio__discord-link {
@@ -938,7 +1010,7 @@ html[data-desktop="true"] .pulse-studio__header {
 .pulse-studio__soul-path {
   display: inline-block;
   padding: 3px 8px;
-  border-radius: 8px;
+  border-radius: var(--orin-r-8);
   background: var(--orin-surface-translucent-strong);
   font-family: var(--orin-font-mono);
   font-size: 0.74rem;
@@ -955,10 +1027,10 @@ html[data-desktop="true"] .pulse-studio__header {
 
 .pulse-studio__notice {
   padding: 10px 12px;
-  border-radius: 12px;
+  border-radius: var(--orin-r-12);
   font-size: 0.8rem;
   line-height: 1.45;
-  border: 1px solid var(--orin-border);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-translucent-strong);
   color: var(--orin-text-primary);
 }
@@ -997,8 +1069,8 @@ html[data-desktop="true"] .pulse-studio__header {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-translucent);
   font-size: 0.84rem;
 }
@@ -1012,7 +1084,7 @@ html[data-desktop="true"] .pulse-studio__header {
 
 .pulse-studio__audit-details {
   border-radius: var(--orin-radius-card);
-  border: 1px solid var(--orin-glass-border);
+  border: var(--orin-border-w) solid var(--orin-glass-border);
   background: var(--orin-glass-fill-subtle);
   padding: 14px 16px;
 }
@@ -1035,8 +1107,8 @@ html[data-desktop="true"] .pulse-studio__header {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-translucent);
   font-size: 0.8rem;
 }
@@ -1055,7 +1127,7 @@ html[data-desktop="true"] .pulse-studio__header {
   gap: 10px;
   padding: 14px 16px;
   border-radius: var(--orin-radius-card);
-  border: 1px solid var(--orin-danger-border);
+  border: var(--orin-border-w) solid var(--orin-danger-border);
   background: var(--orin-danger-bg);
 }
 
@@ -1066,7 +1138,7 @@ html[data-desktop="true"] .pulse-studio__header {
   gap: 6px;
   padding: 8px 14px;
   border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-danger-border);
+  border: var(--orin-border-w) solid var(--orin-danger-border);
   background: transparent;
   color: var(--orin-danger);
   font-size: 0.82rem;
@@ -1113,7 +1185,7 @@ html[data-desktop="true"] .pulse-studio__header {
   justify-content: space-between;
   gap: 12px;
   padding: 14px 20px;
-  border-top: 1px solid var(--orin-glass-border);
+  border-top: var(--orin-border-w) solid var(--orin-glass-border);
   background: linear-gradient(0deg, var(--orin-glass-fill-top), transparent);
   flex-shrink: 0;
 }
@@ -1144,7 +1216,7 @@ html[data-desktop="true"] .pulse-studio__header {
   gap: 12px;
   padding: 14px;
   border-radius: var(--orin-radius-card);
-  border: 1px solid var(--orin-glass-border);
+  border: var(--orin-border-w) solid var(--orin-glass-border);
   background: var(--orin-glass-fill-subtle);
 }
 
@@ -1171,7 +1243,7 @@ html[data-desktop="true"] .pulse-studio__header {
   flex-direction: column;
   gap: 8px;
   padding-top: 10px;
-  border-top: 1px solid var(--orin-glass-border);
+  border-top: var(--orin-border-w) solid var(--orin-glass-border);
 }
 
 .pulse-studio__switcher-head {
@@ -1192,10 +1264,10 @@ html[data-desktop="true"] .pulse-studio__header {
   align-items: center;
   gap: 6px;
   padding: 5px 11px 5px 7px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-glass-border);
-  background: var(--orin-surface-translucent);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-chip-radius, var(--orin-radius-pill));
+  border: var(--orin-part-chip-border-width, var(--orin-border-w)) var(--orin-part-chip-border-style, solid) var(--orin-part-chip-border-color, var(--orin-glass-border));
+  background: var(--orin-part-chip-bg, var(--orin-surface-translucent));
+  color: var(--orin-part-chip-color, var(--orin-text-secondary));
   font-size: 0.8rem;
   font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
@@ -1206,11 +1278,19 @@ html[data-desktop="true"] .pulse-studio__header {
 }
 
 .pulse-studio__switcher-pill:hover {
-  border-color: var(--orin-border-strong);
-  color: var(--orin-text-primary);
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-border-strong));
+  color: var(--orin-part-chip-color-hover, var(--orin-text-primary));
 }
 
 .pulse-studio__switcher-pill.is-active {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-bg-hover: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-color-hover: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
+  --orin-part-chip-border-color-hover: initial;
+  --orin-part-chip-shadow: initial;
   border-color: var(--orin-accent-border);
   background: var(--orin-accent-bg);
   color: var(--orin-text-primary);
@@ -1226,7 +1306,7 @@ html[data-desktop="true"] .pulse-studio__header {
 
 .pulse-studio__manage-strip {
   padding: 10px 20px;
-  border-top: 1px solid var(--orin-glass-border);
+  border-top: var(--orin-border-w) solid var(--orin-glass-border);
   background: var(--orin-glass-fill-subtle);
   flex-shrink: 0;
 }
@@ -1238,7 +1318,7 @@ html[data-desktop="true"] .pulse-studio__header {
   gap: 10px;
   padding: 8px 12px;
   border-radius: var(--orin-radius-card);
-  border: 1px solid transparent;
+  border: var(--orin-border-w) solid transparent;
   color: var(--orin-text-secondary);
   text-decoration: none;
   transition:

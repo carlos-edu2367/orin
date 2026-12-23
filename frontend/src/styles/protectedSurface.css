@@ -1,0 +1,809 @@
+/*
+ * Protected surface isolation stylesheet (Spec Section 10 — Pacote 1D).
+ *
+ * Without an active custom theme (`html` lacks `[data-custom-theme]` and surfaces lack `[data-theme]`),
+ * none of the isolation rules match so protected surfaces remain 100% visually inert.
+ *
+ * Except for the opaque background, the surface reset rules use `:where(...)` (specificity 0,0,0) so they:
+ * 1. Always beat inherited styles from any themed ancestor (text, color, cursor, visibility, custom vars).
+ * 2. Never override the protected component's own class rules (existing position, z-index, layout, typography).
+ */
+
+:where([data-custom-theme] [data-orin-protected], [data-orin-protected][data-theme]) {
+  isolation: isolate;
+
+  /* Complete reset of all inherited text/rendering properties (Spec Section 10) */
+  color: var(--orin-text-primary);
+  -webkit-text-fill-color: currentColor;
+  font: 400 1rem/1.5 var(--orin-font-sans);
+  letter-spacing: normal;
+  word-spacing: normal;
+  line-height: 1.5;
+  text-indent: 0;
+  text-transform: none;
+  text-shadow: none;
+  text-align: start;
+  white-space: normal;
+  visibility: visible;
+  cursor: auto;
+
+  /* Reset all --orin-part-* variables derived from src/agentos/themes/contract/parts.json */
+  /* part: app */
+  --orin-part-app-bg: initial;
+  --orin-part-app-bg-hover: initial;
+  --orin-part-app-bg-active: initial;
+  --orin-part-app-bg-focus: initial;
+  --orin-part-app-bg-disabled: initial;
+  --orin-part-app-color: initial;
+  --orin-part-app-color-hover: initial;
+  --orin-part-app-color-active: initial;
+  --orin-part-app-color-focus: initial;
+  --orin-part-app-color-disabled: initial;
+
+  /* part: sidebar */
+  --orin-part-sidebar-bg: initial;
+  --orin-part-sidebar-bg-hover: initial;
+  --orin-part-sidebar-bg-active: initial;
+  --orin-part-sidebar-bg-focus: initial;
+  --orin-part-sidebar-bg-disabled: initial;
+  --orin-part-sidebar-color: initial;
+  --orin-part-sidebar-color-hover: initial;
+  --orin-part-sidebar-color-active: initial;
+  --orin-part-sidebar-color-focus: initial;
+  --orin-part-sidebar-color-disabled: initial;
+  --orin-part-sidebar-radius: initial;
+  --orin-part-sidebar-radius-hover: initial;
+  --orin-part-sidebar-radius-active: initial;
+  --orin-part-sidebar-radius-focus: initial;
+  --orin-part-sidebar-radius-disabled: initial;
+  --orin-part-sidebar-border-color: initial;
+  --orin-part-sidebar-border-width: initial;
+  --orin-part-sidebar-border-style: initial;
+  --orin-part-sidebar-border-color-hover: initial;
+  --orin-part-sidebar-border-color-active: initial;
+  --orin-part-sidebar-border-color-focus: initial;
+  --orin-part-sidebar-border-color-disabled: initial;
+  --orin-part-sidebar-shadow: initial;
+  --orin-part-sidebar-shadow-hover: initial;
+  --orin-part-sidebar-shadow-active: initial;
+  --orin-part-sidebar-shadow-focus: initial;
+  --orin-part-sidebar-shadow-disabled: initial;
+  --orin-part-sidebar-frame: initial;
+  --orin-part-sidebar-frame-source: initial;
+  --orin-part-sidebar-frame-slice: initial;
+  --orin-part-sidebar-frame-width: initial;
+  --orin-part-sidebar-frame-repeat: initial;
+  --orin-part-sidebar-border-image: initial;
+
+  /* part: header */
+  --orin-part-header-bg: initial;
+  --orin-part-header-bg-hover: initial;
+  --orin-part-header-bg-active: initial;
+  --orin-part-header-bg-focus: initial;
+  --orin-part-header-bg-disabled: initial;
+  --orin-part-header-color: initial;
+  --orin-part-header-color-hover: initial;
+  --orin-part-header-color-active: initial;
+  --orin-part-header-color-focus: initial;
+  --orin-part-header-color-disabled: initial;
+  --orin-part-header-radius: initial;
+  --orin-part-header-radius-hover: initial;
+  --orin-part-header-radius-active: initial;
+  --orin-part-header-radius-focus: initial;
+  --orin-part-header-radius-disabled: initial;
+  --orin-part-header-border-color: initial;
+  --orin-part-header-border-width: initial;
+  --orin-part-header-border-style: initial;
+  --orin-part-header-border-color-hover: initial;
+  --orin-part-header-border-color-active: initial;
+  --orin-part-header-border-color-focus: initial;
+  --orin-part-header-border-color-disabled: initial;
+  --orin-part-header-shadow: initial;
+  --orin-part-header-shadow-hover: initial;
+  --orin-part-header-shadow-active: initial;
+  --orin-part-header-shadow-focus: initial;
+  --orin-part-header-shadow-disabled: initial;
+  --orin-part-header-frame: initial;
+  --orin-part-header-frame-source: initial;
+  --orin-part-header-frame-slice: initial;
+  --orin-part-header-frame-width: initial;
+  --orin-part-header-frame-repeat: initial;
+  --orin-part-header-border-image: initial;
+
+  /* part: composer */
+  --orin-part-composer-bg: initial;
+  --orin-part-composer-bg-hover: initial;
+  --orin-part-composer-bg-active: initial;
+  --orin-part-composer-bg-focus: initial;
+  --orin-part-composer-bg-disabled: initial;
+  --orin-part-composer-color: initial;
+  --orin-part-composer-color-hover: initial;
+  --orin-part-composer-color-active: initial;
+  --orin-part-composer-color-focus: initial;
+  --orin-part-composer-color-disabled: initial;
+  --orin-part-composer-radius: initial;
+  --orin-part-composer-radius-hover: initial;
+  --orin-part-composer-radius-active: initial;
+  --orin-part-composer-radius-focus: initial;
+  --orin-part-composer-radius-disabled: initial;
+  --orin-part-composer-border-color: initial;
+  --orin-part-composer-border-width: initial;
+  --orin-part-composer-border-style: initial;
+  --orin-part-composer-border-color-hover: initial;
+  --orin-part-composer-border-color-active: initial;
+  --orin-part-composer-border-color-focus: initial;
+  --orin-part-composer-border-color-disabled: initial;
+  --orin-part-composer-shadow: initial;
+  --orin-part-composer-shadow-hover: initial;
+  --orin-part-composer-shadow-active: initial;
+  --orin-part-composer-shadow-focus: initial;
+  --orin-part-composer-shadow-disabled: initial;
+  --orin-part-composer-frame: initial;
+  --orin-part-composer-frame-source: initial;
+  --orin-part-composer-frame-slice: initial;
+  --orin-part-composer-frame-width: initial;
+  --orin-part-composer-frame-repeat: initial;
+  --orin-part-composer-border-image: initial;
+
+  /* part: button */
+  --orin-part-button-bg: initial;
+  --orin-part-button-bg-hover: initial;
+  --orin-part-button-bg-active: initial;
+  --orin-part-button-bg-focus: initial;
+  --orin-part-button-bg-disabled: initial;
+  --orin-part-button-color: initial;
+  --orin-part-button-color-hover: initial;
+  --orin-part-button-color-active: initial;
+  --orin-part-button-color-focus: initial;
+  --orin-part-button-color-disabled: initial;
+  --orin-part-button-radius: initial;
+  --orin-part-button-radius-hover: initial;
+  --orin-part-button-radius-active: initial;
+  --orin-part-button-radius-focus: initial;
+  --orin-part-button-radius-disabled: initial;
+  --orin-part-button-border-color: initial;
+  --orin-part-button-border-width: initial;
+  --orin-part-button-border-style: initial;
+  --orin-part-button-border-color-hover: initial;
+  --orin-part-button-border-color-active: initial;
+  --orin-part-button-border-color-focus: initial;
+  --orin-part-button-border-color-disabled: initial;
+  --orin-part-button-shadow: initial;
+  --orin-part-button-shadow-hover: initial;
+  --orin-part-button-shadow-active: initial;
+  --orin-part-button-shadow-focus: initial;
+  --orin-part-button-shadow-disabled: initial;
+  --orin-part-button-frame: initial;
+  --orin-part-button-frame-source: initial;
+  --orin-part-button-frame-slice: initial;
+  --orin-part-button-frame-width: initial;
+  --orin-part-button-frame-repeat: initial;
+  --orin-part-button-border-image: initial;
+
+  /* part: button-primary */
+  --orin-part-button-primary-bg: initial;
+  --orin-part-button-primary-bg-hover: initial;
+  --orin-part-button-primary-bg-active: initial;
+  --orin-part-button-primary-bg-focus: initial;
+  --orin-part-button-primary-bg-disabled: initial;
+  --orin-part-button-primary-color: initial;
+  --orin-part-button-primary-color-hover: initial;
+  --orin-part-button-primary-color-active: initial;
+  --orin-part-button-primary-color-focus: initial;
+  --orin-part-button-primary-color-disabled: initial;
+  --orin-part-button-primary-radius: initial;
+  --orin-part-button-primary-radius-hover: initial;
+  --orin-part-button-primary-radius-active: initial;
+  --orin-part-button-primary-radius-focus: initial;
+  --orin-part-button-primary-radius-disabled: initial;
+  --orin-part-button-primary-border-color: initial;
+  --orin-part-button-primary-border-width: initial;
+  --orin-part-button-primary-border-style: initial;
+  --orin-part-button-primary-border-color-hover: initial;
+  --orin-part-button-primary-border-color-active: initial;
+  --orin-part-button-primary-border-color-focus: initial;
+  --orin-part-button-primary-border-color-disabled: initial;
+  --orin-part-button-primary-shadow: initial;
+  --orin-part-button-primary-shadow-hover: initial;
+  --orin-part-button-primary-shadow-active: initial;
+  --orin-part-button-primary-shadow-focus: initial;
+  --orin-part-button-primary-shadow-disabled: initial;
+  --orin-part-button-primary-frame: initial;
+  --orin-part-button-primary-frame-source: initial;
+  --orin-part-button-primary-frame-slice: initial;
+  --orin-part-button-primary-frame-width: initial;
+  --orin-part-button-primary-frame-repeat: initial;
+  --orin-part-button-primary-border-image: initial;
+
+  /* part: icon-button */
+  --orin-part-icon-button-bg: initial;
+  --orin-part-icon-button-bg-hover: initial;
+  --orin-part-icon-button-bg-active: initial;
+  --orin-part-icon-button-bg-focus: initial;
+  --orin-part-icon-button-bg-disabled: initial;
+  --orin-part-icon-button-color: initial;
+  --orin-part-icon-button-color-hover: initial;
+  --orin-part-icon-button-color-active: initial;
+  --orin-part-icon-button-color-focus: initial;
+  --orin-part-icon-button-color-disabled: initial;
+  --orin-part-icon-button-radius: initial;
+  --orin-part-icon-button-radius-hover: initial;
+  --orin-part-icon-button-radius-active: initial;
+  --orin-part-icon-button-radius-focus: initial;
+  --orin-part-icon-button-radius-disabled: initial;
+  --orin-part-icon-button-border-color: initial;
+  --orin-part-icon-button-border-width: initial;
+  --orin-part-icon-button-border-style: initial;
+  --orin-part-icon-button-border-color-hover: initial;
+  --orin-part-icon-button-border-color-active: initial;
+  --orin-part-icon-button-border-color-focus: initial;
+  --orin-part-icon-button-border-color-disabled: initial;
+  --orin-part-icon-button-shadow: initial;
+  --orin-part-icon-button-shadow-hover: initial;
+  --orin-part-icon-button-shadow-active: initial;
+  --orin-part-icon-button-shadow-focus: initial;
+  --orin-part-icon-button-shadow-disabled: initial;
+  --orin-part-icon-button-frame: initial;
+  --orin-part-icon-button-frame-source: initial;
+  --orin-part-icon-button-frame-slice: initial;
+  --orin-part-icon-button-frame-width: initial;
+  --orin-part-icon-button-frame-repeat: initial;
+  --orin-part-icon-button-border-image: initial;
+
+  /* part: tab */
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-bg-active: initial;
+  --orin-part-tab-bg-focus: initial;
+  --orin-part-tab-bg-disabled: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-color-active: initial;
+  --orin-part-tab-color-focus: initial;
+  --orin-part-tab-color-disabled: initial;
+  --orin-part-tab-radius: initial;
+  --orin-part-tab-radius-hover: initial;
+  --orin-part-tab-radius-active: initial;
+  --orin-part-tab-radius-focus: initial;
+  --orin-part-tab-radius-disabled: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-width: initial;
+  --orin-part-tab-border-style: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-border-color-active: initial;
+  --orin-part-tab-border-color-focus: initial;
+  --orin-part-tab-border-color-disabled: initial;
+  --orin-part-tab-shadow: initial;
+  --orin-part-tab-shadow-hover: initial;
+  --orin-part-tab-shadow-active: initial;
+  --orin-part-tab-shadow-focus: initial;
+  --orin-part-tab-shadow-disabled: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-frame-source: initial;
+  --orin-part-tab-frame-slice: initial;
+  --orin-part-tab-frame-width: initial;
+  --orin-part-tab-frame-repeat: initial;
+  --orin-part-tab-border-image: initial;
+
+  /* part: chip */
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-bg-hover: initial;
+  --orin-part-chip-bg-active: initial;
+  --orin-part-chip-bg-focus: initial;
+  --orin-part-chip-bg-disabled: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-color-hover: initial;
+  --orin-part-chip-color-active: initial;
+  --orin-part-chip-color-focus: initial;
+  --orin-part-chip-color-disabled: initial;
+  --orin-part-chip-radius: initial;
+  --orin-part-chip-radius-hover: initial;
+  --orin-part-chip-radius-active: initial;
+  --orin-part-chip-radius-focus: initial;
+  --orin-part-chip-radius-disabled: initial;
+  --orin-part-chip-border-color: initial;
+  --orin-part-chip-border-width: initial;
+  --orin-part-chip-border-style: initial;
+  --orin-part-chip-border-color-hover: initial;
+  --orin-part-chip-border-color-active: initial;
+  --orin-part-chip-border-color-focus: initial;
+  --orin-part-chip-border-color-disabled: initial;
+  --orin-part-chip-shadow: initial;
+  --orin-part-chip-shadow-hover: initial;
+  --orin-part-chip-shadow-active: initial;
+  --orin-part-chip-shadow-focus: initial;
+  --orin-part-chip-shadow-disabled: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-frame-source: initial;
+  --orin-part-chip-frame-slice: initial;
+  --orin-part-chip-frame-width: initial;
+  --orin-part-chip-frame-repeat: initial;
+  --orin-part-chip-border-image: initial;
+
+  /* part: badge */
+  --orin-part-badge-bg: initial;
+  --orin-part-badge-bg-hover: initial;
+  --orin-part-badge-bg-active: initial;
+  --orin-part-badge-bg-focus: initial;
+  --orin-part-badge-bg-disabled: initial;
+  --orin-part-badge-color: initial;
+  --orin-part-badge-color-hover: initial;
+  --orin-part-badge-color-active: initial;
+  --orin-part-badge-color-focus: initial;
+  --orin-part-badge-color-disabled: initial;
+  --orin-part-badge-radius: initial;
+  --orin-part-badge-radius-hover: initial;
+  --orin-part-badge-radius-active: initial;
+  --orin-part-badge-radius-focus: initial;
+  --orin-part-badge-radius-disabled: initial;
+  --orin-part-badge-border-color: initial;
+  --orin-part-badge-border-width: initial;
+  --orin-part-badge-border-style: initial;
+  --orin-part-badge-border-color-hover: initial;
+  --orin-part-badge-border-color-active: initial;
+  --orin-part-badge-border-color-focus: initial;
+  --orin-part-badge-border-color-disabled: initial;
+  --orin-part-badge-shadow: initial;
+  --orin-part-badge-shadow-hover: initial;
+  --orin-part-badge-shadow-active: initial;
+  --orin-part-badge-shadow-focus: initial;
+  --orin-part-badge-shadow-disabled: initial;
+
+  /* part: card */
+  --orin-part-card-bg: initial;
+  --orin-part-card-bg-hover: initial;
+  --orin-part-card-bg-active: initial;
+  --orin-part-card-bg-focus: initial;
+  --orin-part-card-bg-disabled: initial;
+  --orin-part-card-bg-rest: initial;
+  --orin-part-card-color: initial;
+  --orin-part-card-color-hover: initial;
+  --orin-part-card-color-active: initial;
+  --orin-part-card-color-focus: initial;
+  --orin-part-card-color-disabled: initial;
+  --orin-part-card-color-rest: initial;
+  --orin-part-card-radius: initial;
+  --orin-part-card-radius-hover: initial;
+  --orin-part-card-radius-active: initial;
+  --orin-part-card-radius-focus: initial;
+  --orin-part-card-radius-disabled: initial;
+  --orin-part-card-border-color: initial;
+  --orin-part-card-border-width: initial;
+  --orin-part-card-border-style: initial;
+  --orin-part-card-border-color-hover: initial;
+  --orin-part-card-border-color-active: initial;
+  --orin-part-card-border-color-focus: initial;
+  --orin-part-card-border-color-disabled: initial;
+  --orin-part-card-border-color-rest: initial;
+  --orin-part-card-shadow: initial;
+  --orin-part-card-shadow-hover: initial;
+  --orin-part-card-shadow-active: initial;
+  --orin-part-card-shadow-focus: initial;
+  --orin-part-card-shadow-disabled: initial;
+  --orin-part-card-shadow-rest: initial;
+  --orin-part-card-frame: initial;
+  --orin-part-card-frame-source: initial;
+  --orin-part-card-frame-slice: initial;
+  --orin-part-card-frame-width: initial;
+  --orin-part-card-frame-repeat: initial;
+  --orin-part-card-border-image: initial;
+
+  /* part: field */
+  --orin-part-field-bg: initial;
+  --orin-part-field-bg-hover: initial;
+  --orin-part-field-bg-active: initial;
+  --orin-part-field-bg-focus: initial;
+  --orin-part-field-bg-disabled: initial;
+  --orin-part-field-color: initial;
+  --orin-part-field-color-hover: initial;
+  --orin-part-field-color-active: initial;
+  --orin-part-field-color-focus: initial;
+  --orin-part-field-color-disabled: initial;
+  --orin-part-field-radius: initial;
+  --orin-part-field-radius-hover: initial;
+  --orin-part-field-radius-active: initial;
+  --orin-part-field-radius-focus: initial;
+  --orin-part-field-radius-disabled: initial;
+  --orin-part-field-border-color: initial;
+  --orin-part-field-border-width: initial;
+  --orin-part-field-border-style: initial;
+  --orin-part-field-border-color-hover: initial;
+  --orin-part-field-border-color-active: initial;
+  --orin-part-field-border-color-focus: initial;
+  --orin-part-field-border-color-disabled: initial;
+  --orin-part-field-shadow: initial;
+  --orin-part-field-shadow-hover: initial;
+  --orin-part-field-shadow-active: initial;
+  --orin-part-field-shadow-focus: initial;
+  --orin-part-field-shadow-disabled: initial;
+
+  /* part: modal */
+  --orin-part-modal-bg: initial;
+  --orin-part-modal-bg-hover: initial;
+  --orin-part-modal-bg-active: initial;
+  --orin-part-modal-bg-focus: initial;
+  --orin-part-modal-bg-disabled: initial;
+  --orin-part-modal-color: initial;
+  --orin-part-modal-color-hover: initial;
+  --orin-part-modal-color-active: initial;
+  --orin-part-modal-color-focus: initial;
+  --orin-part-modal-color-disabled: initial;
+  --orin-part-modal-radius: initial;
+  --orin-part-modal-radius-hover: initial;
+  --orin-part-modal-radius-active: initial;
+  --orin-part-modal-radius-focus: initial;
+  --orin-part-modal-radius-disabled: initial;
+  --orin-part-modal-border-color: initial;
+  --orin-part-modal-border-width: initial;
+  --orin-part-modal-border-style: initial;
+  --orin-part-modal-border-color-hover: initial;
+  --orin-part-modal-border-color-active: initial;
+  --orin-part-modal-border-color-focus: initial;
+  --orin-part-modal-border-color-disabled: initial;
+  --orin-part-modal-shadow: initial;
+  --orin-part-modal-shadow-hover: initial;
+  --orin-part-modal-shadow-active: initial;
+  --orin-part-modal-shadow-focus: initial;
+  --orin-part-modal-shadow-disabled: initial;
+  --orin-part-modal-frame: initial;
+  --orin-part-modal-frame-source: initial;
+  --orin-part-modal-frame-slice: initial;
+  --orin-part-modal-frame-width: initial;
+  --orin-part-modal-frame-repeat: initial;
+  --orin-part-modal-border-image: initial;
+
+  /* part: popover */
+  --orin-part-popover-bg: initial;
+  --orin-part-popover-bg-hover: initial;
+  --orin-part-popover-bg-active: initial;
+  --orin-part-popover-bg-focus: initial;
+  --orin-part-popover-bg-disabled: initial;
+  --orin-part-popover-color: initial;
+  --orin-part-popover-color-hover: initial;
+  --orin-part-popover-color-active: initial;
+  --orin-part-popover-color-focus: initial;
+  --orin-part-popover-color-disabled: initial;
+  --orin-part-popover-radius: initial;
+  --orin-part-popover-radius-hover: initial;
+  --orin-part-popover-radius-active: initial;
+  --orin-part-popover-radius-focus: initial;
+  --orin-part-popover-radius-disabled: initial;
+  --orin-part-popover-border-color: initial;
+  --orin-part-popover-border-width: initial;
+  --orin-part-popover-border-style: initial;
+  --orin-part-popover-border-color-hover: initial;
+  --orin-part-popover-border-color-active: initial;
+  --orin-part-popover-border-color-focus: initial;
+  --orin-part-popover-border-color-disabled: initial;
+  --orin-part-popover-shadow: initial;
+  --orin-part-popover-shadow-hover: initial;
+  --orin-part-popover-shadow-active: initial;
+  --orin-part-popover-shadow-focus: initial;
+  --orin-part-popover-shadow-disabled: initial;
+  --orin-part-popover-frame: initial;
+  --orin-part-popover-frame-source: initial;
+  --orin-part-popover-frame-slice: initial;
+  --orin-part-popover-frame-width: initial;
+  --orin-part-popover-frame-repeat: initial;
+  --orin-part-popover-border-image: initial;
+
+  /* part: bubble-user */
+  --orin-part-bubble-user-bg: initial;
+  --orin-part-bubble-user-bg-hover: initial;
+  --orin-part-bubble-user-bg-active: initial;
+  --orin-part-bubble-user-bg-focus: initial;
+  --orin-part-bubble-user-bg-disabled: initial;
+  --orin-part-bubble-user-color: initial;
+  --orin-part-bubble-user-color-hover: initial;
+  --orin-part-bubble-user-color-active: initial;
+  --orin-part-bubble-user-color-focus: initial;
+  --orin-part-bubble-user-color-disabled: initial;
+  --orin-part-bubble-user-radius: initial;
+  --orin-part-bubble-user-radius-hover: initial;
+  --orin-part-bubble-user-radius-active: initial;
+  --orin-part-bubble-user-radius-focus: initial;
+  --orin-part-bubble-user-radius-disabled: initial;
+  --orin-part-bubble-user-border-color: initial;
+  --orin-part-bubble-user-border-width: initial;
+  --orin-part-bubble-user-border-style: initial;
+  --orin-part-bubble-user-border-color-hover: initial;
+  --orin-part-bubble-user-border-color-active: initial;
+  --orin-part-bubble-user-border-color-focus: initial;
+  --orin-part-bubble-user-border-color-disabled: initial;
+  --orin-part-bubble-user-shadow: initial;
+  --orin-part-bubble-user-shadow-hover: initial;
+  --orin-part-bubble-user-shadow-active: initial;
+  --orin-part-bubble-user-shadow-focus: initial;
+  --orin-part-bubble-user-shadow-disabled: initial;
+  --orin-part-bubble-user-frame: initial;
+  --orin-part-bubble-user-frame-source: initial;
+  --orin-part-bubble-user-frame-slice: initial;
+  --orin-part-bubble-user-frame-width: initial;
+  --orin-part-bubble-user-frame-repeat: initial;
+  --orin-part-bubble-user-border-image: initial;
+
+  /* part: bubble-assistant */
+  --orin-part-bubble-assistant-bg: initial;
+  --orin-part-bubble-assistant-bg-hover: initial;
+  --orin-part-bubble-assistant-bg-active: initial;
+  --orin-part-bubble-assistant-bg-focus: initial;
+  --orin-part-bubble-assistant-bg-disabled: initial;
+  --orin-part-bubble-assistant-color: initial;
+  --orin-part-bubble-assistant-color-hover: initial;
+  --orin-part-bubble-assistant-color-active: initial;
+  --orin-part-bubble-assistant-color-focus: initial;
+  --orin-part-bubble-assistant-color-disabled: initial;
+  --orin-part-bubble-assistant-radius: initial;
+  --orin-part-bubble-assistant-radius-hover: initial;
+  --orin-part-bubble-assistant-radius-active: initial;
+  --orin-part-bubble-assistant-radius-focus: initial;
+  --orin-part-bubble-assistant-radius-disabled: initial;
+  --orin-part-bubble-assistant-border-color: initial;
+  --orin-part-bubble-assistant-border-width: initial;
+  --orin-part-bubble-assistant-border-style: initial;
+  --orin-part-bubble-assistant-border-color-hover: initial;
+  --orin-part-bubble-assistant-border-color-active: initial;
+  --orin-part-bubble-assistant-border-color-focus: initial;
+  --orin-part-bubble-assistant-border-color-disabled: initial;
+  --orin-part-bubble-assistant-shadow: initial;
+  --orin-part-bubble-assistant-shadow-hover: initial;
+  --orin-part-bubble-assistant-shadow-active: initial;
+  --orin-part-bubble-assistant-shadow-focus: initial;
+  --orin-part-bubble-assistant-shadow-disabled: initial;
+  --orin-part-bubble-assistant-frame: initial;
+  --orin-part-bubble-assistant-frame-source: initial;
+  --orin-part-bubble-assistant-frame-slice: initial;
+  --orin-part-bubble-assistant-frame-width: initial;
+  --orin-part-bubble-assistant-frame-repeat: initial;
+  --orin-part-bubble-assistant-border-image: initial;
+
+  /* part: code-block */
+  --orin-part-code-block-bg: initial;
+  --orin-part-code-block-bg-hover: initial;
+  --orin-part-code-block-bg-active: initial;
+  --orin-part-code-block-bg-focus: initial;
+  --orin-part-code-block-bg-disabled: initial;
+  --orin-part-code-block-color: initial;
+  --orin-part-code-block-color-hover: initial;
+  --orin-part-code-block-color-active: initial;
+  --orin-part-code-block-color-focus: initial;
+  --orin-part-code-block-color-disabled: initial;
+  --orin-part-code-block-radius: initial;
+  --orin-part-code-block-radius-hover: initial;
+  --orin-part-code-block-radius-active: initial;
+  --orin-part-code-block-radius-focus: initial;
+  --orin-part-code-block-radius-disabled: initial;
+  --orin-part-code-block-border-color: initial;
+  --orin-part-code-block-border-width: initial;
+  --orin-part-code-block-border-style: initial;
+  --orin-part-code-block-border-color-hover: initial;
+  --orin-part-code-block-border-color-active: initial;
+  --orin-part-code-block-border-color-focus: initial;
+  --orin-part-code-block-border-color-disabled: initial;
+  --orin-part-code-block-shadow: initial;
+  --orin-part-code-block-shadow-hover: initial;
+  --orin-part-code-block-shadow-active: initial;
+  --orin-part-code-block-shadow-focus: initial;
+  --orin-part-code-block-shadow-disabled: initial;
+  --orin-part-code-block-frame: initial;
+  --orin-part-code-block-frame-source: initial;
+  --orin-part-code-block-frame-slice: initial;
+  --orin-part-code-block-frame-width: initial;
+  --orin-part-code-block-frame-repeat: initial;
+  --orin-part-code-block-border-image: initial;
+
+  /* part: tool-card */
+  --orin-part-tool-card-bg: initial;
+  --orin-part-tool-card-bg-hover: initial;
+  --orin-part-tool-card-bg-active: initial;
+  --orin-part-tool-card-bg-focus: initial;
+  --orin-part-tool-card-bg-disabled: initial;
+  --orin-part-tool-card-bg-rest: initial;
+  --orin-part-tool-card-color: initial;
+  --orin-part-tool-card-color-hover: initial;
+  --orin-part-tool-card-color-active: initial;
+  --orin-part-tool-card-color-focus: initial;
+  --orin-part-tool-card-color-disabled: initial;
+  --orin-part-tool-card-color-rest: initial;
+  --orin-part-tool-card-radius: initial;
+  --orin-part-tool-card-radius-hover: initial;
+  --orin-part-tool-card-radius-active: initial;
+  --orin-part-tool-card-radius-focus: initial;
+  --orin-part-tool-card-radius-disabled: initial;
+  --orin-part-tool-card-border-color: initial;
+  --orin-part-tool-card-border-width: initial;
+  --orin-part-tool-card-border-style: initial;
+  --orin-part-tool-card-border-color-hover: initial;
+  --orin-part-tool-card-border-color-active: initial;
+  --orin-part-tool-card-border-color-focus: initial;
+  --orin-part-tool-card-border-color-disabled: initial;
+  --orin-part-tool-card-border-color-rest: initial;
+  --orin-part-tool-card-shadow: initial;
+  --orin-part-tool-card-shadow-hover: initial;
+  --orin-part-tool-card-shadow-active: initial;
+  --orin-part-tool-card-shadow-focus: initial;
+  --orin-part-tool-card-shadow-disabled: initial;
+  --orin-part-tool-card-shadow-rest: initial;
+  --orin-part-tool-card-frame: initial;
+  --orin-part-tool-card-frame-source: initial;
+  --orin-part-tool-card-frame-slice: initial;
+  --orin-part-tool-card-frame-width: initial;
+  --orin-part-tool-card-frame-repeat: initial;
+  --orin-part-tool-card-border-image: initial;
+
+  /* Reset all --orin-image-* variables derived from Spec Section 6 */
+  --orin-image-app-background: initial;
+  --orin-image-app-background-size: initial;
+  --orin-image-app-background-position: initial;
+  --orin-image-app-background-repeat: initial;
+  --orin-image-app-background-opacity: initial;
+  --orin-image-app-background-veil: initial;
+  --orin-image-app-background-max: initial;
+
+  --orin-image-chat-background: initial;
+  --orin-image-chat-background-size: initial;
+  --orin-image-chat-background-position: initial;
+  --orin-image-chat-background-repeat: initial;
+  --orin-image-chat-background-opacity: initial;
+  --orin-image-chat-background-veil: initial;
+  --orin-image-chat-background-max: initial;
+
+  --orin-image-sidebar-background: initial;
+  --orin-image-sidebar-background-size: initial;
+  --orin-image-sidebar-background-position: initial;
+  --orin-image-sidebar-background-repeat: initial;
+  --orin-image-sidebar-background-opacity: initial;
+  --orin-image-sidebar-background-veil: initial;
+  --orin-image-sidebar-background-max: initial;
+
+  --orin-image-home-hero: initial;
+  --orin-image-home-hero-size: initial;
+  --orin-image-home-hero-position: initial;
+  --orin-image-home-hero-repeat: initial;
+  --orin-image-home-hero-opacity: initial;
+  --orin-image-home-hero-veil: initial;
+  --orin-image-home-hero-max: initial;
+
+  --orin-image-mascot: initial;
+  --orin-image-mascot-size: initial;
+  --orin-image-mascot-position: initial;
+  --orin-image-mascot-repeat: initial;
+  --orin-image-mascot-opacity: initial;
+  --orin-image-mascot-veil: initial;
+  --orin-image-mascot-max: initial;
+
+  --orin-image-assistant-avatar: initial;
+  --orin-image-assistant-avatar-size: initial;
+  --orin-image-assistant-avatar-position: initial;
+  --orin-image-assistant-avatar-repeat: initial;
+  --orin-image-assistant-avatar-opacity: initial;
+  --orin-image-assistant-avatar-veil: initial;
+  --orin-image-assistant-avatar-max: initial;
+
+  --orin-image-sticker-top-right: initial;
+  --orin-image-sticker-top-right-size: initial;
+  --orin-image-sticker-top-right-position: initial;
+  --orin-image-sticker-top-right-repeat: initial;
+  --orin-image-sticker-top-right-opacity: initial;
+  --orin-image-sticker-top-right-veil: initial;
+  --orin-image-sticker-top-right-max: initial;
+
+  --orin-image-sticker-bottom-right: initial;
+  --orin-image-sticker-bottom-right-size: initial;
+  --orin-image-sticker-bottom-right-position: initial;
+  --orin-image-sticker-bottom-right-repeat: initial;
+  --orin-image-sticker-bottom-right-opacity: initial;
+  --orin-image-sticker-bottom-right-veil: initial;
+  --orin-image-sticker-bottom-right-max: initial;
+
+  --orin-image-empty-state: initial;
+  --orin-image-empty-state-size: initial;
+  --orin-image-empty-state-position: initial;
+  --orin-image-empty-state-repeat: initial;
+  --orin-image-empty-state-opacity: initial;
+  --orin-image-empty-state-veil: initial;
+  --orin-image-empty-state-max: initial;
+
+  /* Reset mascot light-mode accent overrides so the official Orin seal stays fixed */
+  --orin-mascot-accent-soft: initial;
+  --orin-mascot-accent: initial;
+  --orin-mascot-accent-strong: initial;
+}
+
+/*
+ * Form controls used as the protected root: the Tailwind preflight makes them inherit color, font and
+ * letter-spacing with specificity 0,0,1, which beats the :where() reset above. Same specificity here, later in
+ * the cascade; the component's own classes still win.
+ */
+:is(button, input, select, textarea):where([data-custom-theme] [data-orin-protected], [data-orin-protected][data-theme]) {
+  color: var(--orin-text-primary);
+  font: 400 1rem/1.5 var(--orin-font-sans);
+  letter-spacing: normal;
+}
+button:where([data-custom-theme] [data-orin-protected], [data-orin-protected][data-theme]) {
+  text-align: center;
+}
+
+/*
+ * Always opaque unless opted out via backdrop="transparent": the theme's images sit right behind the surface. This one
+ * must win over the component's own class (several paint a translucent or missing color), so it is not in :where().
+ * Only the color changes; gradients drawn by the component stay on top of it.
+ */
+[data-orin-protected][data-theme]:not([data-orin-protected~="transparent"]) {
+  background-color: var(--orin-surface-1);
+}
+
+/* Relative positioning fallback unless component owns its own position or opts out */
+:where(
+  [data-custom-theme] [data-orin-protected]:not([data-orin-protected~="preserve-position"]),
+  [data-orin-protected][data-theme]:not([data-orin-protected~="preserve-position"])
+) {
+  position: relative;
+}
+
+/* Raise above neighboring shadows (e.g. composer) whenever z-index is auto */
+:where(
+  [data-custom-theme] [data-orin-protected]:not([data-orin-protected~="preserve-z"]),
+  [data-orin-protected][data-theme]:not([data-orin-protected~="preserve-z"])
+) {
+  z-index: 1;
+}
+
+/*
+ * Composer menus (Spec Section 10):
+ * While a picker or a popover of the composer is open under a custom theme, lift the composer above the footer
+ * protected surfaces and disable its themed shadow. Every floating menu announces aria-haspopup; a block that only
+ * expands in place (todo bar, recent accounts) does not, so it does not lift anything.
+ */
+[data-custom-theme] .chat__foot > .composer:is([data-menu-open="true"], :has([aria-haspopup][aria-expanded="true"])) {
+  position: relative;
+  z-index: 20;
+  --orin-part-composer-shadow: none;
+  --orin-part-composer-shadow-hover: none;
+  --orin-part-composer-shadow-focus: none;
+  --orin-part-button-shadow: none;
+  --orin-part-button-shadow-hover: none;
+  --orin-part-button-shadow-active: none;
+  --orin-part-button-shadow-disabled: none;
+  --orin-part-button-primary-shadow: none;
+  --orin-part-button-primary-shadow-hover: none;
+  --orin-part-button-primary-shadow-active: none;
+  --orin-part-button-primary-shadow-disabled: none;
+  --orin-part-icon-button-shadow: none;
+  --orin-part-icon-button-shadow-hover: none;
+  --orin-part-icon-button-shadow-active: none;
+  --orin-part-icon-button-shadow-disabled: none;
+  --orin-part-chip-shadow: none;
+  --orin-part-chip-shadow-hover: none;
+  --orin-part-popover-shadow: none;
+  --orin-part-popover-shadow-hover: none;
+  --orin-part-popover-shadow-active: none;
+  --orin-part-popover-shadow-focus: none;
+  --orin-part-popover-shadow-disabled: none;
+}
+
+/* Fixed official Orin badge rendered inside real approval cards only while a custom theme is active */
+.orin-protected-seal {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: var(--orin-r-pill, 999px);
+  border: var(--orin-border-w, 1px) solid var(--orin-border-strong);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-secondary);
+  font-family: var(--orin-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+  width: fit-content;
+}
+
+.orin-protected-seal__label {
+  line-height: 1;
+}

@@ -12,6 +12,7 @@ import { MergeConflictCard, type MergeResolveDetails } from './MergeConflictCard
 import { VerificationCard } from './VerificationCard'
 import { PipelineRunCard } from '../pipelines/PipelineRunCard'
 import { CodeSessionProposalCard, type CodeSessionProposalDecision } from './CodeSessionProposalCard'
+import { extractThemeProposalInfo, ThemeProposalCard } from './ThemeProposalCard'
 import {
   extractFriendDeliveryFromEvent,
   FriendDeliveryCard,
@@ -227,6 +228,11 @@ export function renderActivityGroup(
         onDecline={() => onMcpDecline(first)}
       />
     )
+  }
+  const themeProposalEvent = [...group.events].reverse().find((ev) => extractThemeProposalInfo(ev) !== null)
+  const themeProposalInfo = themeProposalEvent ? extractThemeProposalInfo(themeProposalEvent) : null
+  if (themeProposalEvent && themeProposalInfo) {
+    return <ThemeProposalCard proposal={themeProposalInfo} client={codeSessionContext?.client} />
   }
   if (first.codeSessionProposal && onCodeSessionAccept && onCodeSessionDecline) {
     return (

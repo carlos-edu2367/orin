@@ -4223,6 +4223,7 @@ def create_app(services: ApiServices) -> FastAPI:
         last_activity_id: int | None = None,
         last_lint_report_id: int | None = None,
         last_pulse_event_id: int | None = None,
+        last_theme_revision: int | None = None,
         heartbeat_seconds: float = 15.0,
         max_ticks: int | None = None,
         ticket: str | None = None,
@@ -4235,10 +4236,12 @@ def create_app(services: ApiServices) -> FastAPI:
             explicit_act: int | None,
             explicit_lint: int | None,
             explicit_pulse: int | None,
-        ) -> tuple[int | None, int | None, int | None]:
+            explicit_theme: int | None,
+        ) -> tuple[int | None, int | None, int | None, int | None]:
             act_id = explicit_act
             lint_id = explicit_lint
             pulse_id = explicit_pulse
+            theme_rev = explicit_theme
             clean = raw.strip()
             if clean.startswith("act:") and act_id is None:
                 try:
@@ -4255,13 +4258,19 @@ def create_app(services: ApiServices) -> FastAPI:
                     pulse_id = max(0, int(clean[6:]))
                 except ValueError:
                     pass
-            return act_id, lint_id, pulse_id
+            elif clean.startswith("theme:") and theme_rev is None:
+                try:
+                    theme_rev = max(0, int(clean[6:]))
+                except ValueError:
+                    pass
+            return act_id, lint_id, pulse_id, theme_rev
 
-        eff_act_id, eff_lint_id, eff_pulse_id = _parse_global_last_event_id(
+        eff_act_id, eff_lint_id, eff_pulse_id, eff_theme_rev = _parse_global_last_event_id(
             request.headers.get("last-event-id") or "",
             last_activity_id,
             last_lint_report_id,
             last_pulse_event_id,
+            last_theme_revision,
         )
 
         def _prepare_global() -> tuple[AuthenticatedPrincipal, int]:
@@ -4290,6 +4299,7 @@ def create_app(services: ApiServices) -> FastAPI:
                     last_activity_id=eff_act_id,
                     last_lint_report_id=eff_lint_id,
                     last_pulse_event_id=eff_pulse_id,
+                    last_theme_revision=eff_theme_rev,
                 )
             )
         else:
@@ -4350,6 +4360,7 @@ def create_app(services: ApiServices) -> FastAPI:
                     "last_activity_id": cursors.last_activity_id if cursors is not None else 0,
                     "last_lint_report_id": cursors.last_lint_report_id if cursors is not None else 0,
                     "last_pulse_event_id": cursors.last_pulse_event_id if cursors is not None else 0,
+                    "last_theme_revision": cursors.last_theme_revision if cursors is not None else 0,
                 }
                 yield f"event: heartbeat\ndata: {json_dumps(hb_payload)}\n\n"
                 ticks += 1
@@ -4428,6 +4439,8 @@ def create_app(services: ApiServices) -> FastAPI:
     register_custom_agent_routes(app, services, principal_for)
     from .scene_character_routes import register_scene_character_routes
     register_scene_character_routes(app, services, principal_for)
+    from .theme_routes import register_theme_routes
+    register_theme_routes(app, services, principal_for)
     from .quota_routes import register_quota_routes
     register_quota_routes(app, services, principal_for)
     from .cli_accounts_routes import register_cli_accounts_routes

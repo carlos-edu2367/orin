@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { ApiClient } from '../../api/client'
 import { ApiError } from '../../api/errors'
 import { approvePipeline, revokePipeline, type PipelineDetail as PipelineDetailData } from '../../api/pipelines'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import { SOURCE_LABEL } from './format'
 import { ReviewBlock } from './PipelineRunForm'
 import './pipelines.css'
@@ -18,6 +19,7 @@ export function PipelineDefinition({
   conversationId: string | null
   onChanged: () => void
 }) {
+  const protectedApproval = useProtectedSurface()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const lines = pipeline.text.split('\n')
@@ -65,7 +67,8 @@ export function PipelineDefinition({
       )}
 
       {pipeline.review && (
-        <section className="pipeline-approval" aria-label="Comandos que o pipeline roda">
+        <section className="pipeline-approval" aria-label="Comandos que o pipeline roda" {...protectedApproval}>
+          <OrinProtectedSeal />
           <h3>Comandos que o pipeline roda</h3>
           <ReviewBlock review={pipeline.review} />
           {pipeline.approvalRequired && (

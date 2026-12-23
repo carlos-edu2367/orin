@@ -103,7 +103,7 @@
   gap: 8px;
   padding: 6px 12px 6px 8px;
   border-radius: var(--orin-radius-pill);
-  border: 1px solid transparent;
+  border: var(--orin-border-w) solid transparent;
   background: transparent;
   color: var(--orin-text-secondary);
   font-size: 0.8125rem;
@@ -141,7 +141,7 @@
   font-size: 0.75rem;
   font-weight: var(--orin-font-weight-semibold);
   background: var(--orin-surface-translucent-strong);
-  border: 1px solid var(--orin-border);
+  border: var(--orin-border-w) solid var(--orin-border);
   color: var(--orin-text-secondary);
   flex-shrink: 0;
 }
@@ -162,13 +162,13 @@
 }
 
 .onboarding-locale-pill__btn {
-  border: none;
-  background: transparent;
-  color: var(--orin-text-secondary);
+  border: var(--orin-part-tab-border-width, 0) var(--orin-part-tab-border-style, none) var(--orin-part-tab-border-color, currentcolor);
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--orin-text-secondary));
   font-size: 0.8125rem;
   font-weight: var(--orin-font-weight-medium);
   padding: 6px 12px;
-  border-radius: var(--orin-radius-pill);
+  border-radius: var(--orin-part-tab-radius, var(--orin-radius-pill));
   cursor: pointer;
   transition:
     background-color 160ms var(--orin-spring-snappy),
@@ -176,7 +176,7 @@
 }
 
 .onboarding-locale-pill__btn:hover {
-  color: var(--orin-text-primary);
+  color: var(--orin-part-tab-color-hover, var(--orin-text-primary));
 }
 
 .onboarding-locale-pill__btn:focus-visible {
@@ -185,6 +185,14 @@
 }
 
 .onboarding-locale-pill__btn.is-active {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   background: var(--orin-accent);
   color: var(--orin-accent-ink);
   font-weight: var(--orin-font-weight-semibold);
@@ -208,7 +216,7 @@
   width: 100%;
   max-width: 680px;
   padding: 36px 38px 32px;
-  border-radius: var(--orin-radius-sheet);
+  border-radius: var(--orin-part-modal-radius, var(--orin-radius-sheet));
 }
 
 .onboarding-sheet__eyebrow {
@@ -223,7 +231,7 @@
   padding: 4px 12px;
   border-radius: var(--orin-radius-pill);
   background: var(--orin-surface-translucent-strong);
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   color: var(--orin-text-secondary);
   font-size: 0.75rem;
   font-weight: var(--orin-font-weight-medium);
@@ -275,7 +283,7 @@
 
 .onboarding-card {
   padding: 22px 24px;
-  border-radius: var(--orin-radius-card);
+  border-radius: var(--orin-part-card-radius, var(--orin-radius-card));
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -327,10 +335,10 @@
   width: 100%;
   min-height: 44px;
   padding: 10px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-3);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-field-radius, var(--orin-r-12));
+  border: var(--orin-part-field-border-width, var(--orin-border-w)) var(--orin-part-field-border-style, solid) var(--orin-part-field-border-color, var(--orin-border));
+  background: var(--orin-part-field-bg, var(--orin-surface-3));
+  color: var(--orin-part-field-color, var(--orin-text-primary));
   font-family: inherit;
   font-size: 0.9375rem;
   transition:
@@ -367,7 +375,7 @@
   align-items: center;
   text-align: center;
   padding: 28px 26px;
-  border-color: var(--orin-accent-border);
+  border-color: var(--orin-part-card-border-color, var(--orin-accent-border));
 }
 
 .onboarding-ready-card__badges {
@@ -381,10 +389,10 @@
   display: inline-flex;
   align-items: center;
   padding: 4px 10px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-translucent-strong);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-badge-radius, var(--orin-radius-pill));
+  border: var(--orin-part-badge-border-width, var(--orin-border-w)) var(--orin-part-badge-border-style, solid) var(--orin-part-badge-border-color, var(--orin-border));
+  background: var(--orin-part-badge-bg, var(--orin-surface-translucent-strong));
+  color: var(--orin-part-badge-color, var(--orin-text-secondary));
   font-size: 0.75rem;
   font-weight: var(--orin-font-weight-medium);
 }
@@ -421,10 +429,10 @@
 
 .onboarding-provider-chip {
   padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-translucent);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-chip-radius, var(--orin-r-12));
+  border: var(--orin-part-chip-border-width, var(--orin-border-w)) var(--orin-part-chip-border-style, solid) var(--orin-part-chip-border-color, var(--orin-border));
+  background: var(--orin-part-chip-bg, var(--orin-surface-translucent));
+  color: var(--orin-part-chip-color, var(--orin-text-secondary));
   font-size: 0.875rem;
   font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
@@ -435,8 +443,8 @@
 }
 
 .onboarding-provider-chip:hover {
-  border-color: var(--orin-border-strong);
-  color: var(--orin-text-primary);
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-border-strong));
+  color: var(--orin-part-chip-color-hover, var(--orin-text-primary));
 }
 
 .onboarding-provider-chip:focus-visible {
@@ -445,6 +453,14 @@
 }
 
 .onboarding-provider-chip.is-selected {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-bg-hover: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-color-hover: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
+  --orin-part-chip-border-color-hover: initial;
+  --orin-part-chip-shadow: initial;
   border-color: var(--orin-accent);
   background: var(--orin-accent-bg);
   color: var(--orin-text-primary);
@@ -470,7 +486,7 @@
   width: 32px;
   height: 32px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--orin-r-8);
   background: transparent;
   color: var(--orin-text-secondary);
   display: inline-flex;
@@ -497,7 +513,7 @@
   text-decoration: none;
   padding: 5px 10px;
   border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-accent-border);
+  border: var(--orin-border-w) solid var(--orin-accent-border);
   background: var(--orin-accent-bg);
   transition: filter 150ms var(--orin-spring-snappy);
 }
@@ -524,8 +540,8 @@
   justify-content: space-between;
   gap: 12px;
   padding: 11px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-translucent);
   color: var(--orin-text-primary);
   font-size: 0.875rem;
@@ -600,7 +616,7 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  border-top: 1px solid var(--orin-border-subtle);
+  border-top: var(--orin-border-w) solid var(--orin-border-subtle);
 }
 
 .onboarding-accordion__actions {
@@ -610,20 +626,20 @@
 
 .onboarding-status-banner {
   padding: 11px 14px;
-  border-radius: 12px;
+  border-radius: var(--orin-r-12);
   font-size: 0.85rem;
   font-weight: var(--orin-font-weight-medium);
 }
 
 .onboarding-status-banner--success {
   background: var(--orin-success-bg);
-  border: 1px solid var(--orin-success-border);
+  border: var(--orin-border-w) solid var(--orin-success-border);
   color: var(--orin-success);
 }
 
 .onboarding-status-banner--error {
   background: var(--orin-danger-bg);
-  border: 1px solid var(--orin-danger-border);
+  border: var(--orin-border-w) solid var(--orin-danger-border);
   color: var(--orin-danger);
 }
 
@@ -663,13 +679,13 @@
 }
 
 .onboarding-family-tabs__btn {
-  border: none;
-  background: transparent;
-  color: var(--orin-text-secondary);
+  border: var(--orin-part-tab-border-width, 0) var(--orin-part-tab-border-style, none) var(--orin-part-tab-border-color, currentcolor);
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--orin-text-secondary));
   font-size: 0.8125rem;
   font-weight: var(--orin-font-weight-medium);
   padding: 6px 14px;
-  border-radius: var(--orin-radius-pill);
+  border-radius: var(--orin-part-tab-radius, var(--orin-radius-pill));
   cursor: pointer;
   transition:
     background-color 160ms var(--orin-spring-snappy),
@@ -677,7 +693,7 @@
 }
 
 .onboarding-family-tabs__btn:hover {
-  color: var(--orin-text-primary);
+  color: var(--orin-part-tab-color-hover, var(--orin-text-primary));
 }
 
 .onboarding-family-tabs__btn:focus-visible {
@@ -686,6 +702,14 @@
 }
 
 .onboarding-family-tabs__btn.is-active {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   background: var(--orin-accent);
   color: var(--orin-accent-ink);
   font-weight: var(--orin-font-weight-semibold);
@@ -704,10 +728,10 @@
   text-align: center;
   gap: 8px;
   padding: 14px 10px;
-  border-radius: 16px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-translucent);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-card-radius, var(--orin-r-16));
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-border));
+  background: var(--orin-part-card-bg, var(--orin-surface-translucent));
+  color: var(--orin-part-card-color, var(--orin-text-primary));
   cursor: pointer;
   transition:
     transform 160ms var(--orin-spring-snappy),
@@ -716,8 +740,8 @@
 }
 
 .onboarding-avatar-option:hover {
-  border-color: var(--orin-border-strong);
-  background: var(--orin-surface-hover);
+  border-color: var(--orin-part-card-border-color-hover, var(--orin-border-strong));
+  background: var(--orin-part-card-bg-hover, var(--orin-surface-hover));
   transform: translateY(-1px);
 }
 
@@ -727,6 +751,14 @@
 }
 
 .onboarding-avatar-option.is-selected {
+  --orin-part-card-bg: initial;
+  --orin-part-card-bg-hover: initial;
+  --orin-part-card-color: initial;
+  --orin-part-card-color-hover: initial;
+  --orin-part-card-frame: initial;
+  --orin-part-card-border-color: initial;
+  --orin-part-card-border-color-hover: initial;
+  --orin-part-card-shadow: initial;
   border-color: var(--orin-accent);
   background: var(--orin-accent-bg);
 }
@@ -757,10 +789,10 @@
 
 .onboarding-goal-chip {
   padding: 9px 14px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-translucent);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-chip-radius, var(--orin-radius-pill));
+  border: var(--orin-part-chip-border-width, var(--orin-border-w)) var(--orin-part-chip-border-style, solid) var(--orin-part-chip-border-color, var(--orin-border));
+  background: var(--orin-part-chip-bg, var(--orin-surface-translucent));
+  color: var(--orin-part-chip-color, var(--orin-text-secondary));
   font-size: 0.85rem;
   font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
@@ -771,8 +803,8 @@
 }
 
 .onboarding-goal-chip:hover {
-  border-color: var(--orin-border-strong);
-  color: var(--orin-text-primary);
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-border-strong));
+  color: var(--orin-part-chip-color-hover, var(--orin-text-primary));
 }
 
 .onboarding-goal-chip:focus-visible {
@@ -781,6 +813,14 @@
 }
 
 .onboarding-goal-chip.is-selected {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-bg-hover: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-color-hover: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
+  --orin-part-chip-border-color-hover: initial;
+  --orin-part-chip-shadow: initial;
   border-color: var(--orin-accent);
   background: var(--orin-accent-bg);
   color: var(--orin-text-primary);
@@ -821,7 +861,7 @@
   font-size: 0.875rem;
   font-weight: var(--orin-font-weight-medium);
   padding: 6px 8px;
-  border-radius: 8px;
+  border-radius: var(--orin-r-8);
   cursor: pointer;
   transition: color 150ms var(--orin-spring-snappy);
 }
@@ -881,7 +921,7 @@ body.reduce-motion .onboarding-accordion__chevron {
 
   .onboarding-sheet {
     padding: 24px 20px;
-    border-radius: var(--orin-radius-card);
+    border-radius: var(--orin-part-modal-radius, var(--orin-radius-card));
   }
 
   .onboarding-heading {

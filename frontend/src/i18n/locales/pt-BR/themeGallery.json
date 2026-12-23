@@ -1,0 +1,127 @@
+{
+  "title": "Temas",
+  "groups": {
+    "builtinTitle": "Embutidos",
+    "builtinDescription": "Modos visuais e cores de destaque padrão incluídos no Orin.",
+    "builtinUseDefault": "Usar visual embutido",
+    "examplesTitle": "Exemplos",
+    "examplesDescription": "Temas prontos para aplicar ou copiar para a sua coleção.",
+    "mineTitle": "Meus temas",
+    "mineDescription": "Crie, edite, exporte ou importe pacotes .orintheme.",
+    "count": "{{count}} de {{limit}}"
+  },
+  "scopes": {
+    "general": "Geral",
+    "chat": "Chat",
+    "code": "Code",
+    "pulse": "Pulse"
+  },
+  "modesPanel": {
+    "title": "Tema por modo",
+    "description": "Escolha o tema geral e, se quiser, um tema próprio para Chat, Code e Pulse.",
+    "builtinOption": "Visual atual (embutido)",
+    "inheritOption": "Herdar do geral",
+    "unavailableOption": "Tema indisponível",
+    "scopeLabel": "Tema para {{scope}}",
+    "useLayoutLabel": "Usar o layout do tema",
+    "useLayoutDescription": "Permite que o tema ativo ajuste barra lateral, cabeçalho, densidade e posição do compositor."
+  },
+  "badges": {
+    "inUse": "Em uso",
+    "inUseModes": "Em uso: {{modes}}",
+    "cssPending": "CSS pendente",
+    "draft": "Rascunho",
+    "dualVariant": "Escuro e claro"
+  },
+  "actions": {
+    "createNew": "Criar novo",
+    "creating": "Criando...",
+    "import": "Importar",
+    "importing": "Importando...",
+    "apply": "Aplicar",
+    "applied": "Em uso",
+    "edit": "Editar",
+    "more": "Mais ações para {{name}}",
+    "useInScope": "Usar no {{scope}}",
+    "inheritScope": "Voltar a herdar o geral no {{scope}}",
+    "duplicate": "Duplicar",
+    "rename": "Renomear",
+    "export": "Exportar .orintheme",
+    "delete": "Excluir",
+    "retry": "Tentar de novo",
+    "cancel": "Cancelar",
+    "save": "Salvar",
+    "dismiss": "Fechar aviso"
+  },
+  "create": {
+    "defaultName": "Meu tema"
+  },
+  "empty": {
+    "title": "Nenhum tema personalizado ainda",
+    "description": "Crie um tema a partir do visual atual ou solte um arquivo .orintheme aqui."
+  },
+  "loading": "Carregando temas...",
+  "dropzone": {
+    "hint": "Arraste e solte um pacote .orintheme aqui para importar",
+    "active": "Solte para importar este pacote de tema"
+  },
+  "card": {
+    "byAuthor": "Por {{author}}",
+    "lockedMessage": "Em uso, tente de novo em instantes.",
+    "corruptedMessage": "O arquivo deste tema está danificado e só pode ser excluído."
+  },
+  "safeMode": {
+    "title": "Modo seguro ligado",
+    "description": "Os temas personalizados estão pausados enquanto o modo seguro estiver ligado. Desative o modo seguro para exibir temas aplicados.",
+    "blockedApply": "O modo seguro está ligado: temas personalizados ficam pausados até o modo seguro ser desativado."
+  },
+  "limit": {
+    "reached": "Você atingiu o limite de {{limit}} temas. Exclua um tema sem uso antes de criar ou importar outro."
+  },
+  "errors": {
+    "loadFailed": "Não foi possível carregar os temas. Verifique a conexão e tente de novo.",
+    "conflict": "Este tema foi alterado em outra janela. A lista foi recarregada.",
+    "actionFailed": "Não foi possível concluir a ação. Tente de novo.",
+    "exportFailed": "Não foi possível exportar este tema. Tente de novo.",
+    "deleteFailed": "Não foi possível excluir este tema. Tente de novo.",
+    "renameInvalid": "Informe um nome válido com até 60 caracteres."
+  },
+  "import": {
+    "progress": "Importando pacote de tema...",
+    "pendingCssTitle": "CSS personalizado desligado até ser aprovado",
+    "pendingCssDescription": "\"{{name}}\" foi importado com CSS personalizado. O CSS fica desligado até você revisar e aprovar.",
+    "problemsHeading": "Detalhes informados pelo servidor:",
+    "errors": {
+      "theme_payload_too_large": "O pacote de tema é grande demais para importar.",
+      "theme_package_invalid": "O pacote de tema é inválido ou está incompleto.",
+      "theme_invalid": "O tema não passou na validação.",
+      "theme_limit_exceeded": "Você atingiu o limite de {{limit}} temas.",
+      "theme_locked": "Os temas estão em uso no momento. Tente de novo.",
+      "generic": "Não foi possível importar este pacote de tema."
+    }
+  },
+  "dialogs": {
+    "deleteTitle": "Excluir tema?",
+    "deleteMessage": "\"{{name}}\" será removido permanentemente dos seus temas.",
+    "deleteInUseWarning": "Este tema está em uso em: {{modes}}. Esses modos voltarão para o tema padrão ou geral.",
+    "deleteConfirm": "Excluir tema",
+    "deleting": "Excluindo...",
+    "renameTitle": "Renomear tema",
+    "renameLabel": "Nome do tema",
+    "renaming": "Salvando..."
+  },
+  "live": {
+    "appliedGeneral": "\"{{name}}\" aplicado como tema geral.",
+    "appliedScope": "\"{{name}}\" aplicado no modo {{scope}}.",
+    "inheritedScope": "{{scope}} voltou a herdar o tema geral.",
+    "builtinGeneral": "Tema geral voltou para o visual embutido.",
+    "layoutEnabled": "Layout do tema ativado.",
+    "layoutDisabled": "Layout do tema desativado.",
+    "created": "Tema \"{{name}}\" criado.",
+    "duplicated": "Cópia \"{{name}}\" criada.",
+    "renamed": "Tema renomeado para \"{{name}}\".",
+    "exported": "Tema \"{{name}}\" exportado.",
+    "deleted": "Tema \"{{name}}\" excluído.",
+    "imported": "Tema \"{{name}}\" importado."
+  }
+}

@@ -12,6 +12,7 @@ import {
   type PipelineReview,
   type StartedRun,
 } from '../../api/pipelines'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import { formatCost, formatTokens } from './format'
 import './pipelines.css'
 
@@ -175,6 +176,7 @@ export function PipelineRunForm({
   onApproved?: () => void
   onCancel?: () => void
 }) {
+  const protectedApproval = useProtectedSurface()
   const [values, setValues] = useState<Record<string, FieldValue>>(() =>
     Object.fromEntries(pipeline.inputs.map((spec) => [spec.name, initialField(spec, presets[spec.name])])),
   )
@@ -381,7 +383,8 @@ export function PipelineRunForm({
       </section>
 
       {needsApproval && review && (
-        <section className="pipeline-approval" aria-label="Aprovação do pipeline do projeto" data-testid="pipeline-approval">
+        <section className="pipeline-approval" aria-label="Aprovação do pipeline do projeto" data-testid="pipeline-approval" {...protectedApproval}>
+          <OrinProtectedSeal />
           <h3>Este pipeline é do projeto e roda comandos</h3>
           <p className="pipeline-muted">Revise os comandos abaixo. A aprovação vale para este arquivo exato: se ele mudar, será preciso aprovar de novo.</p>
           <ReviewBlock review={review} />

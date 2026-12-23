@@ -1076,7 +1076,7 @@ export function WorkspaceNavigation({
           aria-modal="true"
           aria-label={t('common.nav.createProject')}
         >
-          <form onSubmit={(event) => { event.preventDefault(); void submitProject() }}>
+          <form className="project-dialog__sheet" onSubmit={(event) => { event.preventDefault(); void submitProject() }}>
             <div className="project-dialog__header">
               <h2>{t('common.nav.createProject')}</h2>
               <p className="project-dialog__subtitle">{t('header.overflow.createProjectTitle')}</p>

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { cancelBrowserControl, submitBrowserSecret } from '../../api/browserControl'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import type { ConversationActivityEvent } from './activityTypes'
 
 export type BrowserHandoffCardInfo = {
@@ -182,6 +183,7 @@ export function BrowserHandoffCard({
   client,
   onOpenBrowserTab,
 }: BrowserHandoffCardProps) {
+  const protectedSurface = useProtectedSurface()
   const resolvedClient = client ?? createBrowserApiClient()
   const [secretValue, setSecretValue] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -238,6 +240,7 @@ export function BrowserHandoffCard({
     <div
       data-testid="browser-handoff-card"
       className="my-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-raised)] p-3 text-sm text-[var(--text-primary)]"
+      {...protectedSurface}
     >
       <div className="flex items-start justify-between gap-2">
         <div>
@@ -248,6 +251,7 @@ export function BrowserHandoffCard({
           </p>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">{info.reason}</p>
         </div>
+        <OrinProtectedSeal />
       </div>
 
       {resolvedStatus ? (

@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import { decideMcpServer, getMcpConfig, type McpConfigServer } from '../../api/settings'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import { SettingsSection } from '../settings/SettingsSection'
 import { Card, describeError, ErrorNote, FolderBanner, useFolderConversation, useLoaded, useSettingsClient } from './shared'
 
@@ -16,6 +17,7 @@ const STATE: Record<McpConfigServer['state'], string> = { on: 'ligado', pending:
  * catalog are on the MCP page.
  */
 export function McpScopesSection() {
+  const protectedApproval = useProtectedSurface()
   const client = useSettingsClient()
   const conversationId = useFolderConversation()
   const load = useCallback(() => getMcpConfig(client, conversationId), [client, conversationId])
@@ -60,21 +62,24 @@ export function McpScopesSection() {
       )}
       {data && data.pending.length > 0 && (
         <Card title="Servidores do projeto aguardando a sua aprovação" id="mcp-pending">
-          <p className="code-settings__muted">Um servidor MCP roda um programa no seu computador. Aprove só o que você conhece; a escolha vale para esta pasta e fica fora do repositório.</p>
-          <ul className="code-settings__rules">
-            {data.pending.map((server) => (
-              <li key={server.name} className="code-settings__rule code-settings__mcp-pending">
-                <div className="code-settings__rule-text">
-                  <strong>{server.name}</strong> <span className="code-settings__muted">{server.transport}</span>
-                  <div><code>{server.shown || '—'}</code></div>
-                  <span className="code-settings__file">{server.source}</span>
-                </div>
-                <button type="button" className="button button--primary" disabled={busy || !conversationId} onClick={() => void decide(server.name, 'approve')}>Aprovar</button>
-                <button type="button" className="ghost-button" disabled={busy || !conversationId} onClick={() => void decide(server.name, 'deny')}>Negar</button>
-              </li>
-            ))}
-          </ul>
-          <ErrorNote error={error} />
+          <div className="grid gap-[12px]" {...protectedApproval}>
+            <OrinProtectedSeal />
+            <p className="code-settings__muted">Um servidor MCP roda um programa no seu computador. Aprove só o que você conhece; a escolha vale para esta pasta e fica fora do repositório.</p>
+            <ul className="code-settings__rules">
+              {data.pending.map((server) => (
+                <li key={server.name} className="code-settings__rule code-settings__mcp-pending">
+                  <div className="code-settings__rule-text">
+                    <strong>{server.name}</strong> <span className="code-settings__muted">{server.transport}</span>
+                    <div><code>{server.shown || '—'}</code></div>
+                    <span className="code-settings__file">{server.source}</span>
+                  </div>
+                  <button type="button" className="button button--primary" disabled={busy || !conversationId} onClick={() => void decide(server.name, 'approve')}>Aprovar</button>
+                  <button type="button" className="ghost-button" disabled={busy || !conversationId} onClick={() => void decide(server.name, 'deny')}>Negar</button>
+                </li>
+              ))}
+            </ul>
+            <ErrorNote error={error} />
+          </div>
         </Card>
       )}
       {data && (

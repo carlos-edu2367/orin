@@ -16,11 +16,11 @@
   height: 52px;
   padding: 6px 18px;
   padding-right: max(18px, calc(18px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
-  border-bottom: 1px solid var(--orin-glass-border);
-  background: var(--orin-glass-fill-subtle);
+  border-bottom: var(--orin-part-header-border-width, var(--orin-border-w)) var(--orin-part-header-border-style, solid) var(--orin-part-header-border-color, var(--orin-glass-border));
+  background: var(--orin-part-header-bg, var(--orin-glass-fill-subtle));
   backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
   -webkit-backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
-  box-shadow: inset 0 -1px 0 var(--orin-glass-border);
+  box-shadow: var(--orin-part-header-shadow, inset 0 -1px 0 var(--orin-glass-border));
   overflow: visible;
   z-index: 20;
 }
@@ -73,8 +73,8 @@
 }
 
 .canvas-header__voice-btn.orin-glass-pill:hover:not(:disabled) {
-  border-color: var(--orin-border-strong);
-  color: var(--orin-text-primary);
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-border-strong));
+  color: var(--orin-part-chip-color-hover, var(--orin-text-primary));
 }
 
 /* ==========================================================================
@@ -87,8 +87,8 @@
   gap: 6px;
   min-width: 0;
   padding: 4px 18px;
-  border-bottom: 1px solid var(--orin-glass-border);
-  background: var(--orin-glass-fill-subtle);
+  border-bottom: var(--orin-part-header-border-width, var(--orin-border-w)) var(--orin-part-header-border-style, solid) var(--orin-part-header-border-color, var(--orin-glass-border));
+  background: var(--orin-part-header-bg, var(--orin-glass-fill-subtle));
   backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
   -webkit-backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
   flex-shrink: 0;
@@ -132,13 +132,13 @@
   height: 30px;
   padding: 0;
   flex-shrink: 0;
-  color: var(--orin-text-secondary);
+  color: var(--orin-part-chip-color, var(--orin-text-secondary));
   cursor: pointer;
 }
 
 .chat-header-left__expand-btn:hover {
-  color: var(--orin-text-primary);
-  border-color: var(--orin-border-strong);
+  color: var(--orin-part-chip-color-hover, var(--orin-text-primary));
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-border-strong));
 }
 
 .chat-header-left__expand-btn:focus-visible {
@@ -152,10 +152,10 @@
   justify-content: center;
   height: 22px;
   padding: 0 7px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-accent-border);
-  background: var(--orin-accent-bg);
-  color: var(--orin-accent-soft);
+  border-radius: var(--orin-part-badge-radius, var(--orin-radius-pill));
+  border: var(--orin-part-badge-border-width, var(--orin-border-w)) var(--orin-part-badge-border-style, solid) var(--orin-part-badge-border-color, var(--orin-accent-border));
+  background: var(--orin-part-badge-bg, var(--orin-accent-bg));
+  color: var(--orin-part-badge-color, var(--orin-accent-soft));
   font-family: var(--mono);
   font-size: 0.7rem;
   font-weight: var(--orin-font-weight-semibold);
@@ -180,14 +180,14 @@
   white-space: nowrap;
   font-size: 0.8125rem;
   font-weight: var(--orin-font-weight-medium);
-  color: var(--orin-text-secondary);
+  color: var(--orin-part-chip-color, var(--orin-text-secondary));
   text-decoration: none;
   flex-shrink: 0;
   transition: color 160ms var(--orin-spring-snappy);
 }
 
 .chat-header-left__project:hover {
-  color: var(--orin-text-primary);
+  color: var(--orin-part-chip-color-hover, var(--orin-text-primary));
 }
 
 .chat-header-left__sep {
@@ -270,7 +270,7 @@
   height: 24px;
   padding: 0 8px 0 5px;
   border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-warning-border, var(--orin-glass-border));
+  border: var(--orin-border-w) solid var(--orin-warning-border, var(--orin-glass-border));
   background: var(--orin-warning-bg, var(--orin-glass-fill-subtle));
   color: var(--orin-warning, var(--orin-text-primary));
   font-family: var(--mono);
@@ -330,10 +330,10 @@
   gap: 5px;
   height: 28px;
   padding: 0 11px;
-  border: 0;
-  border-radius: var(--orin-radius-pill);
-  background: transparent;
-  color: var(--orin-text-secondary);
+  border: var(--orin-part-tab-border-width, 0) var(--orin-part-tab-border-style, none) var(--orin-part-tab-border-color, currentcolor);
+  border-radius: var(--orin-part-tab-radius, var(--orin-radius-pill));
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--orin-text-secondary));
   font-size: 0.78rem;
   font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
@@ -345,10 +345,18 @@
 }
 
 .chat-header-voice-switch__btn:hover {
-  color: var(--orin-text-primary);
+  color: var(--orin-part-tab-color-hover, var(--orin-text-primary));
 }
 
 .chat-header-voice-switch__btn.is-active {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   background: var(--orin-accent);
   color: var(--orin-accent-ink);
   font-weight: var(--orin-font-weight-semibold);
@@ -368,16 +376,24 @@
   padding: 0 12px;
   font-size: 0.78rem;
   font-weight: var(--orin-font-weight-medium);
-  color: var(--orin-text-primary);
+  color: var(--orin-part-chip-color, var(--orin-text-primary));
   cursor: pointer;
   white-space: nowrap;
 }
 
 .chat-header-workbench-btn:hover {
-  border-color: var(--orin-border-strong);
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-border-strong));
 }
 
 .chat-header-workbench-btn.is-active {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-bg-hover: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-color-hover: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
+  --orin-part-chip-border-color-hover: initial;
+  --orin-part-chip-shadow: initial;
   border-color: var(--orin-accent-border);
   background: var(--orin-accent-bg);
   color: var(--orin-accent-soft);
@@ -395,9 +411,9 @@
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  border-radius: var(--orin-radius-pill);
-  background: var(--orin-accent);
-  color: var(--orin-accent-ink);
+  border-radius: var(--orin-part-badge-radius, var(--orin-radius-pill));
+  background: var(--orin-part-badge-bg, var(--orin-accent));
+  color: var(--orin-part-badge-color, var(--orin-accent-ink));
   font-family: var(--mono);
   font-size: 0.6875rem;
   font-weight: var(--orin-font-weight-semibold);
@@ -410,12 +426,24 @@
   width: 34px;
   height: 34px;
   padding: 0;
-  color: var(--orin-text-secondary);
+  color: var(--orin-part-chip-color, var(--orin-text-secondary));
   cursor: pointer;
 }
 
-.chat-header-more-btn:hover,
+.chat-header-more-btn:hover {
+  color: var(--orin-part-chip-color-hover, var(--orin-text-primary));
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-border-strong));
+}
+
 .chat-header-more-btn.is-active {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-bg-hover: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-color-hover: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
+  --orin-part-chip-border-color-hover: initial;
+  --orin-part-chip-shadow: initial;
   color: var(--orin-text-primary);
   border-color: var(--orin-border-strong);
 }
@@ -465,8 +493,8 @@
   gap: 9px;
   width: 100%;
   padding: 8px 10px;
-  border: 1px solid transparent;
-  border-radius: 12px;
+  border: var(--orin-border-w) solid transparent;
+  border-radius: var(--orin-r-12);
   background: transparent;
   color: var(--orin-text-primary);
   font-size: 0.8125rem;
@@ -520,8 +548,8 @@
 .chat-header-overflow__project-panel {
   margin: 4px 2px 2px;
   padding: 10px;
-  border-radius: 14px;
-  border: 1px solid var(--orin-glass-border);
+  border-radius: var(--orin-r-14);
+  border: var(--orin-border-w) solid var(--orin-glass-border);
   background: var(--orin-glass-fill-subtle);
   display: flex;
   flex-direction: column;
@@ -545,10 +573,10 @@
 .chat-header-overflow__project-input {
   width: 100%;
   padding: 7px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-glass-border);
-  background: var(--orin-surface-1);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-field-radius, var(--orin-r-10));
+  border: var(--orin-part-field-border-width, var(--orin-border-w)) var(--orin-part-field-border-style, solid) var(--orin-part-field-border-color, var(--orin-glass-border));
+  background: var(--orin-part-field-bg, var(--orin-surface-1));
+  color: var(--orin-part-field-color, var(--orin-text-primary));
   font-size: 0.8rem;
 }
 
@@ -561,7 +589,7 @@
    ========================================================================== */
 
 .composer__surface.orin-glass-composer {
-  border-radius: var(--orin-radius-card);
+  border-radius: var(--orin-part-composer-radius, var(--orin-radius-card));
   padding: 2px;
 }
 
@@ -571,7 +599,7 @@
   gap: 6px;
   padding: 4px 10px;
   border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-glass-border);
+  border: var(--orin-border-w) solid var(--orin-glass-border);
   background: var(--orin-glass-fill-subtle);
   font-family: var(--mono);
   font-size: 0.6875rem;
@@ -593,10 +621,10 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-glass-border);
-  background: var(--orin-glass-fill-pill);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-chip-radius, var(--orin-radius-pill));
+  border: var(--orin-part-chip-border-width, var(--orin-border-w)) var(--orin-part-chip-border-style, solid) var(--orin-part-chip-border-color, var(--orin-glass-border));
+  background: var(--orin-part-chip-bg, var(--orin-glass-fill-pill));
+  color: var(--orin-part-chip-color, var(--orin-text-primary));
   font-family: var(--mono);
   font-size: 0.6875rem;
   font-weight: var(--orin-font-weight-semibold);
@@ -608,10 +636,18 @@
 }
 
 .composer__live-toggle:hover {
-  border-color: var(--orin-accent-border);
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-accent-border));
 }
 
 .composer__live-toggle.is-active {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-bg-hover: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-color-hover: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
+  --orin-part-chip-border-color-hover: initial;
+  --orin-part-chip-shadow: initial;
   border-color: var(--orin-accent);
   background: var(--orin-accent);
   color: var(--orin-accent-ink);
@@ -622,10 +658,10 @@
   align-items: center;
   gap: 6px;
   padding: 4px 14px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-glass-border);
-  background: var(--orin-glass-fill-pill);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-button-radius, var(--orin-radius-pill));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-glass-border));
+  background: var(--orin-part-button-bg, var(--orin-glass-fill-pill));
+  color: var(--orin-part-button-color, var(--orin-text-secondary));
   font-size: 0.75rem;
   cursor: pointer;
   transition:
@@ -634,8 +670,8 @@
 }
 
 .chat__load-older-btn:hover:not(:disabled) {
-  border-color: var(--orin-accent-border);
-  color: var(--orin-text-primary);
+  border-color: var(--orin-part-button-border-color-hover, var(--orin-accent-border));
+  color: var(--orin-part-button-color-hover, var(--orin-text-primary));
 }
 
 .chat__load-older-btn:disabled {
@@ -649,7 +685,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 4px;
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-accent-bg);
   padding: 2px 4px;
   font-family: var(--mono);
@@ -671,8 +707,8 @@
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-success-border);
+  border-radius: var(--orin-part-badge-radius, var(--orin-radius-pill));
+  border: var(--orin-border-w) solid var(--orin-success-border);
   background: var(--orin-success-bg);
   font-family: var(--mono);
   font-size: 0.625rem;
@@ -690,13 +726,13 @@
   padding: 7px 12px;
   font-size: 0.78rem;
   font-weight: var(--orin-font-weight-medium);
-  color: var(--orin-text-primary);
+  color: var(--orin-part-chip-color, var(--orin-text-primary));
   cursor: pointer;
 }
 
 .project-navigation__new-code-btn:hover {
-  border-color: var(--orin-accent-border);
-  color: var(--orin-accent-soft);
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-accent-border));
+  color: var(--orin-part-chip-color-hover, var(--orin-accent-soft));
 }
 
 .project-navigation__new-code-icon {
@@ -712,8 +748,8 @@
 @supports not (backdrop-filter: blur(1px)) {
   .canvas-header.canvas-header--glass,
   .canvas-pinned-bar {
-    background: var(--orin-surface-1);
-    border-bottom-color: var(--orin-border-strong);
+    background: var(--orin-part-header-bg, var(--orin-surface-1));
+    border-bottom-color: var(--orin-part-header-border-color, var(--orin-border-strong));
   }
 }
 

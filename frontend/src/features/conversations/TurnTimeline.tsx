@@ -2,10 +2,12 @@ import { memo, useMemo, useState, type ReactNode } from 'react'
 import { humanizeToolName } from '../../lib/toolHumanizer'
 import { McpReauthCard, type McpReauthInfo } from './McpReauthCard'
 import { SkillProposalCard, extractSkillProposalInfo } from './SkillProposalCard'
+import { ThemeProposalCard, extractThemeProposalInfo } from './ThemeProposalCard'
 import { BrowserHandoffCard, extractBrowserHandoffInfo } from './BrowserHandoffCard'
 import { MarkdownMessage } from './MarkdownMessage'
 import { MessageAttachments } from './MessageAttachments'
 import { useTheme } from '../../app/ThemeContext'
+import { ProtectedSurface } from '../../components/ProtectedSurface'
 import { usePacedReveal } from './hooks/usePacedReveal'
 import { renderActivityGroup } from './ActivityStream'
 import { CodeToolCallBlock, formatToolSignature, resolveVisualStatus } from './CodeToolCallBlock'
@@ -1464,6 +1466,12 @@ export const TurnTimeline = memo(function TurnTimeline({
       return <SkillProposalCard info={skillProposalInfo} client={client} />
     }
 
+    const themeProposalEvent = [...group.events].reverse().find((ev) => extractThemeProposalInfo(ev) !== null)
+    const themeProposalInfo = themeProposalEvent ? extractThemeProposalInfo(themeProposalEvent) : null
+    if (themeProposalEvent && themeProposalInfo) {
+      return <ThemeProposalCard proposal={themeProposalInfo} client={client} />
+    }
+
     if (browserHumanHandoffEnabled) {
       const browserHandoffEvent = [...group.events].reverse().find((ev) => extractBrowserHandoffInfo(ev) !== null)
       const browserHandoffInfo = browserHandoffEvent ? extractBrowserHandoffInfo(browserHandoffEvent) : null
@@ -1705,7 +1713,7 @@ export const TurnTimeline = memo(function TurnTimeline({
           <span className="font-mono text-[11px]">Checkpoint disponível</span>
           <div className="flex flex-wrap items-center gap-1.5">
             {confirmingRewind && !rewound ? (
-              <div className="flex items-center gap-1.5" data-testid="rewind-confirm-bar">
+              <ProtectedSurface className="flex items-center gap-1.5" data-testid="rewind-confirm-bar">
                 <span className="font-mono text-[11px] text-amber-300">Confirmar reversão?</span>
                 <button
                   type="button"
@@ -1725,7 +1733,7 @@ export const TurnTimeline = memo(function TurnTimeline({
                 >
                   Cancelar
                 </button>
-              </div>
+              </ProtectedSurface>
             ) : (
               <button
                 type="button"

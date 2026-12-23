@@ -7,6 +7,14 @@
 }
 
 .composer__voice-button.is-recording {
+  --orin-part-icon-button-bg: initial;
+  --orin-part-icon-button-color: initial;
+  --orin-part-icon-button-frame: initial;
+  --orin-part-icon-button-border-color: initial;
+  --orin-part-icon-button-shadow: initial;
+  --orin-part-icon-button-bg-hover: initial;
+  --orin-part-icon-button-color-hover: initial;
+  --orin-part-icon-button-border-color-hover: initial;
   background: color-mix(in srgb, var(--danger) 14%, transparent);
   border-color: color-mix(in srgb, var(--danger) 42%, transparent);
   color: var(--danger);
@@ -14,6 +22,14 @@
 }
 
 .composer__voice-button.is-finalizing {
+  --orin-part-icon-button-bg: initial;
+  --orin-part-icon-button-color: initial;
+  --orin-part-icon-button-frame: initial;
+  --orin-part-icon-button-border-color: initial;
+  --orin-part-icon-button-shadow: initial;
+  --orin-part-icon-button-bg-hover: initial;
+  --orin-part-icon-button-color-hover: initial;
+  --orin-part-icon-button-border-color-hover: initial;
   background: var(--orin-accent-soft, var(--signal-soft));
   border-color: var(--orin-accent-border, var(--signal-dim));
   color: var(--orin-accent, var(--signal));
@@ -31,7 +47,7 @@
   margin: 8px 10px 0;
   padding: 7px 10px;
   border-radius: 11px;
-  border: 1px solid var(--orin-accent-border, var(--signal-dim));
+  border: var(--orin-border-w) solid var(--orin-accent-border, var(--signal-dim));
   background: var(--orin-surface-1, var(--surface));
   color: var(--orin-text-primary, var(--text));
   font-size: 12.5px;
@@ -52,7 +68,7 @@
 .composer__dictation-dot {
   width: 8px;
   height: 8px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--danger);
   flex-shrink: 0;
   animation: composer-dictation-pulse 1.35s var(--ease) infinite;
@@ -124,10 +140,10 @@
 .composer__dictation-btn {
   min-height: 26px;
   padding: 0 9px;
-  border-radius: 8px;
-  border: 1px solid var(--orin-border-subtle, var(--line));
-  background: var(--orin-surface-2, var(--raised));
-  color: var(--orin-text-secondary, var(--muted));
+  border-radius: var(--orin-part-button-radius, var(--orin-r-8));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-border-subtle, var(--line)));
+  background: var(--orin-part-button-bg, var(--orin-surface-2, var(--raised)));
+  color: var(--orin-part-button-color, var(--orin-text-secondary, var(--muted)));
   font-size: 11.5px;
   font-weight: 550;
   cursor: pointer;
@@ -135,19 +151,19 @@
 }
 
 .composer__dictation-btn:hover:not(:disabled) {
-  border-color: var(--orin-border-strong, var(--line-strong));
-  color: var(--orin-text-primary, var(--text));
+  border-color: var(--orin-part-button-border-color-hover, var(--orin-border-strong, var(--line-strong)));
+  color: var(--orin-part-button-color-hover, var(--orin-text-primary, var(--text)));
 }
 
 .composer__dictation-btn--primary {
-  border-color: var(--orin-accent-border, var(--signal-dim));
-  background: var(--orin-accent-soft, var(--signal-soft));
-  color: var(--orin-accent, var(--signal));
+  border-color: var(--orin-part-button-primary-border-color, var(--orin-accent-border, var(--signal-dim)));
+  background: var(--orin-part-button-primary-bg, var(--orin-accent-soft, var(--signal-soft)));
+  color: var(--orin-part-button-primary-color, var(--orin-accent, var(--signal)));
 }
 
 .composer__dictation-btn--primary:hover:not(:disabled) {
-  border-color: var(--orin-accent, var(--signal));
-  color: var(--orin-text-primary, var(--text));
+  border-color: var(--orin-part-button-primary-border-color-hover, var(--orin-accent, var(--signal)));
+  color: var(--orin-part-button-primary-color-hover, var(--orin-text-primary, var(--text)));
 }
 
 .composer__dictation-btn:disabled {
@@ -162,8 +178,8 @@
   gap: 10px;
   margin: 8px 10px 0;
   padding: 7px 10px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid color-mix(in srgb, var(--danger) 35%, transparent);
   background: color-mix(in srgb, var(--danger) 9%, var(--orin-surface-1, var(--surface)));
   color: var(--orin-text-primary, var(--text));
   font-size: 12px;
@@ -206,11 +222,11 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px 13px;
-  border-radius: 14px;
-  border: 1px solid var(--orin-border-strong, var(--line-strong));
-  background: var(--orin-surface-2, var(--surface));
-  color: var(--orin-text-primary, var(--text));
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.36);
+  border-radius: var(--orin-part-popover-radius, var(--orin-r-14));
+  border: var(--orin-part-popover-border-width, var(--orin-border-w)) var(--orin-part-popover-border-style, solid) var(--orin-part-popover-border-color, var(--orin-border-strong, var(--line-strong)));
+  background: var(--orin-part-popover-bg, var(--orin-surface-2, var(--surface)));
+  color: var(--orin-part-popover-color, var(--orin-text-primary, var(--text)));
+  box-shadow: var(--orin-part-popover-shadow, 0 20px 50px rgba(0, 0, 0, 0.36));
   text-align: left;
 }
 
@@ -231,8 +247,8 @@
   font: 500 10.5px/1.2 var(--mono);
   color: var(--orin-text-muted, var(--faint));
   padding: 3px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--orin-border-subtle, var(--line));
+  border-radius: var(--orin-r-6);
+  border: var(--orin-border-w) solid var(--orin-border-subtle, var(--line));
   background: var(--orin-surface-1, var(--ink));
 }
 
@@ -249,8 +265,8 @@
   gap: 10px;
   width: 100%;
   padding: 7px 8px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-border-subtle, var(--line));
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--orin-border-subtle, var(--line));
   background: var(--orin-surface-1, var(--ink));
   color: var(--orin-text-primary, var(--text));
   text-align: left;
@@ -288,9 +304,9 @@
   width: 32px;
   height: 18px;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-surface-3, var(--raised));
-  border: 1px solid var(--orin-border-strong, var(--line-strong));
+  border: var(--orin-border-w) solid var(--orin-border-strong, var(--line-strong));
   flex-shrink: 0;
   transition: background 0.16s var(--ease), border-color 0.16s var(--ease);
 }
@@ -303,7 +319,7 @@
 .dictation-popover__thumb {
   width: 12px;
   height: 12px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-text-secondary, var(--muted));
   transform: translateX(0);
   transition: transform 0.16s var(--ease), background 0.16s var(--ease);
@@ -333,18 +349,18 @@
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 8px;
-  border: 1px solid var(--orin-border-subtle, var(--line));
+  border-radius: var(--orin-r-8);
+  border: var(--orin-border-w) solid var(--orin-border-subtle, var(--line));
   background: var(--orin-surface-1, var(--ink));
 }
 
 .dictation-popover__seg-btn {
   min-height: 24px;
   padding: 0 9px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--orin-text-secondary, var(--muted));
+  border: var(--orin-part-tab-border-width, 0) var(--orin-part-tab-border-style, none) var(--orin-part-tab-border-color, currentcolor);
+  border-radius: var(--orin-part-tab-radius, var(--orin-r-6));
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--orin-text-secondary, var(--muted)));
   font-size: 11.5px;
   font-weight: 550;
   cursor: pointer;
@@ -352,10 +368,18 @@
 }
 
 .dictation-popover__seg-btn:hover {
-  color: var(--orin-text-primary, var(--text));
+  color: var(--orin-part-tab-color-hover, var(--orin-text-primary, var(--text)));
 }
 
 .dictation-popover__seg-btn.is-selected {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   background: var(--orin-accent-soft, var(--signal-soft));
   color: var(--orin-accent, var(--signal));
 }
@@ -366,7 +390,7 @@
   justify-content: space-between;
   gap: 8px;
   padding-top: 8px;
-  border-top: 1px solid var(--orin-border-subtle, var(--line));
+  border-top: var(--orin-border-w) solid var(--orin-border-subtle, var(--line));
 }
 
 .dictation-popover__engine {
@@ -384,7 +408,7 @@
 .dictation-popover__engine-dot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-accent, var(--signal));
   flex-shrink: 0;
 }
@@ -405,7 +429,7 @@
 }
 
 [data-theme="light"] .dictation-popover {
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--orin-part-popover-shadow, 0 18px 42px rgba(0, 0, 0, 0.12));
 }
 
 @media (prefers-reduced-motion: reduce) {

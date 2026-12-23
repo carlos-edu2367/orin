@@ -1,0 +1,36 @@
+{
+  "badge": {
+    "created": "Novo tema",
+    "updated": "Rascunho do tema"
+  },
+  "actions": {
+    "preview": "Prévia",
+    "closePreview": "Fechar prévia",
+    "loadingPreview": "Carregando prévia...",
+    "apply": "Aplicar",
+    "applying": "Aplicando...",
+    "applied": "Aplicado",
+    "applyThisMode": "Usar também neste modo",
+    "edit": "Editar"
+  },
+  "status": {
+    "pendingCss": "Tem CSS livre que fica pendente até você aprovar no editor.",
+    "changedLater": "Tema alterado depois desta proposta. Abra no editor para revisar.",
+    "deleted": "Este tema foi excluído.",
+    "previewActive": "Prévia ativa só nesta janela.",
+    "appliedOk": "Tema aplicado.",
+    "scopeHasOwnTheme": "Aplicado no Geral. O modo {{scope}} usa outro tema próprio."
+  },
+  "scopes": {
+    "chat": "Chat",
+    "code": "Código",
+    "pulse": "Pulse"
+  },
+  "errors": {
+    "loadFailed": "Não foi possível carregar o tema agora.",
+    "applyFailed": "Não foi possível aplicar o tema."
+  },
+  "aria": {
+    "card": "Proposta de tema: {{name}}"
+  }
+}

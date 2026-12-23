@@ -19,15 +19,15 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   padding: 18px 20px;
-  border-radius: 16px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-16);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-2);
   min-width: 0;
 }
 
 .vcp-root--drawer .vcp-card {
   padding: 14px 16px;
-  border-radius: 14px;
+  border-radius: var(--orin-r-14);
   background: var(--orin-surface-1);
 }
 
@@ -88,8 +88,8 @@
   align-items: center;
   gap: 9px;
   padding: 7px 11px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-3);
   flex-shrink: 0;
 }
@@ -97,7 +97,7 @@
 .vcp-hw-pill__dot {
   width: 8px;
   height: 8px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-accent);
   flex-shrink: 0;
 }
@@ -167,8 +167,8 @@
   align-content: start;
   gap: 6px;
   padding: 11px 13px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-3);
   color: var(--orin-text-primary);
   font-family: var(--orin-font-sans);
@@ -217,7 +217,7 @@
 .vcp-device-option__dot {
   width: 12px;
   height: 12px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   border: 2px solid var(--orin-border-strong);
   background: transparent;
   flex-shrink: 0;
@@ -242,8 +242,8 @@
   font-weight: 500;
   color: var(--orin-text-secondary);
   padding: 2px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-translucent);
   white-space: nowrap;
 }
@@ -284,8 +284,8 @@
   align-content: start;
   gap: 10px;
   padding: 13px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-translucent);
   min-width: 0;
   overflow: hidden;
@@ -339,8 +339,8 @@
   display: inline-flex;
   align-items: center;
   padding: 2px;
-  border-radius: 9px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-9);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-3);
   gap: 2px;
   max-width: 100%;
@@ -348,10 +348,10 @@
 
 .vcp-engine-device-btn {
   padding: 3px 9px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--orin-text-secondary);
+  border: var(--orin-part-tab-border-width, var(--orin-border-w)) var(--orin-part-tab-border-style, solid) var(--orin-part-tab-border-color, transparent);
+  border-radius: var(--orin-part-tab-radius, var(--orin-r-7));
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--orin-text-secondary));
   font-family: var(--orin-font-sans);
   font-size: 11.5px;
   font-weight: 600;
@@ -362,10 +362,18 @@
 }
 
 .vcp-engine-device-btn:hover:not(:disabled) {
-  color: var(--orin-text-primary);
+  color: var(--orin-part-tab-color-hover, var(--orin-text-primary));
 }
 
 .vcp-engine-device-btn.is-selected {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   border-color: var(--orin-accent-border);
   background: var(--orin-accent-bg);
   color: var(--orin-text-primary);
@@ -394,29 +402,50 @@
   display: inline-flex;
   align-items: center;
   padding: 3px 8px;
-  border-radius: 999px;
+  border-radius: var(--orin-part-badge-radius, var(--orin-r-pill));
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-3);
-  color: var(--orin-text-secondary);
+  border: var(--orin-part-badge-border-width, var(--orin-border-w)) var(--orin-part-badge-border-style, solid) var(--orin-part-badge-border-color, var(--orin-border));
+  background: var(--orin-part-badge-bg, var(--orin-surface-3));
+  color: var(--orin-part-badge-color, var(--orin-text-secondary));
 }
 
 .vcp-badge.is-ok {
+  --orin-part-badge-bg-hover: initial;
+  --orin-part-badge-color-hover: initial;
+  --orin-part-badge-border-color-hover: initial;
+  --orin-part-badge-bg: initial;
+  --orin-part-badge-color: initial;
+  --orin-part-badge-border-color: initial;
+  --orin-part-badge-shadow: initial;
   border-color: var(--orin-success-border);
   background: var(--orin-success-bg);
   color: var(--orin-success);
 }
 
 .vcp-badge.is-warn {
+  --orin-part-badge-bg-hover: initial;
+  --orin-part-badge-color-hover: initial;
+  --orin-part-badge-border-color-hover: initial;
+  --orin-part-badge-bg: initial;
+  --orin-part-badge-color: initial;
+  --orin-part-badge-border-color: initial;
+  --orin-part-badge-shadow: initial;
   border-color: var(--orin-warn-border);
   background: var(--orin-warn-bg);
   color: var(--orin-warn);
 }
 
 .vcp-badge.is-danger {
+  --orin-part-badge-bg-hover: initial;
+  --orin-part-badge-color-hover: initial;
+  --orin-part-badge-border-color-hover: initial;
+  --orin-part-badge-bg: initial;
+  --orin-part-badge-color: initial;
+  --orin-part-badge-border-color: initial;
+  --orin-part-badge-shadow: initial;
   border-color: var(--orin-danger-border);
   background: var(--orin-danger-bg);
   color: var(--orin-danger);
@@ -435,7 +464,7 @@
   width: 100%;
   min-width: 0;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-alpha-2);
   overflow: hidden;
 }
@@ -443,7 +472,7 @@
 .vcp-progress__fill {
   display: block;
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-accent);
   transition: width 220ms ease;
 }
@@ -521,8 +550,8 @@
   width: 100%;
   min-height: 36px;
   padding: 7px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-3);
   color: var(--orin-text-primary);
   font-family: var(--orin-font-sans);
@@ -575,8 +604,8 @@
   gap: 12px;
   flex-wrap: wrap;
   padding: 11px 13px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-warn-border);
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-warn-border);
   background: var(--orin-warn-bg);
 }
 
@@ -603,8 +632,8 @@
   display: grid;
   gap: 12px;
   padding: 13px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-translucent);
   min-width: 0;
 }
@@ -632,8 +661,8 @@
 .vcp-kbd {
   display: inline-block;
   padding: 1px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-6);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-3);
   font-family: var(--orin-font-mono);
   font-size: 11px;
@@ -644,8 +673,8 @@
   display: grid;
   gap: 8px;
   padding: 11px 13px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-translucent);
 }
 
@@ -688,10 +717,10 @@
   justify-content: center;
   min-height: 36px;
   padding: 6px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-3);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-chip-radius, var(--orin-r-10));
+  border: var(--orin-part-chip-border-width, var(--orin-border-w)) var(--orin-part-chip-border-style, solid) var(--orin-part-chip-border-color, var(--orin-border));
+  background: var(--orin-part-chip-bg, var(--orin-surface-3));
+  color: var(--orin-part-chip-color, var(--orin-text-secondary));
   font-family: var(--orin-font-sans);
   font-size: 13px;
   font-weight: 500;
@@ -700,11 +729,19 @@
 }
 
 .vcp-voice-chip:hover {
-  border-color: var(--orin-border-strong);
-  color: var(--orin-text-primary);
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-border-strong));
+  color: var(--orin-part-chip-color-hover, var(--orin-text-primary));
 }
 
 .vcp-voice-chip.is-selected {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-bg-hover: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-color-hover: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
+  --orin-part-chip-border-color-hover: initial;
+  --orin-part-chip-shadow: initial;
   border-color: var(--orin-accent);
   background: var(--orin-surface-selected);
   color: var(--orin-text-primary);
@@ -786,8 +823,8 @@
   gap: 14px;
   flex-wrap: wrap;
   padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-3);
 }
 
@@ -823,8 +860,8 @@
 /* ─── Details & Normalization Pronunciations ─── */
 
 .vcp-details {
-  border-radius: 12px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-translucent);
   padding: 10px 14px;
 }
@@ -861,8 +898,8 @@
   justify-content: space-between;
   gap: 10px;
   padding: 7px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-9);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-3);
 }
 
@@ -910,10 +947,10 @@
   gap: 6px;
   min-height: 36px;
   padding: 0 14px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-3);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-button-radius, var(--orin-r-10));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-border));
+  background: var(--orin-part-button-bg, var(--orin-surface-3));
+  color: var(--orin-part-button-color, var(--orin-text-primary));
   font-family: var(--orin-font-sans);
   font-size: 13px;
   font-weight: 600;
@@ -931,36 +968,36 @@
   min-height: 30px;
   padding: 0 11px;
   font-size: 12px;
-  border-radius: 8px;
+  border-radius: var(--orin-part-button-radius, var(--orin-r-8));
 }
 
 .vcp-btn--xs {
   min-height: 26px;
   padding: 0 9px;
   font-size: 11.5px;
-  border-radius: 7px;
+  border-radius: var(--orin-part-button-radius, var(--orin-r-7));
 }
 
 .vcp-btn--primary {
-  border-color: var(--orin-accent);
-  background: var(--orin-accent);
-  color: var(--orin-accent-ink);
+  border-color: var(--orin-part-button-primary-border-color, var(--orin-accent));
+  background: var(--orin-part-button-primary-bg, var(--orin-accent));
+  color: var(--orin-part-button-primary-color, var(--orin-accent-ink));
 }
 
 .vcp-btn--primary:hover:not(:disabled) {
-  background: var(--orin-accent-hover);
-  border-color: var(--orin-accent-hover);
+  background: var(--orin-part-button-primary-bg-hover, var(--orin-accent-hover));
+  border-color: var(--orin-part-button-primary-border-color-hover, var(--orin-accent-hover));
 }
 
 .vcp-btn--ghost {
-  border-color: var(--orin-border);
-  background: var(--orin-surface-3);
-  color: var(--orin-text-primary);
+  border-color: var(--orin-part-button-border-color, var(--orin-border));
+  background: var(--orin-part-button-bg, var(--orin-surface-3));
+  color: var(--orin-part-button-color, var(--orin-text-primary));
 }
 
 .vcp-btn--ghost:hover:not(:disabled) {
-  border-color: var(--orin-border-strong);
-  background: var(--orin-surface-hover);
+  border-color: var(--orin-part-button-border-color-hover, var(--orin-border-strong));
+  background: var(--orin-part-button-bg-hover, var(--orin-surface-hover));
 }
 
 .vcp-btn--danger {
@@ -989,8 +1026,8 @@
   gap: 7px;
   margin: 0;
   padding: 7px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-success-border);
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--orin-success-border);
   background: var(--orin-success-bg);
   color: var(--orin-success);
   font-size: 12.5px;

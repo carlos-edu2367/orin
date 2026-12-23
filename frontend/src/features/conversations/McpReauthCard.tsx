@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { getMcpServer, startMcpOAuth } from '../../api/mcp'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 
 export type McpReauthInfo = {
   serverId: string
@@ -25,6 +26,7 @@ export function McpReauthCard({
   pollIntervalMs = 2000,
   onRetryMcpTool,
 }: McpReauthCardProps) {
+  const protectedSurface = useProtectedSurface()
   const [phase, setPhase] = useState<'needs_auth' | 'authorizing' | 'connected' | 'retrying' | 'error'>('needs_auth')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [authUrl, setAuthUrl] = useState<string | null>(null)
@@ -104,6 +106,7 @@ export function McpReauthCard({
       data-server-id={info.serverId}
       data-phase={phase}
       aria-label={`Reconectar ${info.displayName}`}
+      {...protectedSurface}
     >
       <header className="approval-card__header">
         <span className="approval-card__glyph" aria-hidden="true">⇄</span>
@@ -115,6 +118,7 @@ export function McpReauthCard({
               : info.reason || `A autorização de ${info.displayName} expirou ou precisa ser renovada.`}
           </p>
         </div>
+        <OrinProtectedSeal />
       </header>
 
       <div className="approval-card__form">

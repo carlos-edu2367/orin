@@ -16,6 +16,7 @@ import {
   type WritableLayer,
 } from '../../api/settings'
 import { SettingsSection } from '../settings/SettingsSection'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import {
   Card,
   describeError,
@@ -145,6 +146,7 @@ function persistFolders(folders: AuthorizedFolder[]): void {
  * provenance-aware permission rules editor below.
  */
 export function PermissionsSection() {
+  const protectedSurface = useProtectedSurface()
   const client = useSettingsClient()
   const conversationId = useFolderConversation()
   const load = useCallback(() => getEffectiveSettings(client, conversationId), [client, conversationId])
@@ -322,7 +324,7 @@ export function PermissionsSection() {
       title="Permissões"
       lede="As regras de permissão em vigor, de onde vem cada uma, e as que você pode mudar."
     >
-      <div className="security-ref15">
+      <div className="security-ref15" {...protectedSurface}>
         <div className="security-ref15__header">
           <Link to="/settings/general" className="security-ref15__back">
             ← Configurações

@@ -20,6 +20,7 @@ import {
   type MobileCompatibilityInfo,
 } from '../../api/mobilePush'
 import { useSession } from '../../app/useSession'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { QrCodeSvg } from '../../components/QrCodeSvg'
 import { useI18n, type TranslateFn, type TranslationKey } from '../../i18n'
 import { copyTextToClipboard } from '../../utils/clipboard'
@@ -206,6 +207,7 @@ export function DevicesAndKeysSection({
 }) {
   const client = useMemo(() => providedClient ?? createBrowserApiClient(), [providedClient])
   const session = useSession()
+  const protectedSecret = useProtectedSurface()
   const { t, locale } = useI18n()
 
   const [pairing, setPairing] = useState<PairingCode | null>(null)
@@ -458,7 +460,7 @@ export function DevicesAndKeysSection({
         </div>
 
         {pairing && (
-          <div className="devices-access__pairing" data-testid="pairing-qr-panel">
+          <div className="devices-access__pairing" data-testid="pairing-qr-panel" {...protectedSecret}>
             <QrCodeSvg
               value={pairing.qrPayload}
               size={184}
@@ -596,7 +598,7 @@ export function DevicesAndKeysSection({
         <p className="devices-access__hint">{t('settings.devicesAccess.apiKeysHint')}</p>
 
         {revealedPat && (
-          <div className="users-reveal" role="status" data-testid="pat-reveal-banner">
+          <div className="users-reveal" role="status" data-testid="pat-reveal-banner" {...protectedSecret}>
             <p>
               <strong>
                 {t('settings.devicesAccess.newPatReveal', { name: revealedPat.name })}

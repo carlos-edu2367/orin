@@ -1,0 +1,86 @@
+/* ThemeInspector overlay — uses only --orin-* tokens and stays above app layers. */
+
+html[data-theme-inspector-active="true"] body,
+html[data-theme-inspector-active="true"] body * {
+  cursor: crosshair !important;
+}
+
+html[data-theme-inspector-active="true"] [data-theme-editor],
+html[data-theme-inspector-active="true"] [data-theme-editor] *,
+html[data-theme-inspector-active="true"] [data-theme-inspector],
+html[data-theme-inspector-active="true"] [data-theme-inspector] * {
+  cursor: auto !important;
+}
+
+html[data-theme-inspector-active="true"] [data-theme-inspector] button,
+html[data-theme-inspector-active="true"] [data-theme-editor] button {
+  cursor: pointer !important;
+}
+
+.theme-inspector-root {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  pointer-events: none;
+}
+
+.theme-inspector__highlight {
+  position: fixed;
+  pointer-events: none;
+  border: 2px solid var(--orin-accent);
+  border-radius: var(--orin-r-8);
+  background: var(--orin-accent-bg);
+  box-shadow: 0 0 0 2px var(--orin-surface-1);
+  transition: top 60ms ease, left 60ms ease, width 60ms ease, height 60ms ease;
+}
+
+.theme-inspector__label {
+  position: fixed;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 4px 10px;
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--orin-accent-border);
+  background: var(--orin-surface-1);
+  color: var(--orin-text-primary);
+  font-family: var(--orin-font-sans);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--orin-glass-shadow-sm);
+}
+
+.theme-inspector__banner {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(640px, calc(100vw - 24px));
+  padding: 8px 12px;
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-accent-border);
+  background: var(--orin-surface-1);
+  color: var(--orin-text-primary);
+  font-family: var(--orin-font-sans);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  box-shadow: var(--orin-glass-shadow-md);
+}
+
+.theme-inspector__banner-text {
+  margin: 0;
+}
+
+.theme-inspector__cancel {
+  flex-shrink: 0;
+}

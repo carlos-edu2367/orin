@@ -84,6 +84,7 @@
     "ambientLabel": "Ambient glow",
     "ambientDescription": "Soft atmospheric halo behind the workspace inspired by your active theme.",
     "chatWidthLabel": "Conversation width",
+    "chatWidthFromTheme": "The theme in use sets this width. Your choice is saved and applies again without it, or with \"Use theme layout\" off.",
     "chatWidthDescription": "Control how much horizontal space the thread and composer occupy (shortcut Alt+Shift+W).",
     "chatWidths": {
       "compact": "Compact (760px)",

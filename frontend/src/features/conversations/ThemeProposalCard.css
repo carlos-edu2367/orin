@@ -1,0 +1,139 @@
+/* Theme proposal card rendered inline in conversations — uses only --orin-* design tokens. */
+
+.theme-proposal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0;
+  padding: 12px;
+  border-radius: var(--orin-r-16);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-surface-1);
+  color: var(--orin-text-primary);
+  min-width: 0;
+}
+
+.theme-proposal-card.is-previewing {
+  border-color: var(--orin-accent);
+}
+
+.theme-proposal-card.is-deleted {
+  border-color: var(--orin-danger-border);
+}
+
+.theme-proposal-card__main {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.theme-proposal-card__thumb {
+  flex: 0 0 132px;
+  width: 132px;
+  min-width: 132px;
+}
+
+.theme-proposal-card__info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.theme-proposal-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.theme-proposal-card__name {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--orin-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.theme-proposal-card__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-secondary);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.theme-proposal-card__badge.is-applied {
+  border-color: var(--orin-status-ok-border);
+  background: var(--orin-status-ok-bg);
+  color: var(--orin-status-ok-fg);
+}
+
+.theme-proposal-card__desc {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--orin-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.theme-proposal-card__notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.theme-proposal-card__notice {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-secondary);
+  font-size: 0.76rem;
+  line-height: 1.35;
+}
+
+.theme-proposal-card__notice.is-warn {
+  border-color: var(--orin-status-warn-border);
+  background: var(--orin-status-warn-bg);
+  color: var(--orin-status-warn-fg);
+}
+
+.theme-proposal-card__notice.is-danger {
+  border-color: var(--orin-status-danger-border);
+  background: var(--orin-status-danger-bg);
+  color: var(--orin-status-danger-fg);
+}
+
+.theme-proposal-card__notice.is-info {
+  border-color: var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  color: var(--orin-text-primary);
+}
+
+.theme-proposal-card__notice.is-ok {
+  border-color: var(--orin-status-ok-border);
+  background: var(--orin-status-ok-bg);
+  color: var(--orin-status-ok-fg);
+}
+
+.theme-proposal-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.theme-proposal-card__btn {
+  font-size: 0.78rem;
+  padding: 6px 12px;
+}

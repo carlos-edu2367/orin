@@ -15,10 +15,10 @@
   gap: 6px;
   height: 28px;
   padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-translucent);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-button-radius, var(--orin-r-pill));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-border));
+  background: var(--orin-part-button-bg, var(--orin-surface-translucent));
+  color: var(--orin-part-button-color, var(--orin-text-secondary));
   font-family: var(--orin-font-sans);
   font-size: 12px;
   font-weight: var(--orin-font-weight-medium);
@@ -31,14 +31,35 @@
     color 140ms ease;
 }
 
-.agent-map-trigger:hover,
 .agent-map-trigger.is-open {
+  --orin-part-button-bg: initial;
+  --orin-part-button-bg-hover: initial;
+  --orin-part-button-color: initial;
+  --orin-part-button-color-hover: initial;
+  --orin-part-button-frame: initial;
+  --orin-part-button-border-color: initial;
+  --orin-part-button-border-color-hover: initial;
+  --orin-part-button-shadow: initial;
   background: var(--orin-accent-bg);
   border-color: var(--orin-accent-border);
   color: var(--orin-text-primary);
 }
 
+.agent-map-trigger:hover {
+  background: var(--orin-part-button-bg-hover, var(--orin-accent-bg));
+  border-color: var(--orin-part-button-border-color-hover, var(--orin-accent-border));
+  color: var(--orin-part-button-color-hover, var(--orin-text-primary));
+}
+
 .agent-map-trigger.has-running {
+  --orin-part-button-bg: initial;
+  --orin-part-button-bg-hover: initial;
+  --orin-part-button-color: initial;
+  --orin-part-button-color-hover: initial;
+  --orin-part-button-frame: initial;
+  --orin-part-button-border-color: initial;
+  --orin-part-button-border-color-hover: initial;
+  --orin-part-button-shadow: initial;
   background: var(--orin-warn-bg);
   border-color: var(--orin-warn-border);
   color: var(--orin-warn);
@@ -47,7 +68,7 @@
 .agent-map-trigger__dot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-warn);
   flex-shrink: 0;
   animation: agent-map-pulse 1.5s ease-in-out infinite;
@@ -60,7 +81,7 @@
   min-width: 18px;
   height: 16px;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-surface-hover);
   color: var(--orin-text-primary);
   font-family: var(--orin-font-mono);
@@ -104,11 +125,11 @@
   max-height: min(640px, calc(100vh - 140px));
   display: flex;
   flex-direction: column;
-  border-radius: 14px;
-  border: 1px solid var(--orin-border-strong);
-  background: var(--orin-surface-3);
-  color: var(--orin-text-primary);
-  box-shadow: 0 18px 48px rgb(var(--orin-ink-rgb) / 0.48);
+  border-radius: var(--orin-part-popover-radius, var(--orin-r-14));
+  border: var(--orin-part-popover-border-width, var(--orin-border-w)) var(--orin-part-popover-border-style, solid) var(--orin-part-popover-border-color, var(--orin-border-strong));
+  background: var(--orin-part-popover-bg, var(--orin-surface-3));
+  color: var(--orin-part-popover-color, var(--orin-text-primary));
+  box-shadow: var(--orin-part-popover-shadow, 0 18px 48px rgb(var(--orin-ink-rgb) / 0.48));
   overflow: hidden;
 }
 
@@ -118,7 +139,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 10px 12px;
-  border-bottom: 1px solid var(--orin-border-subtle);
+  border-bottom: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-2);
   flex-shrink: 0;
 }
@@ -143,9 +164,9 @@
   align-items: center;
   gap: 4px;
   padding: 2px;
-  border-radius: 9px;
+  border-radius: var(--orin-r-9);
   background: var(--orin-surface-1);
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
 }
 
 .agent-map-popover__tab {
@@ -153,10 +174,10 @@
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
-  border-radius: 7px;
-  border: 0;
-  background: transparent;
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-tab-radius, var(--orin-r-7));
+  border: var(--orin-part-tab-border-width, 0) var(--orin-part-tab-border-style, none) var(--orin-part-tab-border-color, currentcolor);
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--orin-text-secondary));
   font-size: 12px;
   font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
@@ -164,10 +185,18 @@
 }
 
 .agent-map-popover__tab:hover {
-  color: var(--orin-text-primary);
+  color: var(--orin-part-tab-color-hover, var(--orin-text-primary));
 }
 
 .agent-map-popover__tab.is-active {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   background: var(--orin-accent-bg);
   color: var(--orin-text-primary);
   font-weight: var(--orin-font-weight-semibold);
@@ -177,7 +206,7 @@
   display: inline-flex;
   align-items: center;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-surface-hover);
   color: var(--orin-text-secondary);
   font-family: var(--orin-font-mono);
@@ -202,19 +231,19 @@
   height: 26px;
   min-width: 26px;
   padding: 0 7px;
-  border-radius: 7px;
-  border: 1px solid var(--orin-border-subtle);
-  background: transparent;
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-icon-button-radius, var(--orin-r-7));
+  border: var(--orin-part-icon-button-border-width, var(--orin-border-w)) var(--orin-part-icon-button-border-style, solid) var(--orin-part-icon-button-border-color, var(--orin-border-subtle));
+  background: var(--orin-part-icon-button-bg, transparent);
+  color: var(--orin-part-icon-button-color, var(--orin-text-secondary));
   font-size: 12px;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .agent-map-icon-btn:hover {
-  background: var(--orin-surface-hover);
-  border-color: var(--orin-border);
-  color: var(--orin-text-primary);
+  background: var(--orin-part-icon-button-bg-hover, var(--orin-surface-hover));
+  border-color: var(--orin-part-icon-button-border-color-hover, var(--orin-border));
+  color: var(--orin-part-icon-button-color-hover, var(--orin-text-primary));
 }
 
 .agent-map-popover__body {
@@ -231,7 +260,7 @@
 .agent-map-dot {
   width: 8px;
   height: 8px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   flex-shrink: 0;
   background: var(--orin-text-muted);
 }
@@ -257,8 +286,8 @@
   justify-content: space-between;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-accent-border);
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--orin-accent-border);
   background: var(--orin-accent-bg);
   color: var(--orin-text-primary);
   text-align: left;
@@ -298,10 +327,10 @@
   display: inline-flex;
   align-items: center;
   padding: 1px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-1);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-badge-radius, var(--orin-r-6));
+  border: var(--orin-part-badge-border-width, var(--orin-border-w)) var(--orin-part-badge-border-style, solid) var(--orin-part-badge-border-color, var(--orin-border));
+  background: var(--orin-part-badge-bg, var(--orin-surface-1));
+  color: var(--orin-part-badge-color, var(--orin-text-secondary));
   font-family: var(--orin-font-mono);
   font-size: 10.5px;
   flex-shrink: 0;
@@ -337,15 +366,23 @@
 
 .agent-map-filter-btn {
   padding: 4px 9px;
-  border-radius: 7px;
-  border: 1px solid var(--orin-border-subtle);
-  background: transparent;
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-tab-radius, var(--orin-r-7));
+  border: var(--orin-part-tab-border-width, var(--orin-border-w)) var(--orin-part-tab-border-style, solid) var(--orin-part-tab-border-color, var(--orin-border-subtle));
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--orin-text-secondary));
   font-size: 11.5px;
   cursor: pointer;
 }
 
 .agent-map-filter-btn.is-active {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   background: var(--orin-surface-selected);
   border-color: var(--orin-accent-border);
   color: var(--orin-text-primary);
@@ -357,8 +394,8 @@
   min-width: 120px;
   height: 28px;
   padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-8);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-1);
   color: var(--orin-text-primary);
   font-size: 12px;
@@ -385,8 +422,8 @@
   justify-content: space-between;
   gap: 10px;
   padding: 9px 11px;
-  border-radius: 9px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-9);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-2);
   color: var(--orin-text-primary);
   text-align: left;
@@ -458,8 +495,8 @@
   text-align: center;
   font-size: 12.5px;
   color: var(--orin-text-muted);
-  border-radius: 9px;
-  border: 1px dashed var(--orin-border);
+  border-radius: var(--orin-r-9);
+  border: var(--orin-border-w) dashed var(--orin-border);
 }
 
 /* Detail view */
@@ -484,8 +521,8 @@
 
 .agent-map-fact {
   padding: 7px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-8);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-2);
   display: flex;
   flex-direction: column;
@@ -513,13 +550,13 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  border-bottom: 1px solid var(--orin-border-subtle);
+  border-bottom: var(--orin-border-w) solid var(--orin-border-subtle);
   padding-bottom: 6px;
 }
 
 .agent-map-box {
-  border-radius: 9px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-9);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-1);
   padding: 10px 12px;
   display: flex;
@@ -574,8 +611,8 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 9px;
-  border-radius: 7px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-7);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-2);
   font-size: 11.5px;
 }
@@ -600,7 +637,7 @@
   flex-direction: column;
   gap: 8px;
   padding-top: 8px;
-  border-top: 1px solid var(--orin-border-subtle);
+  border-top: var(--orin-border-w) solid var(--orin-border-subtle);
 }
 
 .agent-map-actions-row {
@@ -617,18 +654,18 @@
   gap: 6px;
   height: 28px;
   padding: 0 11px;
-  border-radius: 8px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-2);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-button-radius, var(--orin-r-8));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-border));
+  background: var(--orin-part-button-bg, var(--orin-surface-2));
+  color: var(--orin-part-button-color, var(--orin-text-primary));
   font-size: 12px;
   font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
 }
 
 .agent-map-btn:hover:not(:disabled) {
-  background: var(--orin-surface-hover);
-  border-color: var(--orin-border-strong);
+  background: var(--orin-part-button-bg-hover, var(--orin-surface-hover));
+  border-color: var(--orin-part-button-border-color-hover, var(--orin-border-strong));
 }
 
 .agent-map-btn:disabled {
@@ -643,9 +680,9 @@
 }
 
 .agent-map-btn--primary {
-  border-color: var(--orin-accent-border);
-  background: var(--orin-accent-bg);
-  color: var(--orin-accent);
+  border-color: var(--orin-part-button-primary-border-color, var(--orin-accent-border));
+  background: var(--orin-part-button-primary-bg, var(--orin-accent-bg));
+  color: var(--orin-part-button-primary-color, var(--orin-accent));
 }
 
 .agent-map-msg-form {
@@ -659,10 +696,10 @@
   min-width: 0;
   height: 30px;
   padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-1);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-field-radius, var(--orin-r-8));
+  border: var(--orin-part-field-border-width, var(--orin-border-w)) var(--orin-part-field-border-style, solid) var(--orin-part-field-border-color, var(--orin-border));
+  background: var(--orin-part-field-bg, var(--orin-surface-1));
+  color: var(--orin-part-field-color, var(--orin-text-primary));
   font-size: 12px;
 }
 
@@ -682,8 +719,8 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-2);
 }
 
@@ -699,14 +736,14 @@
 .agent-map-progress {
   width: 100%;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-surface-1);
   overflow: hidden;
 }
 
 .agent-map-progress__fill {
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-accent);
   transition: width 180ms ease;
 }
@@ -720,8 +757,8 @@
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--orin-warn-border);
+  border-radius: var(--orin-r-9);
+  border: var(--orin-border-w) solid var(--orin-warn-border);
   background: var(--orin-warn-bg);
   color: var(--orin-text-primary);
   font-size: 12px;
@@ -747,8 +784,8 @@
   align-items: flex-start;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-9);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-2);
   font-size: 12.5px;
   line-height: 1.45;

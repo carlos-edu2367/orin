@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FileHistoryItem } from '../../api/sessionTools'
+import { ProtectedSurface } from '../../components/ProtectedSurface'
 import { useKeybindingHandlers } from '../keybindings/engine'
 import type { StructuredPatchHunk } from './activityTypes'
 import { StructuredDiffView } from './WorkspaceFileCard'
@@ -179,7 +180,7 @@ export function RewindPicker({
                   : <p>{changed.length === 1 ? '1 arquivo mudou' : `${changed.length} arquivos mudaram`} depois desta mensagem: {changed.slice(0, 4).join(', ')}{changed.length > 4 ? '…' : ''}</p>}
                 {error && <p className="rewind-picker__error" role="alert">{error}</p>}
                 {unbackable.length > 0 && current && current.messageId === unbackableFor && (
-                  <div className="rewind-picker__unbacked">
+                  <ProtectedSurface className="rewind-picker__unbacked">
                     <p>Estes arquivos ficaram grandes demais para guardar uma cópia; se você restaurar mesmo assim, o conteúdo
                       atual deles se perde e não dá para desfazer:</p>
                     <ul>{unbackable.map((path) => <li key={path}><code>{path}</code></li>)}</ul>
@@ -191,7 +192,7 @@ export function RewindPicker({
                     >
                       Restaurar mesmo assim
                     </button>
-                  </div>
+                  </ProtectedSurface>
                 )}
               </div>
 

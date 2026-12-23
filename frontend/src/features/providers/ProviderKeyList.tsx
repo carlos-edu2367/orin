@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ProviderApiKeyState } from '../../api/providers'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 
 function formatStatusLabel(apiKey: ProviderApiKeyState): string {
   if (apiKey.status === 'exhausted') return 'Sem saldo / Esgotada'
@@ -56,6 +57,7 @@ export function ProviderKeyList({ keys, pending = false, cooldownSeconds = 60, o
   onCooldownSecondsChange: (seconds: number) => void
   onActivate?: (id: number) => Promise<void> | void
 }) {
+  const protectedSurface = useProtectedSurface()
   const [newKey, setNewKey] = useState('')
   const [newLabel, setNewLabel] = useState('')
   const [cooldownInput, setCooldownInput] = useState(String(cooldownSeconds))
@@ -93,7 +95,7 @@ export function ProviderKeyList({ keys, pending = false, cooldownSeconds = 60, o
         onRename={onRename} onRemove={onRemove} onMoveUp={onMoveUp} onMoveDown={onMoveDown} onActivate={onActivate}
       />)}
     </ul>
-    <div className="provider-key-list__section provider-key-list__add">
+    <div className="provider-key-list__section provider-key-list__add" {...protectedSurface}>
       <div><h4>Adicionar uma chave</h4><p>A chave fica protegida e não será exibida novamente.</p></div>
       <div className="provider-key-list__fields"><label htmlFor="provider-key-list-new-key">Nova chave<input id="provider-key-list-new-key" type="password" autoComplete="off" value={newKey} onChange={(event) => setNewKey(event.target.value)} /></label><label htmlFor="provider-key-list-new-label">Apelido <span>(opcional)</span><input id="provider-key-list-new-label" type="text" value={newLabel} onChange={(event) => setNewLabel(event.target.value)} /></label><button type="button" className="button button--secondary" disabled={pending || !newKey} onClick={() => void submit()}>Adicionar chave</button></div>
     </div>

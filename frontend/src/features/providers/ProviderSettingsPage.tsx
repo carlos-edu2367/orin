@@ -12,6 +12,7 @@ import { OMNIROUTE_FREE_PROVIDER_GUIDES } from './omnirouteFreeProviders'
 import { MediaModelsSetting } from './MediaModelsSetting'
 import { VisionModelSetting } from './VisionModelSetting'
 import { Brand } from '../../components/Brand'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 
 type ProviderSettingsPageProps = {
   client?: ApiClient
@@ -75,6 +76,7 @@ function ProviderPanel({ provider, client, bootstrap }: { provider: ProviderName
         : 'http://localhost:20128/v1',
   )
   const [enabled, setEnabled] = useState(true)
+  const protectedSurface = useProtectedSurface()
   const [riskAcknowledged, setRiskAcknowledged] = useState(false)
   const [omniOpen, setOmniOpen] = useState(provider !== 'omniroute')
   // Ollama's mode is not stored: it is read back from the saved URL's host,
@@ -435,7 +437,7 @@ function ProviderPanel({ provider, client, bootstrap }: { provider: ProviderName
           <CliAccountsPanel client={client} provider="google-antigravity" disabled={bootstrap.status === 'missing_csrf'} />
         </>
       )}
-      {!isOmniRoute && !isOllama && !isAnthropic && !isNvidia && !isCodex && !isAntigravity && <form className="provider-panel__form" onSubmit={onSave}>
+      {!isOmniRoute && !isOllama && !isAnthropic && !isNvidia && !isCodex && !isAntigravity && <form className="provider-panel__form" onSubmit={onSave} {...protectedSurface}>
         <label htmlFor={`${provider}-api-key`}>Chave de API</label>
         <input
           id={`${provider}-api-key`}
@@ -557,6 +559,7 @@ function OmniRouteSetup({
   open, installed, enabled, apiKey, baseUrl, action, canRevoke, bootstrap, connection,
   onOpen, onInstall, onTest, onSave, onRevoke, onApiKeyChange, onBaseUrlChange, onEnabledChange,
 }: OmniRouteSetupProps) {
+  const protectedSurface = useProtectedSurface()
   const sessionUnavailable = bootstrap.status === 'missing_csrf'
   const isInstalling = action.pending && action.kind === 'install'
   const isTesting = action.pending && action.kind === 'test'
@@ -595,7 +598,7 @@ function OmniRouteSetup({
             <span className="omniroute-step__state">{connection?.connected ? 'Conectado' : 'Pendente'}</span>
           </div>
           <p>Use a URL do gateway em execução. A chave é opcional para providers gratuitos configurados no próprio OmniRoute.</p>
-          <div className="omniroute-flow__fields">
+          <div className="omniroute-flow__fields" {...protectedSurface}>
             <label htmlFor="omniroute-base-url">URL do gateway</label>
             <input id="omniroute-base-url" name="base-url" type="url" autoComplete="off" value={baseUrl} onChange={(event) => onBaseUrlChange(event.target.value)} />
             <label htmlFor="omniroute-api-key">Chave de API <span aria-hidden="true">opcional</span></label>
@@ -672,6 +675,7 @@ type OllamaSetupProps = {
  * difference the user has to care about is that Cloud needs a key.
  */
 function OllamaSetup(props: OllamaSetupProps) {
+  const protectedSurface = useProtectedSurface()
   const sessionUnavailable = props.bootstrap.status === 'missing_csrf'
   const isTesting = props.action.pending && props.action.kind === 'test'
   const isSaving = props.action.pending && props.action.kind === 'configure'
@@ -704,7 +708,7 @@ function OllamaSetup(props: OllamaSetupProps) {
       </div>
     </div>
 
-    <div className="ollama-flow__connection" data-testid="ollama-flow-connection">
+    <div className="ollama-flow__connection" data-testid="ollama-flow-connection" {...protectedSurface}>
       <div className="ollama-flow__section-heading">
         <div><p className="ollama-flow__kicker">CONEXÃO</p><h3>Onde o Ollama está rodando?</h3></div>
         <span>Endpoint seguro</span>

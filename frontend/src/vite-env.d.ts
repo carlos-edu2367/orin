@@ -32,6 +32,8 @@ interface OrinDesktopBridge {
   openOrinPcWindow?: () => Promise<boolean>
   /** Notifies Electron when an Orin PC screen surface captures/releases keyboard focus. */
   setPcKeyboardCapture?: (active: boolean) => Promise<boolean>
+  /** Updates the native window background and title bar symbol colors, or resets to defaults with null. */
+  setWindowTheme?: (theme: { background: string; symbol: string } | null) => Promise<boolean>
 }
 
 interface Window {

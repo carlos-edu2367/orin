@@ -2,17 +2,17 @@
 
 .btw-card {
   margin: 0 0 10px;
-  border-radius: 14px;
-  border: 1px solid color-mix(in srgb, var(--signal) 34%, var(--line-strong));
+  border-radius: var(--orin-part-tool-card-radius, var(--orin-r-14));
+  border: var(--orin-part-tool-card-border-width, var(--orin-border-w)) var(--orin-part-tool-card-border-style, solid) var(--orin-part-tool-card-border-color, color-mix(in srgb, var(--signal) 34%, var(--line-strong)));
   background:
-    linear-gradient(
+    var(--orin-part-tool-card-bg, linear-gradient(
       180deg,
       color-mix(in srgb, var(--signal) 6%, var(--raised)),
       var(--raised) 44%
-    );
+    ));
   box-shadow:
-    0 12px 32px -16px rgb(0 0 0 / 0.45),
-    0 1px 0 inset color-mix(in srgb, var(--signal) 18%, transparent);
+    var(--orin-part-tool-card-shadow, 0 12px 32px -16px rgb(0 0 0 / 0.45),
+    0 1px 0 inset color-mix(in srgb, var(--signal) 18%, transparent));
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -24,7 +24,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: var(--orin-border-w) solid var(--line);
   background: color-mix(in srgb, var(--surface) 55%, transparent);
 }
 
@@ -41,15 +41,15 @@
   align-items: center;
   gap: 5px;
   padding: 2px 7px;
-  border-radius: 6px;
+  border-radius: var(--orin-part-badge-radius, var(--orin-r-6));
   font-family: var(--mono);
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--signal);
-  background: color-mix(in srgb, var(--signal) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--signal) 28%, transparent);
+  color: var(--orin-part-badge-color, var(--signal));
+  background: var(--orin-part-badge-bg, color-mix(in srgb, var(--signal) 14%, transparent));
+  border: var(--orin-part-badge-border-width, var(--orin-border-w)) var(--orin-part-badge-border-style, solid) var(--orin-part-badge-border-color, color-mix(in srgb, var(--signal) 28%, transparent));
 }
 
 .btw-card__context-tag {
@@ -64,7 +64,7 @@
 .btw-card__live-dot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--signal);
   box-shadow: 0 0 8px var(--signal-dim);
   animation: btw-pulse 1.6s ease-in-out infinite;
@@ -94,18 +94,18 @@
   width: 26px;
   height: 26px;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--muted);
+  border: var(--orin-part-icon-button-border-width, var(--orin-border-w)) var(--orin-part-icon-button-border-style, solid) var(--orin-part-icon-button-border-color, transparent);
+  border-radius: var(--orin-part-icon-button-radius, var(--orin-r-7));
+  background: var(--orin-part-icon-button-bg, transparent);
+  color: var(--orin-part-icon-button-color, var(--muted));
   cursor: pointer;
   transition: background 0.15s var(--ease), color 0.15s var(--ease), border-color 0.15s var(--ease);
 }
 
 .btw-card__icon-btn:hover {
-  background: var(--raised-strong);
-  border-color: var(--line);
-  color: var(--text);
+  background: var(--orin-part-icon-button-bg-hover, var(--raised-strong));
+  border-color: var(--orin-part-icon-button-border-color-hover, var(--line));
+  color: var(--orin-part-icon-button-color-hover, var(--text));
 }
 
 .btw-card__icon-btn:focus-visible {
@@ -118,7 +118,7 @@
   align-items: baseline;
   gap: 8px;
   padding: 8px 14px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: var(--orin-border-w) solid var(--line);
   background: color-mix(in srgb, var(--surface) 40%, transparent);
 }
 
@@ -169,7 +169,7 @@
 .btw-card__spinner {
   width: 12px;
   height: 12px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   border: 1.8px solid color-mix(in srgb, var(--signal) 28%, transparent);
   border-top-color: var(--signal);
   animation: btw-spin 0.8s linear infinite;
@@ -179,8 +179,8 @@
 .btw-card__thinking {
   margin: 0 0 10px;
   padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
+  border-radius: var(--orin-r-8);
+  border: var(--orin-border-w) solid var(--line);
   background: color-mix(in srgb, var(--surface) 60%, transparent);
   font-size: 12px;
   color: var(--muted);
@@ -232,8 +232,8 @@
 .btw-card__error {
   margin-top: 8px;
   padding: 9px 11px;
-  border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--danger) 42%, transparent);
+  border-radius: var(--orin-r-9);
+  border: var(--orin-border-w) solid color-mix(in srgb, var(--danger) 42%, transparent);
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--text);
   font-size: 12.5px;
@@ -257,7 +257,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 7px 12px;
-  border-top: 1px solid var(--line);
+  border-top: var(--orin-border-w) solid var(--line);
   background: color-mix(in srgb, var(--surface) 45%, transparent);
   flex-wrap: wrap;
 }
@@ -274,10 +274,10 @@
   align-items: center;
   gap: 5px;
   padding: 5px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--raised);
-  color: var(--text);
+  border-radius: var(--orin-part-button-radius, var(--orin-r-8));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--line));
+  background: var(--orin-part-button-bg, var(--raised));
+  color: var(--orin-part-button-color, var(--text));
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -285,8 +285,8 @@
 }
 
 .btw-card__action-btn:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--signal) 48%, var(--line-strong));
-  background: var(--raised-strong);
+  border-color: var(--orin-part-button-border-color-hover, color-mix(in srgb, var(--signal) 48%, var(--line-strong)));
+  background: var(--orin-part-button-bg-hover, var(--raised-strong));
 }
 
 .btw-card__action-btn:disabled {
@@ -323,8 +323,8 @@
   justify-content: space-between;
   gap: 10px;
   padding: 6px 10px 6px 12px;
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--signal) 32%, var(--line-strong));
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid color-mix(in srgb, var(--signal) 32%, var(--line-strong));
   background: color-mix(in srgb, var(--signal) 6%, var(--raised));
   min-height: 38px;
 }
@@ -362,6 +362,14 @@
 
 /* Composer visual mode when typing /btw */
 .composer--btw .composer__surface {
+  --orin-part-composer-bg: initial;
+  --orin-part-composer-bg-hover: initial;
+  --orin-part-composer-color: initial;
+  --orin-part-composer-color-hover: initial;
+  --orin-part-composer-frame: initial;
+  --orin-part-composer-border-color: initial;
+  --orin-part-composer-border-color-hover: initial;
+  --orin-part-composer-shadow: initial;
   border-color: color-mix(in srgb, var(--signal) 62%, var(--line-strong));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--signal) 18%, transparent);
 }
@@ -370,7 +378,7 @@
   margin: 0;
   padding: 7px 14px;
   border-radius: 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--signal) 20%, var(--line));
+  border-bottom: var(--orin-border-w) solid color-mix(in srgb, var(--signal) 20%, var(--line));
   font-size: 12px;
   color: var(--text);
   background: color-mix(in srgb, var(--signal) 10%, transparent);

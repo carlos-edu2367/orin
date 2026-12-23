@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type JSX, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react'
 import { LayoutGroup } from 'motion/react'
 import { Outlet, useNavigate } from 'react-router-dom'
 import { createBrowserApiClient, type ApiClient } from '../api/client'
@@ -18,12 +18,28 @@ import { PinnedSessionTabs } from '../features/sessions/PinnedSessionTabs'
 import { useSessionStore } from '../features/sessions/sessionStore'
 import { useI18n } from '../i18n'
 import { isKeyboardCaptureEvent } from '../features/keybindings/keyboardCapture'
+import { useCustomThemeState } from '../features/themes/customThemeStore'
+import { useTheme } from './ThemeContext'
 import {
   WorkspaceShellProvider,
   readStoredSidebarCollapsed,
   useWorkspaceShellContext,
   writeStoredSidebarCollapsed,
 } from './WorkspaceShellContext'
+
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'orin.sidebar.collapsed'
+
+function readExplicitSidebarChoice(): boolean | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null
+    const raw = window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)
+    if (raw === 'true') return true
+    if (raw === 'false') return false
+    return null
+  } catch {
+    return null
+  }
+}
 
 export function readSidebarCollapsed(): boolean {
   return readStoredSidebarCollapsed()
@@ -71,7 +87,35 @@ function WorkspaceShellFrame({
   const { t } = useI18n()
   const navigate = useNavigate()
   const { primaryPulse } = usePulseLive()
+  const { themeSidebarInitial } = useTheme()
+  const customTheme = useCustomThemeState()
   const { slots, setPortalHost, railCollapsed, toggleRail } = useWorkspaceShellContext()
+  const [userSidebarChoice, setUserSidebarChoice] = useState<boolean | null>(() => readExplicitSidebarChoice())
+  const prevContextRailRef = useRef(railCollapsed)
+
+  useEffect(() => {
+    if (prevContextRailRef.current !== railCollapsed) {
+      prevContextRailRef.current = railCollapsed
+      setUserSidebarChoice(readExplicitSidebarChoice())
+    }
+  }, [railCollapsed])
+
+  const effectiveRailCollapsed =
+    userSidebarChoice !== null
+      ? userSidebarChoice
+      : themeSidebarInitial === 'collapsed'
+        ? true
+        : railCollapsed
+
+  const handleToggleRail = useCallback(() => {
+    const next = !effectiveRailCollapsed
+    setUserSidebarChoice(next)
+    if (next !== railCollapsed) {
+      toggleRail()
+    } else {
+      writeStoredSidebarCollapsed(next)
+    }
+  }, [effectiveRailCollapsed, railCollapsed, toggleRail])
   const handleLeftHostRef = useCallback((el: HTMLDivElement | null) => setPortalHost('headerLeftEl', el), [setPortalHost])
   const handleCenterHostRef = useCallback((el: HTMLDivElement | null) => setPortalHost('headerCenterEl', el), [setPortalHost])
   const handleRightHostRef = useCallback((el: HTMLDivElement | null) => setPortalHost('headerRightEl', el), [setPortalHost])
@@ -137,26 +181,40 @@ function WorkspaceShellFrame({
     <div
       className={`workspace-shell${effectiveClassName ? ` ${effectiveClassName}` : ''}`}
       data-testid="workspace-shell"
-      data-rail-collapsed={railCollapsed ? 'true' : 'false'}
+      data-rail-collapsed={effectiveRailCollapsed ? 'true' : 'false'}
     >
       {effectiveBackdrop}
 
       <aside
-        className={`workspace-navigation${railCollapsed ? ' is-rail-collapsed' : ''}`}
-        data-rail-collapsed={railCollapsed ? 'true' : 'false'}
+        className={`workspace-navigation${effectiveRailCollapsed ? ' is-rail-collapsed' : ''}`}
+        data-rail-collapsed={effectiveRailCollapsed ? 'true' : 'false'}
       >
         <WorkspaceNavigation
           client={apiClient}
           onChatsChange={handleChatsChange}
           onNewConversation={effectiveOnNewConversation}
           onNewCodeConversation={effectiveOnNewCodeConversation}
-          railCollapsed={railCollapsed}
-          onToggleRail={toggleRail}
+          railCollapsed={effectiveRailCollapsed}
+          onToggleRail={handleToggleRail}
           onOpenPreferences={() => handleOpenPreferences()}
         />
       </aside>
 
       <div className="workspace-shell__canvas">
+        {customTheme.active && (
+          <>
+            <div
+              className="orin-theme-sticker orin-theme-sticker--top-right"
+              data-testid="theme-sticker-top-right"
+              aria-hidden="true"
+            />
+            <div
+              className="orin-theme-sticker orin-theme-sticker--bottom-right"
+              data-testid="theme-sticker-bottom-right"
+              aria-hidden="true"
+            />
+          </>
+        )}
         <header className="canvas-header canvas-header--glass" data-testid="canvas-header">
           <div className="canvas-header__left" ref={handleLeftHostRef}>{effectiveHeaderLeft}</div>
           <div className="canvas-header__center" ref={handleCenterHostRef}>

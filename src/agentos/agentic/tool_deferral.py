@@ -22,6 +22,7 @@ CODE_MODE_CORE_TOOLS: frozenset[str] = frozenset({
     "list_projects", "create_project_from_session", "move_session_to_project", "read_project_conversation", "search_conversations",
     "list_models",
     "generate_image", "generate_audio", "generate_video",
+    "list_themes", "read_theme", "create_theme", "update_theme",
     "cron_create", "cron_delete", "cron_list", "schedule_wakeup", "monitor", "push_notification", "send_message",
 })
 
@@ -100,6 +101,8 @@ FOLLOW_UP_TOOLS: Mapping[str, tuple[str, ...]] = {
     "enter_plan_mode": ("exit_plan_mode",),
     "preview_start": ("preview_logs", "preview_open"),
     "search_conversations": ("read_project_conversation",),
+    "list_themes": ("read_theme", "create_theme", "update_theme"),
+    "read_theme": ("update_theme",),
 }
 
 DEFERRED_TOOLS: frozenset[str] = CODE_MODE_CORE_TOOLS - ALWAYS_LOADED_CODE_TOOLS

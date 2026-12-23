@@ -40,6 +40,10 @@ def test_orin_extras_get_pascal_case_names_and_unknown_names_pass_through() -> N
     assert public_name("search_code") == "SearchCode"
     assert public_name("remember") == "Remember"
     assert public_name("generate_image") == "GenerateImage"
+    assert public_name("list_themes") == "ListThemes"
+    assert public_name("read_theme") == "ReadTheme"
+    assert public_name("create_theme") == "CreateTheme"
+    assert public_name("update_theme") == "UpdateTheme"
     assert internal_name("bash") == "run_command"  # case-insensitive public
     assert internal_name("mcp__github__list_issues") == "mcp__github__list_issues"
     assert public_name("mcp__github__list_issues") == "mcp__github__list_issues"

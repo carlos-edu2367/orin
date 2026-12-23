@@ -29,19 +29,19 @@
   font-family: var(--orin-font-mono);
   color: var(--orin-text-secondary);
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-surface-3);
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
 }
 
 .discord-inspector__input {
   width: 100%;
   height: 38px;
   padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-1);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-field-radius, var(--orin-r-10));
+  border: var(--orin-part-field-border-width, var(--orin-border-w)) var(--orin-part-field-border-style, solid) var(--orin-part-field-border-color, var(--orin-border));
+  background: var(--orin-part-field-bg, var(--orin-surface-1));
+  color: var(--orin-part-field-color, var(--orin-text-primary));
   font-size: 13px;
   box-sizing: border-box;
   transition: border-color 0.16s var(--ease);
@@ -63,8 +63,8 @@
   display: grid;
   gap: 4px;
   padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-danger-border);
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--orin-danger-border);
   background: var(--orin-danger-bg);
   color: var(--orin-danger);
   font-size: 12.5px;
@@ -73,33 +73,33 @@
 
 .discord-inspector__feedback {
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--orin-r-10);
   font-size: 12.5px;
   font-weight: 500;
   line-height: 1.4;
 }
 
 .discord-inspector__feedback.is-success {
-  border: 1px solid var(--orin-success-border);
+  border: var(--orin-border-w) solid var(--orin-success-border);
   background: var(--orin-success-bg);
   color: var(--orin-success);
 }
 
 .discord-inspector__feedback.is-warning {
-  border: 1px solid var(--orin-warn-border);
+  border: var(--orin-border-w) solid var(--orin-warn-border);
   background: var(--orin-warn-bg);
   color: var(--orin-warn);
 }
 
 .discord-inspector__feedback.is-error {
-  border: 1px solid var(--orin-danger-border);
+  border: var(--orin-border-w) solid var(--orin-danger-border);
   background: var(--orin-danger-bg);
   color: var(--orin-danger);
 }
 
 .discord-inspector__guide {
-  border: 1px solid var(--orin-border-subtle);
-  border-radius: 10px;
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-10);
   background: var(--orin-surface-1);
   padding: 10px 12px;
 }

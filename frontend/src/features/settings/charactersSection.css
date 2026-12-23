@@ -34,33 +34,33 @@
 .characters-section__input,
 .characters-section__select {
   padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--orin-border-subtle, rgba(255, 255, 255, 0.12));
-  background: var(--orin-surface-1, #141419);
-  color: var(--orin-text-primary, #F4F3F8);
+  border-radius: var(--orin-part-field-radius, var(--orin-r-8));
+  border: var(--orin-part-field-border-width, var(--orin-border-w)) var(--orin-part-field-border-style, solid) var(--orin-part-field-border-color, var(--orin-border-subtle, rgba(255, 255, 255, 0.12)));
+  background: var(--orin-part-field-bg, var(--orin-surface-1, #141419));
+  color: var(--orin-part-field-color, var(--orin-text-primary, #F4F3F8));
   font-size: 13px;
 }
 
 .characters-section__btn {
   padding: 8px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--orin-border-subtle, rgba(255, 255, 255, 0.14));
-  background: var(--orin-surface-2, #1D1D25);
-  color: var(--orin-text-primary, #F4F3F8);
+  border-radius: var(--orin-part-button-radius, var(--orin-r-8));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-border-subtle, rgba(255, 255, 255, 0.14)));
+  background: var(--orin-part-button-bg, var(--orin-surface-2, #1D1D25));
+  color: var(--orin-part-button-color, var(--orin-text-primary, #F4F3F8));
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
 }
 
 .characters-section__btn--primary {
-  background: var(--orin-accent-bg, rgba(180, 164, 239, 0.18));
-  border-color: var(--orin-accent, #B4A4EF);
-  color: var(--orin-text-primary, #F4F3F8);
+  background: var(--orin-part-button-primary-bg, var(--orin-accent-bg, rgba(180, 164, 239, 0.18)));
+  border-color: var(--orin-part-button-primary-border-color, var(--orin-accent, #B4A4EF));
+  color: var(--orin-part-button-primary-color, var(--orin-text-primary, #F4F3F8));
 }
 
 .characters-section__btn--danger {
   border-color: rgba(248, 113, 113, 0.45);
-  color: #FCA5A5;
+  color: var(--orin-status-danger-fg-soft);
 }
 
 .characters-section__btn:disabled {
@@ -82,9 +82,9 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-surface-1, #141419);
-  border: 1px solid var(--orin-border-subtle, rgba(255, 255, 255, 0.1));
+  border: var(--orin-border-w) solid var(--orin-border-subtle, rgba(255, 255, 255, 0.1));
   font-size: 12px;
 }
 
@@ -109,9 +109,9 @@
   flex-direction: column;
   gap: 6px;
   padding: 10px;
-  border-radius: 10px;
+  border-radius: var(--orin-r-10);
   background: var(--orin-surface-1, #141419);
-  border: 1px solid var(--orin-border-subtle, rgba(255, 255, 255, 0.08));
+  border: var(--orin-border-w) solid var(--orin-border-subtle, rgba(255, 255, 255, 0.08));
 }
 
 .characters-section__sprite-preview-box {
@@ -120,9 +120,9 @@
   justify-content: center;
   width: 56px;
   height: 56px;
-  border-radius: 8px;
+  border-radius: var(--orin-r-8);
   background: rgba(0, 0, 0, 0.28);
-  border: 1px dashed rgba(255, 255, 255, 0.12);
+  border: var(--orin-border-w) dashed rgba(255, 255, 255, 0.12);
 }
 
 .characters-section__sprite-preview {
@@ -144,9 +144,9 @@
   flex-direction: column;
   gap: 12px;
   padding: 14px;
-  border-radius: 12px;
-  background: var(--orin-surface-1, #141419);
-  border: 1px solid var(--orin-border-subtle, rgba(255, 255, 255, 0.1));
+  border-radius: var(--orin-part-card-radius, var(--orin-r-12));
+  background: var(--orin-part-card-bg, var(--orin-surface-1, #141419));
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-border-subtle, rgba(255, 255, 255, 0.1)));
 }
 
 .characters-section__char-header {
@@ -174,7 +174,7 @@
 .characters-section__error {
   margin: 0;
   font-size: 12px;
-  color: #FCA5A5;
+  color: var(--orin-status-danger-fg-soft);
 }
 
 .characters-section__status {
@@ -198,8 +198,8 @@
   justify-content: space-between;
   gap: 10px;
   padding: 8px 12px;
-  border-radius: 8px;
+  border-radius: var(--orin-r-8);
   background: var(--orin-surface-1, #141419);
-  border: 1px solid var(--orin-border-subtle, rgba(255, 255, 255, 0.08));
+  border: var(--orin-border-w) solid var(--orin-border-subtle, rgba(255, 255, 255, 0.08));
   font-size: 13px;
 }

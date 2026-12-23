@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import type { ApiClient } from '../../api/client'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import {
   accountKindLabel,
   accountStatusLabel,
@@ -65,6 +66,7 @@ export function CliAccountsPanel({
   const [loginAccountId, setLoginAccountId] = useState<string | null>(null)
   const [loginSession, setLoginSession] = useState<CliAccountLoginStart | null>(null)
   const [loginCode, setLoginCode] = useState('')
+  const loginGuard = useProtectedSurface()
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -649,6 +651,7 @@ export function CliAccountsPanel({
                 {isActiveLogin && loginSession && (
                   <form
                     className="cli-accounts-panel__login-box"
+                    {...loginGuard}
                     data-testid="cli-account-login-form"
                     onSubmit={(event) => void handleCompleteLogin(event)}
                   >

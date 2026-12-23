@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import { OPAQUE_LAUNCH_WARNING } from './activityTypes'
 import type { StartConversationPreviewOptions } from '../../api/conversations'
 import { ApiError } from '../../api/errors'
@@ -302,6 +303,7 @@ export function CodeWorkbenchPanel({
   conversationId,
   onStartPreview,
 }: CodeWorkbenchPanelProps) {
+  const protectedTrustConfirm = useProtectedSurface()
   const [manualPreviewState, setManualPreviewState] = useState<{
     conversationId: string | undefined
     state: CodeWorkbenchPreviewState
@@ -786,7 +788,9 @@ export function CodeWorkbenchPanel({
                   data-testid="workbench-preview-trust-confirm"
                   role="alertdialog"
                   aria-label="Confirmar execução de preview em pasta não confiável"
+                  {...protectedTrustConfirm}
                 >
+                  <OrinProtectedSeal />
                   <strong>
                     Confirmar comando de prévia
                     {pendingTrustConfirm.serverName ? ` · ${pendingTrustConfirm.serverName}` : ''}

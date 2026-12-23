@@ -4,6 +4,11 @@ import onboardingEn from './locales/en/onboarding.json'
 import orinPcEn from './locales/en/orinPc.json'
 import pulseEn from './locales/en/pulse.json'
 import settingsEn from './locales/en/settings.json'
+import themeCssEn from './locales/en/themeCss.json'
+import themeEditorEn from './locales/en/themeEditor.json'
+import themeGalleryEn from './locales/en/themeGallery.json'
+import themeImagesEn from './locales/en/themeImages.json'
+import themeProposalEn from './locales/en/themeProposal.json'
 
 import commonPtBr from './locales/pt-BR/common.json'
 import headerPtBr from './locales/pt-BR/header.json'
@@ -11,6 +16,11 @@ import onboardingPtBr from './locales/pt-BR/onboarding.json'
 import orinPcPtBr from './locales/pt-BR/orinPc.json'
 import pulsePtBr from './locales/pt-BR/pulse.json'
 import settingsPtBr from './locales/pt-BR/settings.json'
+import themeCssPtBr from './locales/pt-BR/themeCss.json'
+import themeEditorPtBr from './locales/pt-BR/themeEditor.json'
+import themeGalleryPtBr from './locales/pt-BR/themeGallery.json'
+import themeImagesPtBr from './locales/pt-BR/themeImages.json'
+import themeProposalPtBr from './locales/pt-BR/themeProposal.json'
 
 import type {
   LanguagePreset,
@@ -32,6 +42,11 @@ export const CATALOGS: Record<UiLocale, TranslationCatalog> = {
     onboarding: onboardingEn,
     pulse: pulseEn,
     orinPc: orinPcEn,
+    themeCss: themeCssEn,
+    themeEditor: themeEditorEn,
+    themeGallery: themeGalleryEn,
+    themeImages: themeImagesEn,
+    themeProposal: themeProposalEn,
   },
   'pt-BR': {
     common: commonPtBr,
@@ -40,6 +55,11 @@ export const CATALOGS: Record<UiLocale, TranslationCatalog> = {
     onboarding: onboardingPtBr,
     pulse: pulsePtBr,
     orinPc: orinPcPtBr,
+    themeCss: themeCssPtBr,
+    themeEditor: themeEditorPtBr,
+    themeGallery: themeGalleryPtBr,
+    themeImages: themeImagesPtBr,
+    themeProposal: themeProposalPtBr,
   },
 }
 

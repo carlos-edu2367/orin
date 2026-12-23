@@ -6,6 +6,7 @@ import {
   updateWebSearchSettings,
   type WebSearchSettingsStatus,
 } from '../../api/webBrowser'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { SettingsSection } from './SettingsSection'
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -28,6 +29,7 @@ export function WebSearchSection({
   client?: ApiClient
   embedded?: boolean
 }) {
+  const protectedForm = useProtectedSurface()
   const [client] = useState(() => providedClient ?? createBrowserApiClient())
   const [status, setStatus] = useState<WebSearchSettingsStatus | null>(null)
   const [provider, setProvider] = useState('native')
@@ -131,7 +133,7 @@ export function WebSearchSection({
       {feedback && <p role="status">{feedback}</p>}
 
       {!loading && status && (
-        <form onSubmit={(event) => void handleSave(event)}>
+        <form onSubmit={(event) => void handleSave(event)} {...protectedForm}>
           <div style={{ display: 'grid', gap: '0.75rem', marginTop: '0.75rem' }}>
             <label htmlFor="web-search-provider">
               <span>Provedor de pesquisa</span>

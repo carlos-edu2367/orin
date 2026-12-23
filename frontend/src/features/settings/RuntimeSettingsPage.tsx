@@ -13,6 +13,7 @@ import {
 } from '../../api/codeMode'
 import { useTheme } from '../../app/ThemeContext'
 import { CustomSelect } from '../../components/CustomSelect'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { SettingsPage } from './SettingsPage'
 import { SettingsSection } from './SettingsSection'
 import { playNotifySound } from '../notifications/notifySound'
@@ -41,6 +42,7 @@ export function RuntimeSettingsPage({ client, embedded = false }: { client?: Api
   const { reduceMotion, setReduceMotion } = useTheme()
   const [maxIterations, setMaxIterations] = useState<number | null>(null)
   const [draft, setDraft] = useState('24')
+  const autonomyGuard = useProtectedSurface()
   const [subagentMaxIterations, setSubagentMaxIterations] = useState<number | null>(null)
   const [subagentDraft, setSubagentDraft] = useState('48')
   const [subagentConfigured, setSubagentConfigured] = useState(false)
@@ -254,7 +256,7 @@ export function RuntimeSettingsPage({ client, embedded = false }: { client?: Api
       <button type="button" className="button button--primary" disabled={loading || saving} onClick={() => void save()}>Salvar limite</button>
       {notice && <p role="status" className="runtime-settings__notice">{notice}</p>}
     </section>
-    <section className="runtime-settings code-mode-settings" aria-busy={codeSettings === null} aria-labelledby="code-mode-settings-title">
+    <section className="runtime-settings code-mode-settings" aria-busy={codeSettings === null} aria-labelledby="code-mode-settings-title" {...autonomyGuard}>
       <div><p className="eyebrow">MODO CODE</p><h3 id="code-mode-settings-title">Autonomia e acompanhamento</h3></div>
       <p>O Modo Code planeja, testa e valida alterações antes de concluir. Deploy em produção sempre pede confirmação.</p>
       <div className="runtime-settings__field">

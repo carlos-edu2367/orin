@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:visual": "playwright test --config=playwright.visual.config.ts",
+    "test:themes": "node scripts/theme-parts-css.mjs --check && node tests/equivalence/parts-respond.mjs && node tests/equivalence/protected-hostile.mjs && node tests/equivalence/theme-wins.mjs && node tests/equivalence/protected-pixels.mjs && node tests/equivalence/theme-boot.mjs && node tests/equivalence/theme-banners.mjs && node tests/equivalence/theme-layout.mjs && node tests/equivalence/theme-bubbles.mjs && node tests/equivalence/theme-gallery.mjs && node tests/equivalence/theme-editor.mjs && node tests/equivalence/theme-editor-real.mjs && node tests/equivalence/theme-images.mjs && node tests/equivalence/theme-presets.mjs && node tests/equivalence/theme-css.mjs",
     "test:watch": "vitest",
     "lint": "eslint . --max-warnings=0"
   },

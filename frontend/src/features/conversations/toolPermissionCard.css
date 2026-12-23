@@ -37,8 +37,8 @@
 .code-perm-dock__opaque-warning,
 .orin-activity-center__opaque-warning {
   padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, #f59e0b 55%, transparent);
+  border-radius: var(--orin-r-6);
+  border: var(--orin-border-w) solid color-mix(in srgb, #f59e0b 55%, transparent);
   background: color-mix(in srgb, #f59e0b 14%, transparent);
   color: var(--text, #f3f4f6);
   font-size: 12px;

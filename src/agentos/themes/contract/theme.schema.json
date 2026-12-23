@@ -1,0 +1,1630 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orin.local/schemas/theme-v1.json",
+  "title": "Tema do Orin, versão 1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]*$"
+    },
+    "author": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 60,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]*$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 500,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]*$"
+    },
+    "variants": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dark": {
+          "$ref": "#/$defs/variant"
+        },
+        "light": {
+          "$ref": "#/$defs/variant"
+        }
+      },
+      "minProperties": 1
+    },
+    "typography": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ui": {
+          "$ref": "#/$defs/font"
+        },
+        "code": {
+          "$ref": "#/$defs/font"
+        }
+      }
+    },
+    "shape": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "radius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "borderWidth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "glass": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "bubble": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shape": {
+              "enum": [
+                "rounded",
+                "square",
+                "cut",
+                "manga",
+                "pixel"
+              ]
+            },
+            "tail": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "shape"
+          ]
+        }
+      }
+    },
+    "parts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            }
+          }
+        },
+        "sidebar": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            }
+          }
+        },
+        "header": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            }
+          }
+        },
+        "composer": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            }
+          }
+        },
+        "button": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            },
+            "states": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "hover": {
+                  "$ref": "#/$defs/state"
+                },
+                "active": {
+                  "$ref": "#/$defs/state"
+                },
+                "disabled": {
+                  "$ref": "#/$defs/state"
+                }
+              }
+            }
+          }
+        },
+        "button-primary": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            },
+            "states": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "hover": {
+                  "$ref": "#/$defs/state"
+                },
+                "active": {
+                  "$ref": "#/$defs/state"
+                },
+                "disabled": {
+                  "$ref": "#/$defs/state"
+                }
+              }
+            }
+          }
+        },
+        "icon-button": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            },
+            "states": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "hover": {
+                  "$ref": "#/$defs/state"
+                },
+                "active": {
+                  "$ref": "#/$defs/state"
+                },
+                "disabled": {
+                  "$ref": "#/$defs/state"
+                }
+              }
+            }
+          }
+        },
+        "tab": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            },
+            "states": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "hover": {
+                  "$ref": "#/$defs/state"
+                }
+              }
+            }
+          }
+        },
+        "chip": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            },
+            "states": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "hover": {
+                  "$ref": "#/$defs/state"
+                }
+              }
+            }
+          }
+        },
+        "badge": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            }
+          }
+        },
+        "card": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            },
+            "states": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "hover": {
+                  "$ref": "#/$defs/state"
+                }
+              }
+            }
+          }
+        },
+        "field": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "states": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "hover": {
+                  "$ref": "#/$defs/state"
+                },
+                "focus": {
+                  "$ref": "#/$defs/focusState"
+                },
+                "disabled": {
+                  "$ref": "#/$defs/state"
+                }
+              }
+            }
+          }
+        },
+        "modal": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            }
+          }
+        },
+        "popover": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            }
+          }
+        },
+        "bubble-user": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            },
+            "states": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "hover": {
+                  "$ref": "#/$defs/state"
+                }
+              }
+            }
+          }
+        },
+        "bubble-assistant": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            },
+            "states": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "hover": {
+                  "$ref": "#/$defs/state"
+                }
+              }
+            }
+          }
+        },
+        "code-block": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            }
+          }
+        },
+        "tool-card": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/fill"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "border": {
+              "$ref": "#/$defs/border"
+            },
+            "shadow": {
+              "$ref": "#/$defs/shadows"
+            },
+            "frame": {
+              "$ref": "#/$defs/frame"
+            },
+            "states": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "hover": {
+                  "$ref": "#/$defs/state"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "images": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "app-background": {
+          "$ref": "#/$defs/background"
+        },
+        "chat-background": {
+          "$ref": "#/$defs/background"
+        },
+        "sidebar-background": {
+          "$ref": "#/$defs/background"
+        },
+        "home-hero": {
+          "$ref": "#/$defs/background"
+        },
+        "mascot": {
+          "$ref": "#/$defs/figure"
+        },
+        "assistant-avatar": {
+          "$ref": "#/$defs/figure"
+        },
+        "sticker-top-right": {
+          "$ref": "#/$defs/sticker"
+        },
+        "sticker-bottom-right": {
+          "$ref": "#/$defs/sticker"
+        },
+        "empty-state": {
+          "$ref": "#/$defs/figure"
+        }
+      }
+    },
+    "layout": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sidebar": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "side": {
+              "enum": [
+                "left",
+                "right"
+              ]
+            },
+            "style": {
+              "enum": [
+                "docked",
+                "floating"
+              ]
+            },
+            "initial": {
+              "enum": [
+                "open",
+                "collapsed"
+              ]
+            }
+          }
+        },
+        "header": {
+          "enum": [
+            "normal",
+            "compact"
+          ]
+        },
+        "density": {
+          "enum": [
+            "compact",
+            "normal",
+            "comfortable"
+          ]
+        },
+        "composer": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "style": {
+              "enum": [
+                "docked",
+                "floating"
+              ]
+            },
+            "width": {
+              "enum": [
+                "narrow",
+                "wide",
+                "full"
+              ]
+            }
+          }
+        },
+        "codePanel": {
+          "enum": [
+            "right",
+            "left"
+          ]
+        }
+      }
+    },
+    "terminal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/color"
+        },
+        "foreground": {
+          "$ref": "#/$defs/color"
+        },
+        "cursor": {
+          "$ref": "#/$defs/color"
+        },
+        "ansi": {
+          "type": "array",
+          "minItems": 16,
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/opaqueHex"
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "name",
+    "variants"
+  ],
+  "$defs": {
+    "hex": {
+      "type": "string",
+      "pattern": "^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+    },
+    "opaqueHex": {
+      "type": "string",
+      "pattern": "^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"
+    },
+    "asset": {
+      "type": "string",
+      "pattern": "^asset:[0-9a-f]{64}$"
+    },
+    "tokenName": {
+      "type": "string",
+      "enum": [
+        "--orin-accent",
+        "--orin-accent-bg",
+        "--orin-accent-border",
+        "--orin-accent-dim",
+        "--orin-accent-hover",
+        "--orin-accent-ink",
+        "--orin-accent-soft",
+        "--orin-accent-strong",
+        "--orin-alpha-1",
+        "--orin-alpha-2",
+        "--orin-alpha-3",
+        "--orin-alpha-4",
+        "--orin-bg-elevated",
+        "--orin-bg-primary",
+        "--orin-bg-secondary",
+        "--orin-border-focus",
+        "--orin-border-subtle",
+        "--orin-danger",
+        "--orin-danger-bg",
+        "--orin-danger-border",
+        "--orin-dialog-backdrop",
+        "--orin-diff-add-bg",
+        "--orin-diff-add-line-bg",
+        "--orin-diff-add-text",
+        "--orin-diff-del-bg",
+        "--orin-diff-del-line-bg",
+        "--orin-diff-del-text",
+        "--orin-info",
+        "--orin-info-bg",
+        "--orin-ink",
+        "--orin-light-accent-bg",
+        "--orin-light-accent-border",
+        "--orin-light-accent-ink-deep",
+        "--orin-light-accent-surface",
+        "--orin-light-accent-tint",
+        "--orin-light-accent-tint-border",
+        "--orin-light-accent-tint-border-soft",
+        "--orin-light-accent-tint-soft",
+        "--orin-light-border-field",
+        "--orin-light-border-hairline",
+        "--orin-light-border-pill",
+        "--orin-light-border-strong",
+        "--orin-light-border-subtle",
+        "--orin-light-danger-bg",
+        "--orin-light-danger-border",
+        "--orin-light-danger-ink",
+        "--orin-light-hover-tint",
+        "--orin-light-ink",
+        "--orin-light-ink-hover",
+        "--orin-light-ink-soft",
+        "--orin-light-muted",
+        "--orin-light-ok-bg",
+        "--orin-light-ok-border",
+        "--orin-light-ok-border-strong",
+        "--orin-light-ok-fg",
+        "--orin-light-ok-ink",
+        "--orin-light-shadow-mid",
+        "--orin-light-shadow-soft",
+        "--orin-light-surface-pill",
+        "--orin-light-surface-subtle",
+        "--orin-light-warn-bg",
+        "--orin-light-warn-bg-soft",
+        "--orin-light-warn-border",
+        "--orin-light-warn-border-soft",
+        "--orin-light-warn-fg",
+        "--orin-light-warn-folder",
+        "--orin-light-warn-ink",
+        "--orin-mascot-feature",
+        "--orin-mascot-shadow",
+        "--orin-modal-backdrop",
+        "--orin-mono-readable",
+        "--orin-orb-core",
+        "--orin-overlay-1",
+        "--orin-overlay-10",
+        "--orin-overlay-11",
+        "--orin-overlay-2",
+        "--orin-overlay-3",
+        "--orin-overlay-4",
+        "--orin-overlay-5",
+        "--orin-overlay-6",
+        "--orin-overlay-7",
+        "--orin-overlay-8",
+        "--orin-overlay-9",
+        "--orin-page-bg",
+        "--orin-project-blue-bg",
+        "--orin-project-blue-fg",
+        "--orin-project-green-bg",
+        "--orin-project-green-fg",
+        "--orin-project-violet-bg",
+        "--orin-project-violet-fg",
+        "--orin-pure-white",
+        "--orin-scrim-mid",
+        "--orin-scrim-modal",
+        "--orin-scrim-soft",
+        "--orin-scrim-strong",
+        "--orin-status-danger-bg",
+        "--orin-status-danger-bg-coral",
+        "--orin-status-danger-bg-rgb",
+        "--orin-status-danger-bg-soft",
+        "--orin-status-danger-border",
+        "--orin-status-danger-border-coral",
+        "--orin-status-danger-border-coral-mid",
+        "--orin-status-danger-border-coral-soft",
+        "--orin-status-danger-border-rgb",
+        "--orin-status-danger-fg",
+        "--orin-status-danger-fg-coral",
+        "--orin-status-danger-fg-peach",
+        "--orin-status-danger-fg-soft",
+        "--orin-status-info-bg",
+        "--orin-status-info-bg-strong",
+        "--orin-status-info-border",
+        "--orin-status-info-fg",
+        "--orin-status-ok-bg",
+        "--orin-status-ok-bg-emerald",
+        "--orin-status-ok-border",
+        "--orin-status-ok-border-emerald",
+        "--orin-status-ok-fg",
+        "--orin-status-ok-fg-mint",
+        "--orin-status-ok-fg-soft",
+        "--orin-status-warn-bg",
+        "--orin-status-warn-bg-soft",
+        "--orin-status-warn-border",
+        "--orin-status-warn-border-strong",
+        "--orin-status-warn-dot",
+        "--orin-status-warn-fg",
+        "--orin-status-warn-glow",
+        "--orin-success",
+        "--orin-success-bg",
+        "--orin-success-border",
+        "--orin-surface",
+        "--orin-surface-0",
+        "--orin-surface-1",
+        "--orin-surface-2",
+        "--orin-surface-3",
+        "--orin-surface-hover",
+        "--orin-surface-selected",
+        "--orin-surface-translucent",
+        "--orin-surface-translucent-strong",
+        "--orin-text-disabled",
+        "--orin-text-muted",
+        "--orin-text-primary",
+        "--orin-text-secondary",
+        "--orin-tint-accent-12",
+        "--orin-tint-accent-14",
+        "--orin-tint-accent-18",
+        "--orin-tint-accent-20",
+        "--orin-tint-accent-22",
+        "--orin-tint-accent-28",
+        "--orin-tint-accent-30",
+        "--orin-tint-accent-35",
+        "--orin-tint-accent-45",
+        "--orin-tint-violet-14",
+        "--orin-tint-violet-16",
+        "--orin-tint-violet-25",
+        "--orin-tint-violet-28",
+        "--orin-ui-accent-ink",
+        "--orin-ui-card-bg",
+        "--orin-ui-control-bg",
+        "--orin-ui-danger-ink",
+        "--orin-ui-field-bg",
+        "--orin-ui-friend-accent",
+        "--orin-ui-ink",
+        "--orin-ui-muted",
+        "--orin-ui-slider-border",
+        "--orin-violet-bright",
+        "--orin-warn",
+        "--orin-warn-bg",
+        "--orin-warn-border"
+      ]
+    },
+    "tokenRef": {
+      "type": "string",
+      "enum": [
+        "token:--orin-accent",
+        "token:--orin-accent-bg",
+        "token:--orin-accent-border",
+        "token:--orin-accent-dim",
+        "token:--orin-accent-hover",
+        "token:--orin-accent-ink",
+        "token:--orin-accent-soft",
+        "token:--orin-accent-strong",
+        "token:--orin-alpha-1",
+        "token:--orin-alpha-2",
+        "token:--orin-alpha-3",
+        "token:--orin-alpha-4",
+        "token:--orin-bg-elevated",
+        "token:--orin-bg-primary",
+        "token:--orin-bg-secondary",
+        "token:--orin-border-focus",
+        "token:--orin-border-subtle",
+        "token:--orin-danger",
+        "token:--orin-danger-bg",
+        "token:--orin-danger-border",
+        "token:--orin-dialog-backdrop",
+        "token:--orin-diff-add-bg",
+        "token:--orin-diff-add-line-bg",
+        "token:--orin-diff-add-text",
+        "token:--orin-diff-del-bg",
+        "token:--orin-diff-del-line-bg",
+        "token:--orin-diff-del-text",
+        "token:--orin-info",
+        "token:--orin-info-bg",
+        "token:--orin-ink",
+        "token:--orin-light-accent-bg",
+        "token:--orin-light-accent-border",
+        "token:--orin-light-accent-ink-deep",
+        "token:--orin-light-accent-surface",
+        "token:--orin-light-accent-tint",
+        "token:--orin-light-accent-tint-border",
+        "token:--orin-light-accent-tint-border-soft",
+        "token:--orin-light-accent-tint-soft",
+        "token:--orin-light-border-field",
+        "token:--orin-light-border-hairline",
+        "token:--orin-light-border-pill",
+        "token:--orin-light-border-strong",
+        "token:--orin-light-border-subtle",
+        "token:--orin-light-danger-bg",
+        "token:--orin-light-danger-border",
+        "token:--orin-light-danger-ink",
+        "token:--orin-light-hover-tint",
+        "token:--orin-light-ink",
+        "token:--orin-light-ink-hover",
+        "token:--orin-light-ink-soft",
+        "token:--orin-light-muted",
+        "token:--orin-light-ok-bg",
+        "token:--orin-light-ok-border",
+        "token:--orin-light-ok-border-strong",
+        "token:--orin-light-ok-fg",
+        "token:--orin-light-ok-ink",
+        "token:--orin-light-shadow-mid",
+        "token:--orin-light-shadow-soft",
+        "token:--orin-light-surface-pill",
+        "token:--orin-light-surface-subtle",
+        "token:--orin-light-warn-bg",
+        "token:--orin-light-warn-bg-soft",
+        "token:--orin-light-warn-border",
+        "token:--orin-light-warn-border-soft",
+        "token:--orin-light-warn-fg",
+        "token:--orin-light-warn-folder",
+        "token:--orin-light-warn-ink",
+        "token:--orin-mascot-feature",
+        "token:--orin-mascot-shadow",
+        "token:--orin-modal-backdrop",
+        "token:--orin-mono-readable",
+        "token:--orin-orb-core",
+        "token:--orin-overlay-1",
+        "token:--orin-overlay-10",
+        "token:--orin-overlay-11",
+        "token:--orin-overlay-2",
+        "token:--orin-overlay-3",
+        "token:--orin-overlay-4",
+        "token:--orin-overlay-5",
+        "token:--orin-overlay-6",
+        "token:--orin-overlay-7",
+        "token:--orin-overlay-8",
+        "token:--orin-overlay-9",
+        "token:--orin-page-bg",
+        "token:--orin-project-blue-bg",
+        "token:--orin-project-blue-fg",
+        "token:--orin-project-green-bg",
+        "token:--orin-project-green-fg",
+        "token:--orin-project-violet-bg",
+        "token:--orin-project-violet-fg",
+        "token:--orin-pure-white",
+        "token:--orin-scrim-mid",
+        "token:--orin-scrim-modal",
+        "token:--orin-scrim-soft",
+        "token:--orin-scrim-strong",
+        "token:--orin-status-danger-bg",
+        "token:--orin-status-danger-bg-coral",
+        "token:--orin-status-danger-bg-rgb",
+        "token:--orin-status-danger-bg-soft",
+        "token:--orin-status-danger-border",
+        "token:--orin-status-danger-border-coral",
+        "token:--orin-status-danger-border-coral-mid",
+        "token:--orin-status-danger-border-coral-soft",
+        "token:--orin-status-danger-border-rgb",
+        "token:--orin-status-danger-fg",
+        "token:--orin-status-danger-fg-coral",
+        "token:--orin-status-danger-fg-peach",
+        "token:--orin-status-danger-fg-soft",
+        "token:--orin-status-info-bg",
+        "token:--orin-status-info-bg-strong",
+        "token:--orin-status-info-border",
+        "token:--orin-status-info-fg",
+        "token:--orin-status-ok-bg",
+        "token:--orin-status-ok-bg-emerald",
+        "token:--orin-status-ok-border",
+        "token:--orin-status-ok-border-emerald",
+        "token:--orin-status-ok-fg",
+        "token:--orin-status-ok-fg-mint",
+        "token:--orin-status-ok-fg-soft",
+        "token:--orin-status-warn-bg",
+        "token:--orin-status-warn-bg-soft",
+        "token:--orin-status-warn-border",
+        "token:--orin-status-warn-border-strong",
+        "token:--orin-status-warn-dot",
+        "token:--orin-status-warn-fg",
+        "token:--orin-status-warn-glow",
+        "token:--orin-success",
+        "token:--orin-success-bg",
+        "token:--orin-success-border",
+        "token:--orin-surface",
+        "token:--orin-surface-0",
+        "token:--orin-surface-1",
+        "token:--orin-surface-2",
+        "token:--orin-surface-3",
+        "token:--orin-surface-hover",
+        "token:--orin-surface-selected",
+        "token:--orin-surface-translucent",
+        "token:--orin-surface-translucent-strong",
+        "token:--orin-text-disabled",
+        "token:--orin-text-muted",
+        "token:--orin-text-primary",
+        "token:--orin-text-secondary",
+        "token:--orin-tint-accent-12",
+        "token:--orin-tint-accent-14",
+        "token:--orin-tint-accent-18",
+        "token:--orin-tint-accent-20",
+        "token:--orin-tint-accent-22",
+        "token:--orin-tint-accent-28",
+        "token:--orin-tint-accent-30",
+        "token:--orin-tint-accent-35",
+        "token:--orin-tint-accent-45",
+        "token:--orin-tint-violet-14",
+        "token:--orin-tint-violet-16",
+        "token:--orin-tint-violet-25",
+        "token:--orin-tint-violet-28",
+        "token:--orin-ui-accent-ink",
+        "token:--orin-ui-card-bg",
+        "token:--orin-ui-control-bg",
+        "token:--orin-ui-danger-ink",
+        "token:--orin-ui-field-bg",
+        "token:--orin-ui-friend-accent",
+        "token:--orin-ui-ink",
+        "token:--orin-ui-muted",
+        "token:--orin-ui-slider-border",
+        "token:--orin-violet-bright",
+        "token:--orin-warn",
+        "token:--orin-warn-bg",
+        "token:--orin-warn-border"
+      ]
+    },
+    "color": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/hex"
+        },
+        {
+          "$ref": "#/$defs/tokenRef"
+        }
+      ]
+    },
+    "stop": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "at": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "color",
+        "at"
+      ]
+    },
+    "gradient": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "gradient"
+        },
+        "kind": {
+          "enum": [
+            "linear",
+            "radial"
+          ]
+        },
+        "angle": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 360
+        },
+        "stops": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/stop"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "kind",
+        "stops"
+      ]
+    },
+    "texture": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "texture"
+        },
+        "image": {
+          "$ref": "#/$defs/asset"
+        },
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 8,
+              "maximum": 1024
+            },
+            {
+              "enum": [
+                "cover",
+                "contain"
+              ]
+            }
+          ]
+        },
+        "repeat": {
+          "enum": [
+            "repeat",
+            "repeat-x",
+            "repeat-y",
+            "no-repeat"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "image"
+      ]
+    },
+    "fill": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/color"
+        },
+        {
+          "$ref": "#/$defs/gradient"
+        },
+        {
+          "$ref": "#/$defs/texture"
+        }
+      ]
+    },
+    "border": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "style": {
+          "enum": [
+            "none",
+            "solid",
+            "dashed",
+            "dotted",
+            "double"
+          ]
+        }
+      }
+    },
+    "shadow": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": -24,
+          "maximum": 24
+        },
+        "y": {
+          "type": "number",
+          "minimum": -24,
+          "maximum": 24
+        },
+        "blur": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24
+        },
+        "spread": {
+          "type": "number",
+          "minimum": -24,
+          "maximum": 24
+        },
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "inset": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "blur",
+        "color"
+      ]
+    },
+    "shadows": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "$ref": "#/$defs/shadow"
+      }
+    },
+    "frame": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "$ref": "#/$defs/asset"
+        },
+        "slice": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1024
+          }
+        },
+        "width": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "repeat": {
+          "enum": [
+            "stretch",
+            "repeat",
+            "round",
+            "space"
+          ]
+        }
+      },
+      "required": [
+        "image",
+        "slice",
+        "width"
+      ]
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/fill"
+        },
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "borderColor": {
+          "$ref": "#/$defs/color"
+        },
+        "shadow": {
+          "$ref": "#/$defs/shadows"
+        }
+      }
+    },
+    "background": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "$ref": "#/$defs/asset"
+        },
+        "fit": {
+          "enum": [
+            "cover",
+            "contain",
+            "stretch",
+            "original"
+          ]
+        },
+        "position": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "y": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ]
+        },
+        "repeat": {
+          "enum": [
+            "repeat",
+            "repeat-x",
+            "repeat-y",
+            "no-repeat"
+          ]
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "blur": {
+          "enum": [
+            0,
+            4,
+            8,
+            12,
+            16,
+            24,
+            32,
+            40
+          ]
+        },
+        "veil": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "strength": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "color",
+            "strength"
+          ]
+        }
+      },
+      "required": [
+        "image"
+      ]
+    },
+    "figure": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "$ref": "#/$defs/asset"
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "image"
+      ]
+    },
+    "sticker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "$ref": "#/$defs/asset"
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "maxSize": {
+          "type": "integer",
+          "minimum": 40,
+          "maximum": 480
+        }
+      },
+      "required": [
+        "image"
+      ]
+    },
+    "variant": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "palette": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/opaqueHex"
+            },
+            "surface": {
+              "$ref": "#/$defs/opaqueHex"
+            },
+            "text": {
+              "$ref": "#/$defs/opaqueHex"
+            },
+            "accent": {
+              "$ref": "#/$defs/opaqueHex"
+            }
+          },
+          "required": [
+            "background",
+            "surface",
+            "text",
+            "accent"
+          ]
+        },
+        "tokens": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/tokenName"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/hex"
+          }
+        }
+      },
+      "required": [
+        "palette"
+      ]
+    },
+    "face": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "asset": {
+          "$ref": "#/$defs/asset"
+        },
+        "weight": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 900
+          }
+        },
+        "style": {
+          "enum": [
+            "normal",
+            "italic"
+          ]
+        }
+      },
+      "required": [
+        "asset"
+      ]
+    },
+    "font": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stack": {
+          "enum": [
+            "orin",
+            "system",
+            "rounded",
+            "serif",
+            "mono",
+            "pixel",
+            "handwritten"
+          ]
+        },
+        "faces": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/face"
+          }
+        }
+      },
+      "required": [
+        "stack"
+      ]
+    },
+    "focusState": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Sem borda e sombra: no foco, elas são o anel, que segue os tokens.",
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/fill"
+        },
+        "color": {
+          "$ref": "#/$defs/color"
+        }
+      }
+    }
+  }
+}

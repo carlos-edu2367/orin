@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import type { BrowserSessionBootstrap } from '../../api/browserSession'
 import { OLLAMA_NUM_CTX_PRESETS, validateOllamaNumCtx } from '../../api/contextWindows'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import type { ProviderActionState } from './useProviderState'
 
 function formatPresetLabel(tokens: number): string {
@@ -53,6 +54,7 @@ export function OllamaSetup({
   const cloud = mode === 'cloud'
   const unavailable = bootstrap.status === 'missing_csrf'
   const [seenNumCtx, setSeenNumCtx] = useState<number | null>(numCtx)
+  const protectedSurface = useProtectedSurface()
   const [numCtxDraft, setNumCtxDraft] = useState<string>(numCtx !== null ? String(numCtx) : '')
   const [localCtxError, setLocalCtxError] = useState<string | null>(null)
   if (numCtx !== seenNumCtx) {
@@ -80,7 +82,7 @@ export function OllamaSetup({
 
   const effectiveCtxError = localCtxError ?? numCtxError
 
-  return <form className="ollama-flow" onSubmit={onSave}>
+  return <form className="ollama-flow" onSubmit={onSave} {...protectedSurface}>
     <section className="ollama-flow__overview">
       <div className="ollama-flow__overview-copy">
         <p className="ollama-flow__kicker">CONEXÃO OLLAMA</p>

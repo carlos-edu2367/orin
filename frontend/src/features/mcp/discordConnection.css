@@ -9,12 +9,12 @@
   display: grid;
   gap: 14px;
   padding: 18px;
-  border-radius: var(--orin-glass-radius, 16px);
-  border: 1px solid var(--orin-glass-border, var(--orin-border));
-  background: var(--orin-glass-bg, var(--orin-surface-2));
+  border-radius: var(--orin-part-card-radius, var(--orin-glass-radius, 16px));
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-glass-border, var(--orin-border)));
+  background: var(--orin-part-card-bg, var(--orin-glass-bg, var(--orin-surface-2)));
   backdrop-filter: blur(var(--orin-glass-blur, 16px));
   -webkit-backdrop-filter: blur(var(--orin-glass-blur, 16px));
-  box-shadow: var(--orin-glass-shadow, none);
+  box-shadow: var(--orin-part-card-shadow, var(--orin-glass-shadow, none));
 }
 
 .discord-v2-card__head {
@@ -57,7 +57,7 @@
   display: grid;
   gap: 4px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--orin-r-10);
   font-size: 12.5px;
   line-height: 1.45;
 }
@@ -69,15 +69,15 @@
   gap: 8px;
   width: fit-content;
   padding: 6px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--orin-success-border);
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--orin-success-border);
   background: var(--orin-success-bg);
   color: var(--orin-success);
   font-weight: 550;
 }
 
 .discord-v2-intent.is-disabled {
-  border: 1px solid var(--orin-warn-border);
+  border: var(--orin-border-w) solid var(--orin-warn-border);
   background: var(--orin-warn-bg);
   color: var(--orin-warn);
 }
@@ -88,8 +88,8 @@
   gap: 8px;
   width: fit-content;
   padding: 6px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-3);
   color: var(--orin-text-secondary);
   font-weight: 500;
@@ -98,7 +98,7 @@
 .discord-v2-intent__dot {
   width: 7px;
   height: 7px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: currentColor;
   flex-shrink: 0;
 }
@@ -114,10 +114,10 @@
   width: 100%;
   height: 38px;
   padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-1);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-field-radius, var(--orin-r-10));
+  border: var(--orin-part-field-border-width, var(--orin-border-w)) var(--orin-part-field-border-style, solid) var(--orin-part-field-border-color, var(--orin-border));
+  background: var(--orin-part-field-bg, var(--orin-surface-1));
+  color: var(--orin-part-field-color, var(--orin-text-primary));
   font-size: 13px;
   box-sizing: border-box;
 }
@@ -149,10 +149,10 @@
   align-items: center;
   gap: 6px;
   padding: 6px 11px;
-  border-radius: 999px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-1);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-chip-radius, var(--orin-r-pill));
+  border: var(--orin-part-chip-border-width, var(--orin-border-w)) var(--orin-part-chip-border-style, solid) var(--orin-part-chip-border-color, var(--orin-border));
+  background: var(--orin-part-chip-bg, var(--orin-surface-1));
+  color: var(--orin-part-chip-color, var(--orin-text-primary));
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
@@ -160,10 +160,18 @@
 }
 
 .discord-v2-chip:hover {
-  border-color: var(--orin-accent);
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-accent));
 }
 
 .discord-v2-chip.is-selected {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-bg-hover: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-color-hover: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
+  --orin-part-chip-border-color-hover: initial;
+  --orin-part-chip-shadow: initial;
   border-color: var(--orin-accent);
   background: var(--orin-accent-soft, var(--orin-surface-3));
   color: var(--orin-accent);
@@ -176,8 +184,8 @@
 
 .discord-v2-info-banner {
   padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--orin-warn-border);
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--orin-warn-border);
   background: var(--orin-warn-bg);
   color: var(--orin-warn);
   font-size: 12px;
@@ -185,8 +193,8 @@
 }
 
 .discord-v2-advanced {
-  border: 1px solid var(--orin-border-subtle);
-  border-radius: 10px;
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-10);
   background: var(--orin-surface-1);
   padding: 10px 12px;
 }
@@ -213,8 +221,8 @@
   display: grid;
   gap: 12px;
   padding: 14px;
-  border-radius: 12px;
-  border: 1px solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-12);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-1);
 }
 
@@ -233,8 +241,8 @@
 
 .discord-v2-route-badge {
   padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-3);
   color: var(--orin-text-secondary);
   font-size: 11px;

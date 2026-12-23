@@ -16,6 +16,7 @@ import {
   setBrowserProfileMode,
   type BrowserProfileItem,
 } from '../../api/webBrowser'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { SettingsSection } from './SettingsSection'
 
 export const PINNED_PLAYWRIGHT_PACKAGE = '@playwright/mcp@0.0.28'
@@ -52,6 +53,7 @@ function formatBytes(bytes: number): string {
  * giving agents full Playwright MCP capabilities in 1 click.
  */
 export function BrowserSection({ client: providedClient }: { client?: ApiClient }) {
+  const protectedSurface = useProtectedSurface()
   const [client] = useState(() => providedClient ?? createBrowserApiClient())
   const [server, setServer] = useState<McpServerSummary | null>(null)
   const [loading, setLoading] = useState(true)
@@ -241,7 +243,7 @@ export function BrowserSection({ client: providedClient }: { client?: ApiClient 
 
   return (
     <SettingsSection eyebrow="SISTEMA / NAVEGADOR" title="Navegador">
-      <section className="installation-status browser-engine" aria-labelledby="browser-engine-title">
+      <section className="installation-status browser-engine" aria-labelledby="browser-engine-title" {...protectedSurface}>
         <div className="installation-status__heading">
           <div>
             <p className="eyebrow">NAVEGADOR VIA MCP</p>

@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { ApiError } from '../../api/errors'
 import {
   ORIN_PC_MAX_PASSWORD_LENGTH,
@@ -94,6 +95,7 @@ function stateLabelKey(state: OrinPcState) {
 }
 
 export function OrinPcPage({ client, rfbFactory }: OrinPcPageProps) {
+  const protectedForm = useProtectedSurface()
   const { t } = useI18n()
   const apiClient = useMemo(() => client ?? createBrowserApiClient(), [client])
   const inWorkspaceShell = useInsideWorkspaceShell()
@@ -916,7 +918,7 @@ export function OrinPcPage({ client, rfbFactory }: OrinPcPageProps) {
         </ul>
       </div>
 
-      <form className="orin-pc-form" onSubmit={(event) => void handleInstallSubmit(event)}>
+      <form className="orin-pc-form" onSubmit={(event) => void handleInstallSubmit(event)} {...protectedForm}>
         <label className="orin-pc-field">
           <span>{t('orinPc.install.passwordLabel')}</span>
           <input

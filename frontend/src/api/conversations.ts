@@ -12,6 +12,9 @@ import {
   type ContextUsage,
   type ConversationActivityEvent as BaseConversationActivityEvent,
   type StructuredPatchHunk,
+  type ThemeProposalInfo,
+  type ThemeProposalPalette,
+  type ThemeProposalPreviewMap,
   type TodoItem,
   type ToolPermissionDecision,
   type ToolPermissionRequest,
@@ -1309,6 +1312,8 @@ export function parseConversationActivityEvent(value: unknown, cursor: string): 
   if (pluginApproval) event.pluginApproval = pluginApproval
   const codeSessionProposal = parseCodeSessionProposalRequest(payload)
   if (codeSessionProposal) event.codeSessionProposal = codeSessionProposal
+  const themeProposal = parseThemeProposalInfo(payload)
+  if (themeProposal) event.themeProposal = themeProposal
   if (typeof payload.delegated_code_session === 'object' && payload.delegated_code_session !== null && !Array.isArray(payload.delegated_code_session)) {
     const rawDel = payload.delegated_code_session as Record<string, unknown>
     if (typeof rawDel.code_conversation_id === 'string' && rawDel.code_conversation_id) {
@@ -2334,6 +2339,61 @@ function parseCodeSessionProposalRequest(payload: Record<string, unknown>): Code
     model_id,
     permission_mode,
     project_id,
+  }
+}
+
+function parseThemeProposalPalette(value: unknown): ThemeProposalPalette | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const raw = value as Record<string, unknown>
+  const background = optionalText(raw.background, 32)
+  const surface = optionalText(raw.surface, 32)
+  const text = optionalText(raw.text, 32)
+  const accent = optionalText(raw.accent, 32)
+  if (!background || !surface || !text || !accent) return null
+  return { background, surface, text, accent }
+}
+
+function parseThemeProposalInfo(payload: Record<string, unknown>): ThemeProposalInfo | undefined {
+  if (typeof payload.theme_proposal !== 'object' || payload.theme_proposal === null || Array.isArray(payload.theme_proposal)) {
+    return undefined
+  }
+  const raw = payload.theme_proposal as Record<string, unknown>
+  const theme_id = optionalText(raw.theme_id, 128)
+  const name = optionalText(raw.name, 120)
+  const etag = optionalText(raw.etag, 128)
+  if (!theme_id || !name || !etag) return undefined
+  const ref = optionalText(raw.ref, 160) ?? `custom:${theme_id}`
+  const description = optionalText(raw.description, 500) ?? ''
+  const action: 'created' | 'updated' = raw.action === 'updated' ? 'updated' : 'created'
+  const base_etag = optionalText(raw.base_etag, 128) ?? etag
+  const has_draft = raw.has_draft === true
+  const draft_origin: 'user' | 'agent' | null =
+    raw.draft_origin === 'agent' ? 'agent' : raw.draft_origin === 'user' ? 'user' : null
+  const has_pending_css = raw.has_pending_css === true
+  const variants: Array<'dark' | 'light'> = Array.isArray(raw.variants)
+    ? raw.variants.filter((v): v is 'dark' | 'light' => v === 'dark' || v === 'light')
+    : []
+  const preview: ThemeProposalPreviewMap = {}
+  if (typeof raw.preview === 'object' && raw.preview !== null && !Array.isArray(raw.preview)) {
+    const rawPreview = raw.preview as Record<string, unknown>
+    const dark = parseThemeProposalPalette(rawPreview.dark)
+    if (dark) preview.dark = dark
+    const light = parseThemeProposalPalette(rawPreview.light)
+    if (light) preview.light = light
+  }
+  return {
+    theme_id,
+    ref,
+    name,
+    description,
+    action,
+    etag,
+    base_etag,
+    has_draft,
+    draft_origin,
+    has_pending_css,
+    variants,
+    preview,
   }
 }
 

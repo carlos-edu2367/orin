@@ -1,4 +1,5 @@
 import type { JSX, Ref } from 'react'
+import { OrinProtectedSeal, useProtectedSurface } from '../../../components/ProtectedSurface'
 import { McpApprovalCard } from '../McpApprovalCard'
 import {
   PlanApprovalCard,
@@ -320,6 +321,7 @@ export function ScenePendingCards({
   testIdPrefix = 'scene-pending',
   hideSelectButton = false,
 }: ScenePendingCardsProps): JSX.Element | null {
+  const protectedSurface = useProtectedSurface()
   if (pending.length === 0) return null
 
   const sectionClassName =
@@ -334,9 +336,11 @@ export function ScenePendingCards({
       className={sectionClassName}
       data-testid={`${testIdPrefix}-section`}
       aria-label="Esperando você"
+      {...protectedSurface}
     >
       <div className="scene-hud__section-header">
         <h3 className="scene-hud__section-title">Esperando você</h3>
+        <OrinProtectedSeal />
         <span className="scene-hud__section-meta">
           {pending.length === 1
             ? '1 pendência'

@@ -413,7 +413,7 @@ export function MemoryPage({
             <div className="memory-ref11__master-detail">
               <div className="memory-cards-list" data-testid="memory-cards-list">
                 {visibleCards.length === 0 ? (
-                  <p className="memory-empty-state" data-testid="memory-empty-state">
+                  <p className="memory-empty-state" data-testid="memory-empty-state" data-theme-empty-state="memory">
                     Nenhuma memória salva neste filtro.
                   </p>
                 ) : (

@@ -363,7 +363,7 @@ function ModelSummary({ agent }: { agent: Pick<CustomAgent, 'provider' | 'models
 
 function EmptyState({ onStart }: { onStart: (template?: Partial<AgentForm>) => void }) {
   return (
-    <div className="agents-studio__empty" data-testid="custom-agents-empty">
+    <div className="agents-studio__empty" data-testid="custom-agents-empty" data-theme-empty-state="agents">
       <div className="agents-studio__empty-art" aria-hidden="true">
         <span>@</span>
       </div>

@@ -4,6 +4,7 @@ import type {
   SkillsClient,
   UpdateSkillProposalInput,
 } from '../../api/skills'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 
 type SkillProposalsSectionProps = {
   client: SkillsClient
@@ -34,6 +35,7 @@ export function SkillProposalsSection({
   onProposalApproved,
   onProposalDismissed,
 }: SkillProposalsSectionProps) {
+  const protectedSurface = useProtectedSurface()
   const [expandedById, setExpandedById] = useState<Record<string, boolean>>({})
   const [editingId, setEditingId] = useState<string | null>(null)
   const [busyById, setBusyById] = useState<Record<string, boolean>>({})
@@ -105,6 +107,7 @@ export function SkillProposalsSection({
       className="skill-proposals-section"
       data-testid="skill-proposals-section"
       aria-label="Sugestões de Habilidades Aprendidas"
+      {...protectedSurface}
       style={{
         display: 'grid',
         gap: '14px',
@@ -136,6 +139,7 @@ export function SkillProposalsSection({
               Sugestões de Habilidades Aprendidas
             </h2>
             <span className="skill-pill is-custom">{pendingLabel}</span>
+            <OrinProtectedSeal />
           </div>
           <p
             style={{

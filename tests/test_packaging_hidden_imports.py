@@ -34,3 +34,36 @@ def test_dynamic_agentos_imports_point_to_existing_modules() -> None:
                 ROOT / "src" / rel / "__init__.py"
             ).is_file(), f"import dinâmico aponta para módulo inexistente: {name}"
     assert "agentos.persistence.postgres.memory_promotion" in found
+
+
+def test_orin_spec_bundles_tinycss2_webencodings_and_theme_contracts() -> None:
+    spec = SPEC.read_text(encoding="utf-8")
+    assert '"tinycss2"' in spec and re.search(r'collect_submodules\(\s*["\']tinycss2["\']', spec), (
+        "orin.spec precisa incluir tinycss2 em hiddenimports (import tardio em agentos.themes.css_filter)"
+    )
+    assert '"webencodings"' in spec and re.search(r'collect_submodules\(\s*["\']webencodings["\']', spec), (
+        "orin.spec precisa incluir webencodings em hiddenimports (dependência de tinycss2)"
+    )
+    assert '"agentos/themes/contract"' in spec, (
+        "orin.spec precisa incluir src/agentos/themes/contract em datas para os JSON de contrato"
+    )
+    contract_dir = SRC / "themes" / "contract"
+    for filename in ("theme.schema.json", "tokens.json", "parts.json"):
+        assert (contract_dir / filename).is_file(), f"JSON de contrato ausente: {filename}"
+
+
+def test_orin_spec_bundles_the_example_themes() -> None:
+    assert '"agentos/themes/presets"' in SPEC.read_text(encoding="utf-8")
+    presets = SRC / "themes" / "presets"
+    assert sorted(p.name for p in presets.iterdir()) == ["aconchegante", "manga", "neon", "pixel"]
+    assert all((preset / "theme.json").is_file() for preset in presets.iterdir())
+
+
+def test_python_package_declares_the_theme_data_files() -> None:
+    """The server image runs `pip install .`; a data file missing from package-data breaks themes only there."""
+    import tomllib
+
+    patterns = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]["agentos"]
+    declared = {path for pattern in patterns for path in SRC.glob(pattern)}
+    needed = {p for folder in ("contract", "presets") for p in (SRC / "themes" / folder).rglob("*") if p.is_file()}
+    assert needed - declared == set()

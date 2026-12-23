@@ -19,7 +19,7 @@
   gap: 16px;
   flex-wrap: wrap;
   margin-bottom: 18px;
-  border-bottom: 1px solid var(--orin-border-subtle);
+  border-bottom: var(--orin-border-w) solid var(--orin-border-subtle);
 }
 
 .schedules-ref09 .schedules-ref09__toolbar .schedules-ref09__tabs {
@@ -39,8 +39,8 @@
   max-width: 100%;
   height: 32px;
   padding: 0 11px;
-  border-radius: 9px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-9);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-1);
   color: var(--orin-text-primary);
   font-size: 12.5px;
@@ -61,20 +61,20 @@
 .schedules-page__banner {
   margin: 0 0 16px;
   padding: 10px 14px;
-  border-radius: 10px;
+  border-radius: var(--orin-r-10);
   font-size: 13px;
   font-weight: 500;
   line-height: 1.45;
 }
 
 .schedules-page__banner--error {
-  border: 1px solid var(--orin-danger-border);
+  border: var(--orin-border-w) solid var(--orin-danger-border);
   background: var(--orin-danger-bg);
   color: var(--orin-danger);
 }
 
 .schedules-page__banner--notice {
-  border: 1px solid var(--orin-success-border);
+  border: var(--orin-border-w) solid var(--orin-success-border);
   background: var(--orin-success-bg);
   color: var(--orin-success);
 }
@@ -93,9 +93,9 @@
 }
 
 .schedules-ref09 .schedules-ref09__table-card {
-  border: 1px solid var(--orin-border);
-  border-radius: 14px;
-  background: var(--orin-surface-2);
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-border));
+  border-radius: var(--orin-part-card-radius, var(--orin-r-14));
+  background: var(--orin-part-card-bg, var(--orin-surface-2));
   overflow-x: auto;
 }
 
@@ -108,7 +108,7 @@
 
 .schedules-ref09 .schedules-table thead th {
   padding: 10px 14px;
-  border-bottom: 1px solid var(--orin-border-subtle);
+  border-bottom: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-1);
   color: var(--orin-text-secondary);
   font-size: 10.5px;
@@ -147,7 +147,7 @@
 
 .schedules-ref09 .schedules-table__row td {
   padding: 13px 14px;
-  border-bottom: 1px solid var(--orin-border-subtle);
+  border-bottom: var(--orin-border-w) solid var(--orin-border-subtle);
   vertical-align: top;
   color: var(--orin-text-primary);
   font-size: 13px;
@@ -198,8 +198,8 @@
   align-items: center;
   max-width: 100%;
   padding: 2px 7px;
-  border-radius: 6px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-6);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-3);
   color: var(--orin-text-primary);
   font-size: 11px;
@@ -213,7 +213,7 @@
   color: var(--orin-text-secondary);
   font-size: 11.5px;
   text-decoration: none;
-  border-bottom: 1px solid transparent;
+  border-bottom: var(--orin-border-w) solid transparent;
   transition: color 0.14s ease, border-color 0.14s ease;
 }
 
@@ -245,8 +245,8 @@
   align-items: center;
   max-width: 100%;
   padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-3);
   color: var(--orin-text-primary);
   font-size: 11.5px;
@@ -277,10 +277,10 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  border-radius: 7px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-3);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-icon-button-radius, var(--orin-r-7));
+  border: var(--orin-part-icon-button-border-width, var(--orin-border-w)) var(--orin-part-icon-button-border-style, solid) var(--orin-part-icon-button-border-color, var(--orin-border));
+  background: var(--orin-part-icon-button-bg, var(--orin-surface-3));
+  color: var(--orin-part-icon-button-color, var(--orin-text-secondary));
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
@@ -291,9 +291,9 @@
 }
 
 .schedules-icon-btn:hover:not(:disabled) {
-  background: var(--orin-surface-translucent-strong);
-  border-color: var(--orin-border-strong);
-  color: var(--orin-text-primary);
+  background: var(--orin-part-icon-button-bg-hover, var(--orin-surface-translucent-strong));
+  border-color: var(--orin-part-icon-button-border-color-hover, var(--orin-border-strong));
+  color: var(--orin-part-icon-button-color-hover, var(--orin-text-primary));
 }
 
 .schedules-icon-btn:disabled {
@@ -302,12 +302,28 @@
 }
 
 .schedules-icon-btn.is-danger-ghost {
+  --orin-part-icon-button-bg: initial;
+  --orin-part-icon-button-bg-hover: initial;
+  --orin-part-icon-button-color: initial;
+  --orin-part-icon-button-color-hover: initial;
+  --orin-part-icon-button-frame: initial;
+  --orin-part-icon-button-border-color: initial;
+  --orin-part-icon-button-border-color-hover: initial;
+  --orin-part-icon-button-shadow: initial;
   background: transparent;
   border-color: transparent;
   color: var(--orin-text-secondary);
 }
 
 .schedules-icon-btn.is-danger-ghost:hover:not(:disabled) {
+  --orin-part-icon-button-bg: initial;
+  --orin-part-icon-button-bg-hover: initial;
+  --orin-part-icon-button-color: initial;
+  --orin-part-icon-button-color-hover: initial;
+  --orin-part-icon-button-frame: initial;
+  --orin-part-icon-button-border-color: initial;
+  --orin-part-icon-button-border-color-hover: initial;
+  --orin-part-icon-button-shadow: initial;
   background: var(--orin-danger-bg);
   border-color: var(--orin-danger-border);
   color: var(--orin-danger);
@@ -319,10 +335,10 @@
   justify-content: center;
   height: 26px;
   padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-3);
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-button-radius, var(--orin-r-7));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-border));
+  background: var(--orin-part-button-bg, var(--orin-surface-3));
+  color: var(--orin-part-button-color, var(--orin-text-primary));
   font-size: 11.5px;
   font-weight: 550;
   cursor: pointer;
@@ -330,8 +346,8 @@
 }
 
 .schedules-action-btn:hover:not(:disabled) {
-  background: var(--orin-surface-translucent-strong);
-  border-color: var(--orin-border-strong);
+  background: var(--orin-part-button-bg-hover, var(--orin-surface-translucent-strong));
+  border-color: var(--orin-part-button-border-color-hover, var(--orin-border-strong));
 }
 
 .schedules-action-btn:disabled {
@@ -340,12 +356,28 @@
 }
 
 .schedules-action-btn.is-danger {
+  --orin-part-button-bg: initial;
+  --orin-part-button-bg-hover: initial;
+  --orin-part-button-color: initial;
+  --orin-part-button-color-hover: initial;
+  --orin-part-button-frame: initial;
+  --orin-part-button-border-color: initial;
+  --orin-part-button-border-color-hover: initial;
+  --orin-part-button-shadow: initial;
   border-color: var(--orin-danger-border);
   background: var(--orin-danger-bg);
   color: var(--orin-danger);
 }
 
 .schedules-action-btn.is-danger:hover:not(:disabled) {
+  --orin-part-button-bg: initial;
+  --orin-part-button-bg-hover: initial;
+  --orin-part-button-color: initial;
+  --orin-part-button-color-hover: initial;
+  --orin-part-button-frame: initial;
+  --orin-part-button-border-color: initial;
+  --orin-part-button-border-color-hover: initial;
+  --orin-part-button-shadow: initial;
   background: rgba(248, 113, 113, 0.24);
 }
 
@@ -370,9 +402,9 @@
   position: sticky;
   top: 20px;
   padding: 18px;
-  border: 1px solid var(--orin-border);
-  border-radius: 16px;
-  background: var(--orin-surface-2);
+  border: var(--orin-part-modal-border-width, var(--orin-border-w)) var(--orin-part-modal-border-style, solid) var(--orin-part-modal-border-color, var(--orin-border));
+  border-radius: var(--orin-part-modal-radius, var(--orin-r-16));
+  background: var(--orin-part-modal-bg, var(--orin-surface-2));
   display: grid;
   gap: 14px;
   transition: border-color 0.16s ease;
@@ -403,18 +435,18 @@
 
 .schedules-drawer__close-edit {
   padding: 3px 8px;
-  border-radius: 7px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-3);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-button-radius, var(--orin-r-7));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-border));
+  background: var(--orin-part-button-bg, var(--orin-surface-3));
+  color: var(--orin-part-button-color, var(--orin-text-secondary));
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
 }
 
 .schedules-drawer__close-edit:hover {
-  color: var(--orin-text-primary);
-  border-color: var(--orin-border-strong);
+  color: var(--orin-part-button-color-hover, var(--orin-text-primary));
+  border-color: var(--orin-part-button-border-color-hover, var(--orin-border-strong));
 }
 
 .schedules-drawer__editing-meta {
@@ -459,12 +491,12 @@
   display: inline-flex;
   align-items: center;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   font-size: 11px;
   font-weight: 500;
   color: var(--orin-warning, #b45309);
   background: var(--orin-warning-bg, rgba(245, 158, 11, 0.14));
-  border: 1px solid var(--orin-warning-border, rgba(245, 158, 11, 0.32));
+  border: var(--orin-border-w) solid var(--orin-warning-border, rgba(245, 158, 11, 0.32));
 }
 
 @media (max-width: 720px) {

@@ -19,6 +19,7 @@ import { createPulseObjective, listPulses, updatePulse } from '../../api/pulses'
 import { useTheme } from '../../app/ThemeContext'
 import { useUserPreferences } from '../../app/UserPreferencesContext'
 import { Brand } from '../../components/Brand'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import {
   DEFAULT_MASCOT_PRESET,
   DEFAULT_ORB_PRESET,
@@ -280,6 +281,7 @@ export function OnboardingWizard({
   const { locale, setLocale, t } = useI18n()
   const { reduceMotion } = useTheme()
   const userPrefs = useUserPreferences()
+  const protectedSecret = useProtectedSurface()
 
   const displayNameInputId = useId()
   const responseLanguageSelectId = useId()
@@ -1056,7 +1058,7 @@ export function OnboardingWizard({
 
                     <p className="onboarding-hint">{t(selectedCloudMeta.descriptionKey)}</p>
 
-                    <div className="onboarding-field">
+                    <div className="onboarding-field" {...protectedSecret}>
                       <label className="onboarding-label" htmlFor={apiKeyInputId}>
                         {t('onboarding.step2.apiKeyLabel')}
                       </label>
@@ -1251,7 +1253,7 @@ export function OnboardingWizard({
                         </div>
 
                         {advancedProvider !== 'ollama' && (
-                          <div className="onboarding-field">
+                          <div className="onboarding-field" {...protectedSecret}>
                             <label className="onboarding-label" htmlFor={advancedKeyInputId}>
                               {t('onboarding.step2.apiKeyLabel')}
                             </label>

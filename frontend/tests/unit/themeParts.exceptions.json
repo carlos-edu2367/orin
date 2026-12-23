@@ -1,0 +1,107 @@
+{
+  "src/components/AppErrorBoundary.tsx": {
+    "missing-class": 7
+  },
+  "src/features/auth/ProfileMenu.tsx": {
+    "missing-class": 4
+  },
+  "src/features/conversations/BrowserHandoffCard.tsx": {
+    "unmapped-class": 4
+  },
+  "src/features/conversations/BrowserLiveView.tsx": {
+    "unmapped-class": 3
+  },
+  "src/features/conversations/ChatMessageRow.tsx": {
+    "unmapped-class": 1
+  },
+  "src/features/conversations/ClaudeCliOutdatedBanner.tsx": {
+    "unmapped-class": 2
+  },
+  "src/features/conversations/CodeSessionLiveCard.tsx": {
+    "unmapped-class": 1
+  },
+  "src/features/conversations/CodeToolCallBlock.tsx": {
+    "unmapped-class": 3
+  },
+  "src/features/conversations/CodeWorkbenchPanel.tsx": {
+    "dynamic-no-literal": 4
+  },
+  "src/features/conversations/ConversationPane.tsx": {
+    "unmapped-class": 1
+  },
+  "src/features/conversations/McpReauthCard.tsx": {
+    "unmapped-class": 2
+  },
+  "src/features/conversations/PlanApprovalCard.tsx": {
+    "unmapped-class": 4
+  },
+  "src/features/conversations/SkillProposalCard.tsx": {
+    "unmapped-class": 2
+  },
+  "src/features/conversations/SteeringQueueBanner.tsx": {
+    "unmapped-class": 1
+  },
+  "src/features/conversations/TodoBar.tsx": {
+    "unmapped-class": 1
+  },
+  "src/features/conversations/TurnTimeline.tsx": {
+    "unmapped-class": 4
+  },
+  "src/features/conversations/UserQuestionCard.tsx": {
+    "missing-class": 1
+  },
+  "src/features/conversations/WorkspaceFileCard.tsx": {
+    "missing-class": 3,
+    "unmapped-class": 3
+  },
+  "src/features/conversations/WorkspaceFolderButton.tsx": {
+    "missing-class": 5
+  },
+  "src/features/files/ProfileFolderBrowser.tsx": {
+    "missing-class": 3
+  },
+  "src/features/mcp/McpServerCard.tsx": {
+    "missing-class": 3
+  },
+  "src/features/mcp/McpServerForm.tsx": {
+    "missing-class": 8
+  },
+  "src/features/pipelines/PipelinesPage.tsx": {
+    "unmapped-class": 1
+  },
+  "src/features/plugins/McpFromRepoDialog.tsx": {
+    "missing-class": 1
+  },
+  "src/features/projects/ProjectNavigation.tsx": {
+    "missing-class": 2
+  },
+  "src/features/projects/WorkspaceNavigation.tsx": {
+    "missing-class": 2
+  },
+  "src/features/providers/MediaModelsSetting.tsx": {
+    "unmapped-class": 1
+  },
+  "src/features/pulse/PulseStudioDrawer.tsx": {
+    "unmapped-class": 2
+  },
+  "src/features/sessions/SessionActionsHost.tsx": {
+    "missing-class": 2,
+    "unmapped-class": 1
+  },
+  "src/features/sessions/SessionContextMenu.tsx": {
+    "missing-class": 3,
+    "unmapped-class": 1
+  },
+  "src/features/settings/AboutSection.tsx": {
+    "missing-class": 1
+  },
+  "src/features/settings/PermissionsSimulatorPanel.tsx": {
+    "unmapped-class": 3
+  },
+  "src/features/settings/RuntimeSettingsPage.tsx": {
+    "missing-class": 1
+  },
+  "src/features/users/UsersSection.tsx": {
+    "missing-class": 3
+  }
+}

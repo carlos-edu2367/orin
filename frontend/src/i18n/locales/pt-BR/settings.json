@@ -84,6 +84,7 @@
     "ambientLabel": "Brilho ambiente",
     "ambientDescription": "Halo atmosférico suave atrás do espaço de trabalho inspirado no tema ativo.",
     "chatWidthLabel": "Largura da conversa",
+    "chatWidthFromTheme": "O tema em uso define esta largura. Sua escolha fica salva e volta a valer sem ele ou com \"Usar o layout do tema\" desligado.",
     "chatWidthDescription": "Escolha quanto da tela o histórico do chat e a caixa de mensagem ocupam (atalho Alt+Shift+W).",
     "chatWidths": {
       "compact": "Compacta (760px)",

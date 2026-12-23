@@ -90,27 +90,28 @@
   align-self: flex-end;
   max-width: min(76%, 560px);
   padding: 11px 16px;
-  border-radius: 18px 18px 6px 18px;
-  border: 1px solid var(--orin-border-subtle);
-  background: var(--orin-surface-2);
-  color: var(--orin-text-primary);
-  box-shadow: none;
+  border-radius: var(--orin-part-bubble-user-radius, 18px 18px var(--orin-r-6) 18px);
+  border: var(--orin-part-bubble-user-border-width, var(--orin-border-w)) var(--orin-part-bubble-user-border-style, solid) var(--orin-part-bubble-user-border-color, var(--orin-border-subtle));
+  background: var(--orin-part-bubble-user-bg, var(--orin-surface-2));
+  color: var(--orin-part-bubble-user-color, var(--orin-text-primary));
+  box-shadow: var(--orin-part-bubble-user-shadow, none);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
 .bubble--user:hover {
-  border-color: var(--orin-border);
+  border-color: var(--orin-part-bubble-user-border-color-hover, var(--orin-border));
 }
 
 /* Assistant message: completely open editorial reading surface */
 .bubble--assistant {
   align-self: stretch;
   padding: 4px 2px;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  color: var(--orin-text-primary);
+  border-radius: var(--orin-part-bubble-assistant-radius, var(--radius));
+  border: var(--orin-part-bubble-assistant-border-width, 0px) var(--orin-part-bubble-assistant-border-style, none) var(--orin-part-bubble-assistant-border-color, currentColor);
+  background: var(--orin-part-bubble-assistant-bg, transparent);
+  box-shadow: var(--orin-part-bubble-assistant-shadow, none);
+  color: var(--orin-part-bubble-assistant-color, var(--orin-text-primary));
 }
 
 .bubble--assistant .bubble__actions {
@@ -128,10 +129,10 @@
 }
 
 .bubble__actions .ghost-button {
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--orin-text-muted);
+  border-radius: var(--orin-part-button-radius, var(--orin-radius-pill));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, transparent);
+  background: var(--orin-part-button-bg, transparent);
+  color: var(--orin-part-button-color, var(--orin-text-muted));
   transition:
     border-color 140ms var(--orin-spring-snappy),
     color 140ms var(--orin-spring-snappy),
@@ -139,9 +140,9 @@
 }
 
 .bubble__actions .ghost-button:hover {
-  border-color: var(--orin-border-subtle);
-  background: var(--orin-surface-hover);
-  color: var(--orin-text-primary);
+  border-color: var(--orin-part-button-border-color-hover, var(--orin-border-subtle));
+  background: var(--orin-part-button-bg-hover, var(--orin-surface-hover));
+  color: var(--orin-part-button-color-hover, var(--orin-text-primary));
 }
 
 /* Smooth editorial text entry */
@@ -165,30 +166,30 @@
 
 /* Clean Markdown code blocks — restrained single hairline, no heavy glass shadow */
 .markdown-code-block {
-  border: 1px solid var(--orin-border-subtle);
-  border-radius: 12px;
-  background: var(--orin-surface-1);
-  box-shadow: none;
+  border: var(--orin-part-code-block-border-width, var(--orin-border-w)) var(--orin-part-code-block-border-style, solid) var(--orin-part-code-block-border-color, var(--orin-border-subtle));
+  border-radius: var(--orin-part-code-block-radius, var(--orin-r-12));
+  background: var(--orin-part-code-block-bg, var(--orin-surface-1));
+  box-shadow: var(--orin-part-code-block-shadow, none);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
 .markdown-code-block__header {
-  background: transparent;
-  border-bottom: 1px solid var(--orin-border-subtle);
+  background: var(--orin-part-code-block-bg, transparent);
+  border-bottom: var(--orin-part-code-block-border-width, var(--orin-border-w)) var(--orin-part-code-block-border-style, solid) var(--orin-part-code-block-border-color, var(--orin-border-subtle));
   padding: 6px 14px;
 }
 
 .markdown-code-block__copy {
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-border-subtle);
-  background: transparent;
+  border-radius: var(--orin-part-button-radius, var(--orin-radius-pill));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-border-subtle));
+  background: var(--orin-part-button-bg, transparent);
   padding: 2px 10px;
 }
 
 .markdown-code-block__copy:hover {
-  background: var(--orin-surface-hover);
-  border-color: var(--orin-border);
+  background: var(--orin-part-button-bg-hover, var(--orin-surface-hover));
+  border-color: var(--orin-part-button-border-color-hover, var(--orin-border));
 }
 
 .markdown-message pre {
@@ -216,10 +217,10 @@
 }
 
 .composer__surface {
-  border-radius: 20px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-glass-fill-elevated);
-  box-shadow: var(--orin-glass-shadow-sm);
+  border-radius: var(--orin-part-composer-radius, 20px);
+  border: var(--orin-part-composer-border-width, var(--orin-border-w)) var(--orin-part-composer-border-style, solid) var(--orin-part-composer-border-color, var(--orin-border));
+  background: var(--orin-part-composer-bg, var(--orin-glass-fill-elevated));
+  box-shadow: var(--orin-part-composer-shadow, var(--orin-glass-shadow-sm));
   backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
   -webkit-backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
   transition:
@@ -235,16 +236,20 @@
     0 0 0 2px rgb(var(--orin-accent-rgb) / 0.14);
 }
 
-.composer__input:focus,
+.composer__input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
 .composer__input:focus-visible {
   outline: none;
   box-shadow: none;
 }
 
 .chat__new-activity {
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-2);
-  box-shadow: var(--orin-glass-shadow-sm);
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-border));
+  background: var(--orin-part-button-bg, var(--orin-surface-2));
+  box-shadow: var(--orin-part-button-shadow, var(--orin-glass-shadow-sm));
   transition:
     transform 160ms var(--orin-spring-snappy),
     border-color 160ms var(--orin-spring-snappy),
@@ -253,7 +258,7 @@
 
 .chat__new-activity:hover {
   transform: translateY(-1px);
-  border-color: var(--orin-accent-border);
+  border-color: var(--orin-part-button-border-color-hover, var(--orin-accent-border));
 }
 
 /* ==========================================================================
@@ -261,13 +266,11 @@
    ========================================================================== */
 
 /* Tool calls and tool batches render as calm, inline editorial rows — zero card boxes */
-.code-tool-call-block,
-[data-testid="code-tool-call-block"],
-.code-tool-batch {
+[data-testid="code-tool-call-block"] {
   position: relative;
   margin: 2px 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--orin-r-8);
   background: transparent;
   box-shadow: none;
   backdrop-filter: none;
@@ -278,10 +281,26 @@
     color 150ms var(--orin-spring-snappy);
 }
 
+.code-tool-call-block,
+.code-tool-batch {
+  position: relative;
+  margin: 2px 0;
+  border: var(--orin-part-tool-card-border-width, 0) var(--orin-part-tool-card-border-style, none) var(--orin-part-tool-card-border-color, currentcolor);
+  border-radius: var(--orin-part-tool-card-radius, var(--orin-r-8));
+  background: var(--orin-part-tool-card-bg, transparent);
+  box-shadow: var(--orin-part-tool-card-shadow, none);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--orin-part-tool-card-color, var(--orin-text-secondary));
+  transition:
+    background-color 150ms var(--orin-spring-snappy),
+    color 150ms var(--orin-spring-snappy);
+}
+
 .code-tool-call-block:hover,
 .code-tool-batch:hover {
-  background: rgb(var(--orin-text-rgb) / 0.032);
-  color: var(--orin-text-primary);
+  background: var(--orin-part-tool-card-bg-hover, rgb(var(--orin-text-rgb) / 0.032));
+  color: var(--orin-part-tool-card-color-hover, var(--orin-text-primary));
 }
 
 .code-tool-call-block__header,
@@ -290,7 +309,7 @@
   font-size: 0.8125rem;
   line-height: 1.45;
   padding: 5px 8px;
-  border-radius: 8px;
+  border-radius: var(--orin-r-8);
 }
 
 .code-tool-call-block__header:focus-visible,
@@ -303,7 +322,7 @@
   margin: 4px 0 4px 10px;
   padding: 2px 0 2px 12px;
   border-top: 0;
-  border-left: 1px solid var(--orin-border-subtle);
+  border-left: var(--orin-border-w) solid var(--orin-border-subtle);
 }
 
 .subagent-task-group {
@@ -311,7 +330,7 @@
   padding: 4px 8px 4px 12px;
   border: 0;
   border-left: 1.5px solid rgb(var(--orin-accent-rgb) / 0.28);
-  border-radius: 0 8px 8px 0;
+  border-radius: 0 var(--orin-r-8) var(--orin-r-8) 0;
   background: transparent;
   box-shadow: none;
 }
@@ -329,13 +348,13 @@
 /* Activity cards: quiet narration line with zero box chrome */
 .activity-card {
   position: relative;
-  border-radius: 8px;
+  border-radius: var(--orin-part-tool-card-radius, var(--orin-r-8));
   overflow: visible;
-  background: transparent;
+  background: var(--orin-part-tool-card-bg, transparent);
 }
 
 .activity-card__trigger {
-  border-radius: 8px;
+  border-radius: var(--orin-r-8);
   border: 0;
   background: transparent;
   box-shadow: none;
@@ -366,8 +385,8 @@
 .user-question-card,
 .approval-card {
   position: relative;
-  border-radius: 14px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-14);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-1);
   box-shadow: none;
   backdrop-filter: none;
@@ -478,7 +497,7 @@
 
 @supports not (backdrop-filter: blur(1px)) {
   .composer__surface {
-    background: var(--orin-surface-1);
+    background: var(--orin-part-composer-bg, var(--orin-surface-1));
   }
 }
 
