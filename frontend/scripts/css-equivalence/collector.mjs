@@ -348,6 +348,8 @@ export async function captureFullDomSnapshot(page, pool, options = {}) {
         const childTag = child.tagName.toUpperCase()
         if (IGNORED.has(childTag)) continue
         if (child.id && TOOL_IDS.has(child.id)) continue
+        // The empty banner stack is `display: none`; it did not exist in the base commit.
+        if (child.matches('.app-banner-stack:empty')) continue
         visit(child, fullPath, childIdx)
         childIdx += 1
       }
@@ -468,6 +470,7 @@ export async function captureInteractiveStateSnapshot(page, cdp, state, pool) {
           const cTag = child.tagName.toUpperCase();
           if (IGNORED.has(cTag)) continue;
           if (child.id && TOOL_IDS.has(child.id)) continue;
+          if (child.matches('.app-banner-stack:empty')) continue;
           indexTree(child, fullPath, idx);
           idx += 1;
         }

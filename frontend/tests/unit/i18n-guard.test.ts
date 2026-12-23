@@ -9,7 +9,17 @@ const __dirname = path.dirname(__filename)
 const FRONTEND_ROOT = path.resolve(__dirname, '../..')
 const LOCALES_ROOT = path.join(FRONTEND_ROOT, 'src', 'i18n', 'locales')
 
-const EXPECTED_NAMESPACES = ['common.json', 'header.json', 'onboarding.json', 'orinPc.json', 'pulse.json', 'settings.json'] as const
+const EXPECTED_NAMESPACES = [
+  'common.json',
+  'header.json',
+  'onboarding.json',
+  'orinPc.json',
+  'pulse.json',
+  'settings.json',
+  'themeEditor.json',
+  'themeGallery.json',
+  'themeImages.json',
+] as const
 
 const ONDA3_I18N_TARGETS = [
   'src/components/PulseAvatar',
@@ -28,6 +38,7 @@ const ONDA3_I18N_TARGETS = [
   'src/features/settings/DevicesAndKeysSection.tsx',
   'src/features/conversations/header',
   'src/features/pulse',
+  'src/features/themes',
   'src/features/conversations/LiveVoiceStage.tsx',
 ] as const
 

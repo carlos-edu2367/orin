@@ -2,6 +2,7 @@ import { resetCustomThemeState, setCustomThemeState } from '../customThemeStore'
 import type { CompiledChrome, CompiledTheme, ThemeScope, ThemeVariantName } from '../engine'
 import { getBuiltinWindowChrome, type BuiltinResolvedTheme } from './builtinChrome'
 import type { ThemeBootEntry } from './cache'
+import { setActiveThemeTerminal } from './terminal'
 
 export const CUSTOM_THEME_STYLE_ID = 'orin-custom-theme'
 
@@ -197,6 +198,7 @@ export function applyThemeToDom(
       accent: prefs.accent,
       glass: prefs.glassIntensity,
     })
+    setActiveThemeTerminal(resolved.compiled?.terminal ?? null)
 
     updateThemeColorMeta(doc, resolved.chrome.background)
     sendWindowThemeChrome(win, resolved.chrome)
@@ -223,6 +225,7 @@ export function applyThemeToDom(
 
   root.setAttribute('data-theme', resolved.builtinMode)
   resetCustomThemeState()
+  setActiveThemeTerminal(null)
 
   updateThemeColorMeta(doc, resolved.chrome.background)
   sendWindowThemeChrome(win, resolved.chrome)
@@ -247,6 +250,7 @@ export function stripCustomThemeFromDom(
   }
   root.setAttribute('data-theme', fallbackBuiltin)
   resetCustomThemeState()
+  setActiveThemeTerminal(null)
   const chrome = getBuiltinWindowChrome(fallbackBuiltin)
   updateThemeColorMeta(doc, chrome.background)
   sendWindowThemeChrome(win, chrome)

@@ -21,6 +21,9 @@ import './styles/composer-dictation.css'
 import './styles/sessions.css'
 import './styles/serverAuth.css'
 import './styles/comfortUi.css'
+import './styles/themeLayout.css'
+import './styles/themeImages.css'
+import './styles/bubbleShapes.css'
 import './styles/protectedSurface.css'
 
 initThemeDom()

@@ -64,3 +64,4 @@ export {
   type ThemeRuntimeSnapshot,
   type ThemeRuntimeStoreOptions,
 } from './store'
+export { getActiveThemeTerminal, setActiveThemeTerminal, useActiveThemeTerminal } from './terminal'
