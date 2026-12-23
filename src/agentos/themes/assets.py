@@ -29,12 +29,13 @@ import tempfile
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
-
-import numpy as np
-from PIL import Image, ImageFilter, ImageOps, UnidentifiedImageError
+from typing import TYPE_CHECKING, Any, Literal
 
 from .models import ThemeAssetError, ThemeNotFoundError
+
+# numpy and PIL are imported inside the functions that use them: the API must not load them at boot.
+if TYPE_CHECKING:
+    from PIL import Image
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_IMAGE_DIMENSION = 4096
@@ -176,6 +177,8 @@ def _should_keep_png(source_format: str, width: int, height: int) -> bool:
 
 def _strip_to_clean_image(img: Image.Image) -> Image.Image:
     """Copy raw pixels into a fresh PIL Image with zero metadata in img.info."""
+    from PIL import Image
+
     has_alpha = "A" in img.getbands() or (img.mode == "P" and "transparency" in img.info)
     target_mode = "RGBA" if has_alpha else "RGB"
     converted = img.convert(target_mode)
@@ -189,6 +192,8 @@ def measure_luminance(img: Image.Image) -> dict[str, float]:
     stickers/icons are not pulled toward 0. If the entire image is transparent, returns
     {"p5": 0.0, "p95": 0.0}.
     """
+    import numpy as np
+
     rgba = img.convert("RGBA")
     arr = np.asarray(rgba, dtype=np.uint8)
     h, w = arr.shape[:2]
@@ -230,6 +235,8 @@ def measure_luminance(img: Image.Image) -> dict[str, float]:
 
 def peek_image_dimensions(raw_bytes: bytes) -> tuple[int, int]:
     """Quickly validate image header and return (width, height) without decoding pixel buffers."""
+    from PIL import Image, UnidentifiedImageError
+
     if not raw_bytes:
         raise ThemeAssetError("Image file is empty")
     if len(raw_bytes) > MAX_IMAGE_BYTES:
@@ -263,6 +270,8 @@ def peek_image_dimensions(raw_bytes: bytes) -> tuple[int, int]:
 
 def normalize_image(raw_bytes: bytes) -> NormalizedAsset:
     """Validate and idempotently normalize a PNG, WebP or JPEG image without metadata."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
     if not raw_bytes:
         raise ThemeAssetError("Image file is empty")
     if len(raw_bytes) > MAX_IMAGE_BYTES:
@@ -448,6 +457,8 @@ def validate_font_woff2(raw_bytes: bytes) -> NormalizedAsset:
 
 def inspect_stored_asset(path: Path) -> dict[str, Any]:
     """Compute Asset metadata dict directly from a validated asset file on disk."""
+    from PIL import Image
+
     suffix = path.suffix.lower().lstrip(".")
     size = path.stat().st_size
     if suffix == "woff2":
@@ -483,6 +494,8 @@ def _find_source_image(assets_dir: Path, sha256: str) -> Path:
 
 def render_blurred_image_bytes(source_bytes: bytes, radius: int) -> bytes:
     """Render a Gaussian-blurred WebP image in memory from raw source image bytes."""
+    from PIL import Image, ImageFilter
+
     if isinstance(radius, bool) or radius not in BLUR_RADII:
         raise ThemeAssetError(f"Blur radius must be one of {BLUR_RADII}")
     try:

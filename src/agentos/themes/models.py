@@ -11,9 +11,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from jsonschema import Draft202012Validator
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
 
 CONTRACT_DIR = Path(__file__).resolve().parent / "contract"
 THEME_SCHEMA_PATH = CONTRACT_DIR / "theme.schema.json"
@@ -165,6 +166,8 @@ def _cached_tokens_contract() -> dict[str, Any]:
 
 @lru_cache(maxsize=1)
 def _schema_validator() -> Draft202012Validator:
+    from jsonschema import Draft202012Validator
+
     schema = _cached_theme_schema()
     Draft202012Validator.check_schema(schema)
     return Draft202012Validator(schema)
