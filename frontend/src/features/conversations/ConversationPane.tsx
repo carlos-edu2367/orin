@@ -10,6 +10,7 @@ import type { PulseInstance } from '../../api/pulses'
 import { ApiError } from '../../api/errors'
 import { copyTextToClipboard } from '../../utils/clipboard'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
+import { useCustomThemeState } from '../themes/customThemeStore'
 import { publishConversationScope } from '../themes/runtime/scopeCache'
 import { listCustomAgents } from '../../api/customAgents'
 import { createProject, listProjects, type Project } from '../../api/projects'
@@ -260,6 +261,7 @@ function ConversationPaneInner({
   const sessionTitles = sessionStore.titles
   const hasPinnedSessions = sessionStore.pinned.some((item) => !sessionStore.hidden.includes(item.id))
   const reduced = useReducedMotion()
+  const customTheme = useCustomThemeState()
 
   const [conversation, setConversation] = useState<Conversation | null>(null)
   const [chats, setChats] = useState<Array<{ conversation_id: string; title: string; state: string }>>([])
@@ -2733,6 +2735,20 @@ function ConversationPaneInner({
       )}
 
       <div className="chat__body" aria-hidden={liveVoiceOpen || undefined} style={!isPanel && conversationMode === 'code' && workspaceDrawerOpen ? { position: 'relative' } : undefined}>
+        {!isPanel && customTheme.active && (
+          <>
+            <div
+              className="orin-theme-sticker orin-theme-sticker--chat-top-right"
+              data-testid="theme-chat-sticker-top-right"
+              aria-hidden="true"
+            />
+            <div
+              className="orin-theme-sticker orin-theme-sticker--chat-bottom-right"
+              data-testid="theme-chat-sticker-bottom-right"
+              aria-hidden="true"
+            />
+          </>
+        )}
         <div className="chat__scroll" ref={scrollRef} onScroll={(event) => {
           if (sceneOpen) return
           const element = event.currentTarget
@@ -2840,7 +2856,7 @@ function ConversationPaneInner({
               </section>
             )}
             {loading && <p className="chat__placeholder" role="status">Carregando conversa…</p>}
-            {!loading && messages.length === 0 && <p className="chat__placeholder">Esta conversa ainda não tem mensagens.</p>}
+            {!loading && messages.length === 0 && <p className="chat__placeholder" data-theme-empty-state="chat">Esta conversa ainda não tem mensagens.</p>}
 
             {!loading && !loadFailure && hasMoreTurns && oldestTurnCursor && (
               <div className="flex justify-center py-2">

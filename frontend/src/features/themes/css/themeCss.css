@@ -1,0 +1,240 @@
+/* Theme CSS tab, check summary, isolated preview iframe, and protected approval dialog.
+ * Uses exclusively --orin-* design tokens (no raw hex/rgb or derived custom properties). */
+
+.theme-css__status-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w, 1px) solid var(--orin-border-subtle);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-primary);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.theme-css__status-banner.is-warn {
+  border-color: var(--orin-warn-border);
+  background: var(--orin-warn-bg);
+}
+
+.theme-css__status-banner.is-ok {
+  border-color: var(--orin-success-border);
+  background: var(--orin-success-bg);
+}
+
+.theme-css__status-banner.is-danger {
+  border-color: var(--orin-danger-border);
+  background: var(--orin-danger-bg);
+}
+
+.theme-css__status-banner p {
+  margin: 0;
+  color: var(--orin-text-secondary);
+}
+
+.theme-css__status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.theme-css__meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+  color: var(--orin-text-muted);
+}
+
+.theme-css__meta-row.is-over-limit {
+  color: var(--orin-danger);
+}
+
+.theme-css__summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.theme-css__summary-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.theme-css__summary-heading {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--orin-text-primary);
+}
+
+.theme-css__parts-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.theme-css__part-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w, 1px) solid var(--orin-border-subtle);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-primary);
+  font-size: 0.74rem;
+}
+
+.theme-css__removed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.theme-css__removed-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: var(--orin-r-8);
+  border: var(--orin-border-w, 1px) solid var(--orin-warn-border);
+  background: var(--orin-surface-2);
+  font-size: 0.78rem;
+}
+
+.theme-css__removed-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.theme-css__removed-line {
+  font-weight: 600;
+  color: var(--orin-text-primary);
+  white-space: nowrap;
+}
+
+.theme-css__removed-snippet {
+  font-family: var(--orin-font-mono);
+  font-size: 0.74rem;
+  color: var(--orin-text-secondary);
+  background: var(--orin-surface-1);
+  padding: 1px 5px;
+  border-radius: var(--orin-r-4);
+  overflow-wrap: anywhere;
+}
+
+.theme-css__removed-reason {
+  color: var(--orin-text-secondary);
+  line-height: 1.35;
+}
+
+.theme-css__empty-note {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--orin-text-muted);
+}
+
+.theme-css__preview-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.theme-css__preview-frame {
+  width: 100%;
+  min-height: 240px;
+  border: var(--orin-border-w, 1px) solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-10);
+  background: var(--orin-bg-primary);
+  display: block;
+}
+
+/* Protected approval dialog */
+.theme-css-approval__dialog {
+  width: min(620px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+  padding: 18px 20px;
+}
+
+.theme-css-approval__header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.theme-css-approval__title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.theme-css-approval__title {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 600;
+  color: var(--orin-text-primary);
+}
+
+.theme-css-approval__subtitle {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--orin-text-secondary);
+}
+
+.theme-css-approval__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 2px;
+}
+
+.theme-css-approval__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: var(--orin-border-w, 1px) solid var(--orin-border-subtle);
+}
+
+.theme-css-approval__source {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--orin-r-8);
+  border: var(--orin-border-w, 1px) solid var(--orin-border-subtle);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-primary);
+  font-family: var(--orin-font-mono);
+  font-size: 0.74rem;
+  line-height: 1.45;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

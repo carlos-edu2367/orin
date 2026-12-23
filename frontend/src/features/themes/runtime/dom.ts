@@ -6,6 +6,8 @@ import type { ThemeBootEntry } from './cache'
 import { setActiveThemeTerminal } from './terminal'
 
 export const CUSTOM_THEME_STYLE_ID = 'orin-custom-theme'
+export const CUSTOM_THEME_CSS_LINK_ATTR = 'data-orin-theme-css'
+const CUSTOM_THEME_CSS_LINK_SELECTOR = `link[${CUSTOM_THEME_CSS_LINK_ATTR}]`
 
 export const MANAGED_CUSTOM_ATTRS = [
   'data-custom-theme',
@@ -56,6 +58,7 @@ export type ResolvedDisplayTheme =
       readonly chrome: CompiledChrome
       readonly hasDualVariants: boolean
       readonly compiled: CompiledTheme | null
+      readonly approvedCssHref?: string | null
       readonly isPreview?: boolean
     }
   | {
@@ -72,6 +75,8 @@ export type ResolvedDisplayTheme =
 let lastSentChromeKey: string | null = null
 let headObserver: MutationObserver | null = null
 let observedHead: HTMLHeadElement | null = null
+let cssLinkGeneration = 0
+let desiredCssHref: string | null = null
 
 function updateThemeColorMeta(doc: Document, color: string): void {
   const head = doc.head
@@ -102,6 +107,154 @@ function sendWindowThemeChrome(win: Window | undefined, chrome: CompiledChrome):
   }
 }
 
+function getManagedCssLinks(head: HTMLHeadElement): HTMLLinkElement[] {
+  return Array.from(head.querySelectorAll<HTMLLinkElement>(CUSTOM_THEME_CSS_LINK_SELECTOR))
+}
+
+function keepThemeNodesAtEndOfHead(doc: Document): void {
+  const head = doc.head
+  if (!head) return
+  const styleEl = doc.getElementById(CUSTOM_THEME_STYLE_ID)
+  const links = getManagedCssLinks(head)
+  const desiredTail: Element[] = []
+  if (styleEl && styleEl.parentNode === head) {
+    desiredTail.push(styleEl)
+  }
+  for (const link of links) {
+    if (link.parentNode === head) {
+      desiredTail.push(link)
+    }
+  }
+  if (desiredTail.length === 0) return
+
+  const children = Array.from(head.children)
+  const startIndex = children.length - desiredTail.length
+  let alreadyOrdered = startIndex >= 0
+  if (alreadyOrdered) {
+    for (let i = 0; i < desiredTail.length; i += 1) {
+      if (children[startIndex + i] !== desiredTail[i]) {
+        alreadyOrdered = false
+        break
+      }
+    }
+  }
+  if (alreadyOrdered) return
+
+  for (const node of desiredTail) {
+    head.appendChild(node)
+  }
+}
+
+function removeAllThemeCssLinks(doc: Document): void {
+  cssLinkGeneration += 1
+  desiredCssHref = null
+  const head = doc.head
+  if (!head) return
+  for (const link of getManagedCssLinks(head)) {
+    link.remove()
+  }
+}
+
+function syncApprovedThemeCssLink(doc: Document, nextHref: string | null): void {
+  const head = doc.head
+  if (!head) return
+  if (!nextHref) {
+    removeAllThemeCssLinks(doc)
+    return
+  }
+
+  desiredCssHref = nextHref
+  const existingLinks = getManagedCssLinks(head)
+
+  const alreadyActive = existingLinks.find(
+    (link) =>
+      link.getAttribute('href') === nextHref &&
+      link.getAttribute(CUSTOM_THEME_CSS_LINK_ATTR) !== 'loading' &&
+      link.getAttribute(CUSTOM_THEME_CSS_LINK_ATTR) !== 'stale',
+  )
+  if (alreadyActive) {
+    for (const link of existingLinks) {
+      if (link !== alreadyActive) link.remove()
+    }
+    keepThemeNodesAtEndOfHead(doc)
+    return
+  }
+
+  const alreadyLoading = existingLinks.find(
+    (link) =>
+      link.getAttribute('href') === nextHref &&
+      link.getAttribute(CUSTOM_THEME_CSS_LINK_ATTR) === 'loading',
+  )
+  if (alreadyLoading) {
+    keepThemeNodesAtEndOfHead(doc)
+    return
+  }
+
+  const myGen = ++cssLinkGeneration
+
+  if (existingLinks.length === 0) {
+    const link = doc.createElement('link')
+    link.rel = 'stylesheet'
+    link.setAttribute(CUSTOM_THEME_CSS_LINK_ATTR, '')
+    link.href = nextHref
+    head.appendChild(link)
+    keepThemeNodesAtEndOfHead(doc)
+    return
+  }
+
+  // Flicker-free swap: keep the previous active stylesheet(s) as `stale` until the new one finishes loading.
+  const staleLinks: HTMLLinkElement[] = []
+  for (const link of existingLinks) {
+    if (link.getAttribute(CUSTOM_THEME_CSS_LINK_ATTR) === 'loading') {
+      link.remove()
+    } else {
+      link.setAttribute(CUSTOM_THEME_CSS_LINK_ATTR, 'stale')
+      staleLinks.push(link)
+    }
+  }
+
+  const nextLink = doc.createElement('link')
+  nextLink.rel = 'stylesheet'
+  nextLink.setAttribute(CUSTOM_THEME_CSS_LINK_ATTR, 'loading')
+  nextLink.href = nextHref
+
+  const cleanupStale = () => {
+    for (const stale of staleLinks) {
+      if (stale.isConnected) stale.remove()
+    }
+  }
+
+  const handleLoad = () => {
+    nextLink.removeEventListener('load', handleLoad)
+    nextLink.removeEventListener('error', handleError)
+    if (myGen !== cssLinkGeneration || desiredCssHref !== nextHref || !nextLink.isConnected) {
+      if (nextLink.isConnected && desiredCssHref !== nextHref) {
+        nextLink.remove()
+      }
+      return
+    }
+    nextLink.setAttribute(CUSTOM_THEME_CSS_LINK_ATTR, '')
+    cleanupStale()
+    keepThemeNodesAtEndOfHead(doc)
+  }
+
+  const handleError = () => {
+    nextLink.removeEventListener('load', handleLoad)
+    nextLink.removeEventListener('error', handleError)
+    if (nextLink.isConnected) {
+      nextLink.remove()
+    }
+    if (myGen === cssLinkGeneration) {
+      cleanupStale()
+    }
+  }
+
+  nextLink.addEventListener('load', handleLoad)
+  nextLink.addEventListener('error', handleError)
+  head.appendChild(nextLink)
+  keepThemeNodesAtEndOfHead(doc)
+}
+
 function ensureHeadObserver(doc: Document): void {
   if (typeof MutationObserver !== 'function' || !doc.head) return
   if (headObserver && observedHead === doc.head) return
@@ -110,10 +263,7 @@ function ensureHeadObserver(doc: Document): void {
   headObserver = new MutationObserver(() => {
     const head = observedHead
     if (!head) return
-    const styleEl = doc.getElementById(CUSTOM_THEME_STYLE_ID)
-    if (styleEl && styleEl.parentNode === head && head.lastElementChild !== styleEl) {
-      head.appendChild(styleEl)
-    }
+    keepThemeNodesAtEndOfHead(doc)
   })
   headObserver.observe(doc.head, { childList: true })
 }
@@ -161,6 +311,8 @@ export function disconnectThemeDomObserver(): void {
   headObserver = null
   observedHead = null
   lastSentChromeKey = null
+  cssLinkGeneration += 1
+  desiredCssHref = null
 }
 
 /**
@@ -193,12 +345,16 @@ export function applyThemeToDom(
         styleEl = doc.createElement('style')
         styleEl.id = CUSTOM_THEME_STYLE_ID
         head.appendChild(styleEl)
-      } else if (head.lastElementChild !== styleEl) {
-        head.appendChild(styleEl)
       }
       if (styleEl.textContent !== resolved.css) {
         styleEl.textContent = resolved.css
       }
+      const approvedHref =
+        !resolved.isPreview && typeof resolved.approvedCssHref === 'string' && resolved.approvedCssHref.length > 0
+          ? resolved.approvedCssHref
+          : null
+      syncApprovedThemeCssLink(doc, approvedHref)
+      keepThemeNodesAtEndOfHead(doc)
       ensureHeadObserver(doc)
     }
 
@@ -229,6 +385,7 @@ export function applyThemeToDom(
   }
 
   // Built-in theme (either no custom theme at all, `builtin:<mode>` in this scope, or safe mode)
+  removeAllThemeCssLinks(doc)
   const existingStyle = doc.getElementById(CUSTOM_THEME_STYLE_ID)
   if (existingStyle) {
     existingStyle.remove()
@@ -266,6 +423,7 @@ export function stripCustomThemeFromDom(
   if (!doc || !doc.documentElement) return
   const root = doc.documentElement
   clearBootInlineStyles(root)
+  removeAllThemeCssLinks(doc)
   const styleEl = doc.getElementById(CUSTOM_THEME_STYLE_ID)
   if (styleEl) styleEl.remove()
   for (const attr of MANAGED_CUSTOM_ATTRS) {

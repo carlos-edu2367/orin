@@ -1,3 +1,129 @@
 {
-  "title": "Imagens do tema"
+  "title": "Imagens do tema",
+  "intro": "Envie PNG, WebP ou JPG (até 10 MB). O véu automático ajuda a manter o texto legível.",
+  "groups": {
+    "backgrounds": "Fundos",
+    "figures": "Figuras",
+    "stickers": "Adesivos"
+  },
+  "slots": {
+    "app-background": {
+      "label": "Fundo do app",
+      "description": "Aparece atrás de toda a janela."
+    },
+    "chat-background": {
+      "label": "Fundo da conversa",
+      "description": "Fica atrás das mensagens no chat."
+    },
+    "sidebar-background": {
+      "label": "Fundo da barra lateral",
+      "description": "Aplica uma imagem na barra de navegação."
+    },
+    "home-hero": {
+      "label": "Topo da página inicial",
+      "description": "Ilustração de destaque atrás da saudação na Home."
+    },
+    "mascot": {
+      "label": "Mascote",
+      "description": "Substitui o mascote decorativo fora de avisos de segurança."
+    },
+    "assistant-avatar": {
+      "label": "Avatar do assistente",
+      "description": "Aparece ao lado das respostas do assistente."
+    },
+    "sticker-top-right": {
+      "label": "Adesivo superior direito",
+      "description": "Fica no canto superior direito, atrás do conteúdo (telas largas)."
+    },
+    "sticker-bottom-right": {
+      "label": "Adesivo inferior direito",
+      "description": "Fica no canto inferior direito, atrás do conteúdo (telas largas)."
+    },
+    "empty-state": {
+      "label": "Estados vazios",
+      "description": "Ilustração exibida quando uma lista ou conversa está vazia."
+    }
+  },
+  "actions": {
+    "upload": "Enviar imagem",
+    "replace": "Trocar",
+    "remove": "Remover",
+    "uploading": "Enviando...",
+    "adjustVeil": "Ajustar véu",
+    "dropHint": "Arraste uma imagem aqui ou clique para escolher"
+  },
+  "preview": {
+    "alt": "Miniatura de {{slot}}",
+    "meta": "{{width}}×{{height}} · {{size}}"
+  },
+  "controls": {
+    "fit": "Encaixe",
+    "fitOptions": {
+      "cover": "Preencher",
+      "contain": "Caber inteira",
+      "stretch": "Esticar",
+      "original": "Tamanho original"
+    },
+    "positionX": "Posição X",
+    "positionY": "Posição Y",
+    "repeat": "Repetição",
+    "repeatOptions": {
+      "no-repeat": "Não repetir",
+      "repeat": "Repetir",
+      "repeat-x": "Repetir na horizontal",
+      "repeat-y": "Repetir na vertical"
+    },
+    "opacity": "Opacidade",
+    "blur": "Desfoque",
+    "blurNone": "Sem desfoque",
+    "blurPx": "{{value}} px",
+    "veilTitle": "Véu de legibilidade",
+    "veilColor": "Cor do véu",
+    "veilColorTheme": "Fundo do tema",
+    "veilColorCustom": "Cor personalizada",
+    "veilHexLabel": "Código da cor do véu",
+    "veilStrength": "Força do véu",
+    "maxSize": "Tamanho máximo (px)"
+  },
+  "veil": {
+    "ok": "Contraste adequado ({{ratio}}:1)",
+    "low": "Contraste baixo ({{ratio}}:1; mínimo 4,5:1)",
+    "unachievable": "A cor atual do véu não alcança 4,5:1 em todas as variantes. Use o ajuste automático."
+  },
+  "errors": {
+    "empty": "O arquivo está vazio.",
+    "tooLarge": "A imagem passa do limite de 10 MB.",
+    "svgUnsupported": "Arquivos SVG não são aceitos. Envie PNG, WebP ou JPG.",
+    "animatedUnsupported": "Imagens animadas não são aceitas. Envie uma imagem estática.",
+    "invalidFormat": "Formato não aceito. Envie um arquivo PNG, WebP ou JPG válido.",
+    "dimensionsTooLarge": "A imagem passa do limite de 4096 × 4096 pixels.",
+    "limitReached": "Limite de arquivos do tema atingido (máximo de 48 arquivos ou 36 MB no total).",
+    "uploadFailed": "Não foi possível enviar a imagem. Tente novamente."
+  },
+  "inspector": {
+    "banner": "Clique em uma peça do app ou use as setas e Enter para escolher. Esc cancela.",
+    "cancel": "Cancelar",
+    "labelPrefix": "Peça",
+    "noTarget": "Mova o cursor sobre uma peça editável",
+    "parts": {
+      "app": "Fundo do app",
+      "sidebar": "Barra lateral",
+      "header": "Cabeçalho",
+      "composer": "Campo de mensagem",
+      "button": "Botão",
+      "button-primary": "Botão principal",
+      "icon-button": "Botão de ícone",
+      "tab": "Aba",
+      "chip": "Etiqueta",
+      "badge": "Selo",
+      "card": "Cartão",
+      "field": "Campo de texto",
+      "modal": "Janela modal",
+      "popover": "Menu flutuante",
+      "bubble-user": "Balão do usuário",
+      "bubble-assistant": "Balão do assistente",
+      "code-block": "Bloco de código",
+      "tool-card": "Cartão de ferramenta"
+    }
+  }
 }

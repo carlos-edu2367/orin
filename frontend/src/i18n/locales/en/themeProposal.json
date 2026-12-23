@@ -1,0 +1,36 @@
+{
+  "badge": {
+    "created": "New theme",
+    "updated": "Theme draft"
+  },
+  "actions": {
+    "preview": "Preview",
+    "closePreview": "Close preview",
+    "loadingPreview": "Loading preview...",
+    "apply": "Apply",
+    "applying": "Applying...",
+    "applied": "Applied",
+    "applyThisMode": "Use in this mode too",
+    "edit": "Edit"
+  },
+  "status": {
+    "pendingCss": "Includes custom CSS that stays pending until you approve it in the editor.",
+    "changedLater": "Theme changed after this proposal. Open in the editor to review.",
+    "deleted": "This theme was deleted.",
+    "previewActive": "Preview active in this window only.",
+    "appliedOk": "Theme applied.",
+    "scopeHasOwnTheme": "Applied to General. {{scope}} mode uses its own theme."
+  },
+  "scopes": {
+    "chat": "Chat",
+    "code": "Code",
+    "pulse": "Pulse"
+  },
+  "errors": {
+    "loadFailed": "Could not load the theme right now.",
+    "applyFailed": "Could not apply the theme."
+  },
+  "aria": {
+    "card": "Theme proposal: {{name}}"
+  }
+}

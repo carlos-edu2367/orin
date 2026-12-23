@@ -16,9 +16,11 @@ const EXPECTED_NAMESPACES = [
   'orinPc.json',
   'pulse.json',
   'settings.json',
+  'themeCss.json',
   'themeEditor.json',
   'themeGallery.json',
   'themeImages.json',
+  'themeProposal.json',
 ] as const
 
 const ONDA3_I18N_TARGETS = [

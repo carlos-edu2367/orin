@@ -14,6 +14,7 @@ export const MAX_CACHED_SCOPE_CSS_BYTES = 65_536
 
 const HEX6_RE = /^#[0-9a-fA-F]{6}$/
 const SAFE_THEME_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/
+const SAFE_APPROVED_CSS_HREF_RE = /^\/v1\/themes\/[a-zA-Z0-9._:-]{1,128}\/css\?v=[0-9a-f]{64}$/i
 const VALID_SCOPES: readonly ThemeScope[] = ['general', 'chat', 'code', 'pulse']
 const VALID_BOOT_SCOPES: readonly BootScopeName[] = ['general', 'pulse']
 const VALID_BUILTIN_MODES = new Set(['dark', 'carbon', 'midnight', 'forest', 'light', 'system'])
@@ -43,6 +44,7 @@ export type CachedCompiledCustomScope = {
   readonly chrome: CompiledChrome
   readonly hasDualVariants: boolean
   readonly layout: ComposedThemeLayout
+  readonly approvedCssHref?: string | null
 }
 
 export type CachedCompiledBuiltinScope = {
@@ -245,6 +247,11 @@ function validateCachedScope(value: unknown): CachedCompiledScope | null {
   if (typeof chrome.background !== 'string' || !HEX6_RE.test(chrome.background)) return null
   if (typeof chrome.symbol !== 'string' || !HEX6_RE.test(chrome.symbol)) return null
 
+  const approvedCssHref =
+    typeof rec.approvedCssHref === 'string' && SAFE_APPROVED_CSS_HREF_RE.test(rec.approvedCssHref)
+      ? rec.approvedCssHref
+      : null
+
   return {
     kind: 'custom',
     ref: rec.ref,
@@ -257,6 +264,7 @@ function validateCachedScope(value: unknown): CachedCompiledScope | null {
     chrome: { background: chrome.background, symbol: chrome.symbol },
     hasDualVariants: rec.hasDualVariants === true,
     layout,
+    ...(approvedCssHref ? { approvedCssHref } : {}),
   }
 }
 

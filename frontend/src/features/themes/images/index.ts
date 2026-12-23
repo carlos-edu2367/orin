@@ -1,0 +1,33 @@
+export { ThemeImagesTab, type ThemeImagesTabProps } from './ThemeImagesTab'
+export {
+  AUTO_VEIL_MIN_RATIO,
+  DEFAULT_VEIL_COLOR,
+  calculateAutoVeil,
+  evaluateVeilContrast,
+  type AutoVeilInput,
+  type AutoVeilResult,
+  type EvaluateVeilInput,
+  type EvaluateVeilResult,
+  type VariantVeilEvaluation,
+} from './veil'
+export {
+  IMAGE_BLUR_OPTIONS,
+  IMAGE_FIT_OPTIONS,
+  IMAGE_REPEAT_OPTIONS,
+  IMAGE_SLOT_DEFINITIONS,
+  MAX_IMAGE_BYTES,
+  STICKER_DEFAULT_SIZE,
+  STICKER_MAX_SIZE,
+  STICKER_MIN_SIZE,
+  buildThemeAssetUrl,
+  classifyUploadError,
+  extractAssetSha,
+  formatAssetBytes,
+  isBackgroundSlot,
+  isStickerSlot,
+  validateImageFile,
+  type ImageFitOption,
+  type ImageSlotDefinition,
+  type ImageSlotKind,
+  type ImageUploadErrorCode,
+} from './slots'

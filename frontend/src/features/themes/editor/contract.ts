@@ -39,6 +39,8 @@ export interface ThemeDraftStore {
    * Applies an immutable change. Calls sharing the same `group` in sequence (dragging a slider) become one undo step.
    */
   update(change: (theme: ThemeDocument) => ThemeDocument, options?: { group?: string }): void
+  /** Updates the free CSS text in the draft, participating in the same undo/redo history. */
+  updateCss(css: string): void
   undo(): void
   redo(): void
   /** Uploads an image or a font into the theme; it only appears after `update` cites `asset:<sha256>`. */
@@ -69,7 +71,9 @@ export interface ThemeEditorOpenState {
 }
 
 let openState: ThemeEditorOpenState | null = null
+let openerElement: HTMLElement | null = null
 const listeners = new Set<() => void>()
+const themeListListeners = new Set<() => void>()
 
 function setOpenState(next: ThemeEditorOpenState | null): void {
   if (openState === next) return
@@ -79,6 +83,9 @@ function setOpenState(next: ThemeEditorOpenState | null): void {
 
 /** Opens the editor panel for one of the person's themes. The panel stays open while navigating. */
 export function openThemeEditor(themeId: string, target: ThemeEditorTarget = { tab: 'colors' }): void {
+  if (openState === null && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+    openerElement = document.activeElement
+  }
   setOpenState({ themeId, target })
 }
 
@@ -89,6 +96,25 @@ export function focusThemeEditor(target: ThemeEditorTarget): void {
 
 export function closeThemeEditor(): void {
   setOpenState(null)
+}
+
+/** Returns the element that had focus right before the editor opened, then clears the reference. */
+export function consumeThemeEditorOpener(): HTMLElement | null {
+  const el = openerElement
+  openerElement = null
+  return el
+}
+
+/** Notifies galleries and listeners that themes or drafts changed (published, discarded, renamed). */
+export function notifyThemeListChanged(): void {
+  themeListListeners.forEach((listener) => listener())
+}
+
+export function subscribeThemeListChanged(listener: () => void): () => void {
+  themeListListeners.add(listener)
+  return () => {
+    themeListListeners.delete(listener)
+  }
 }
 
 export const themeEditorOpenStore = {

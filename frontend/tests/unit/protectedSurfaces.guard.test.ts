@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import postcss from 'postcss'
+import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import {
   PROTECTED_SURFACE_ENTRIES,
@@ -350,4 +351,77 @@ describe('protected surfaces AST & CSS guard (Pacote 1D)', () => {
     )
     expect(styleImports[styleImports.length - 1]).toBe('protectedSurface.css')
   })
+
+  it('restricts approveThemeCss and /css/approve strictly to ThemeCssApprovalDialog.tsx and api/themes.ts across frontend/src', () => {
+    const ALLOWED_SYMBOL_FILES = new Set([
+      'src/api/themes.ts',
+      'src/features/themes/css/ThemeCssApprovalDialog.tsx',
+    ])
+    const ALLOWED_ENDPOINT_FILES = new Set(['src/api/themes.ts'])
+    const CSS_APPROVE_PATH_RE = /\/css\/approve(?:$|[?#/])/i
+
+    function scanForDisallowedCssApproval(
+      sources: ReadonlyArray<{ file: string; content: string }>,
+    ): string[] {
+      const violations: string[] = []
+      for (const { file, content } of sources) {
+        const scriptKind = file.endsWith('.tsx')
+          ? ts.ScriptKind.TSX
+          : file.endsWith('.jsx')
+            ? ts.ScriptKind.JSX
+            : ts.ScriptKind.TS
+        const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, scriptKind)
+
+        const visit = (node: ts.Node) => {
+          if (ts.isIdentifier(node) && node.text === 'approveThemeCss') {
+            if (!ALLOWED_SYMBOL_FILES.has(file)) {
+              const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+              violations.push(`${file}:${line} uses approveThemeCss outside ThemeCssApprovalDialog.tsx`)
+            }
+          } else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+            if (CSS_APPROVE_PATH_RE.test(node.text) && !ALLOWED_ENDPOINT_FILES.has(file)) {
+              const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+              violations.push(`${file}:${line} references "${node.text}" outside api/themes.ts`)
+            }
+          } else if (ts.isTemplateExpression(node)) {
+            const combined = [node.head.text, ...node.templateSpans.map((s) => s.literal.text)].join('${...}')
+            if (CSS_APPROVE_PATH_RE.test(combined) && !ALLOWED_ENDPOINT_FILES.has(file)) {
+              const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+              violations.push(`${file}:${line} references "${combined}" outside api/themes.ts`)
+            }
+          }
+          ts.forEachChild(node, visit)
+        }
+        visit(sf)
+      }
+      return violations
+    }
+
+    // 1. Scan all real production code in frontend/src
+    const sources = loadProductionCodeInputs()
+    const violations = scanForDisallowedCssApproval(sources)
+    expect(
+      violations,
+      `approveThemeCss / /css/approve must ONLY be called from ThemeCssApprovalDialog.tsx (and defined in api/themes.ts):\n${violations.join('\n')}`,
+    ).toEqual([])
+
+    // 2. Confirm the guard catches unauthorized symbol usage and direct endpoint calls
+    expect(
+      scanForDisallowedCssApproval([
+        {
+          file: 'src/features/themes/editor/ThemeEditorPanel.tsx',
+          content: `import { approveThemeCss } from '../../../api/themes'\nexport const run = (c: any) => approveThemeCss(c, 'id', 'hash')`,
+        },
+      ]),
+    ).toHaveLength(2)
+
+    expect(
+      scanForDisallowedCssApproval([
+        {
+          file: 'src/features/themes/editor/ThemeEditorPanel.tsx',
+          content: `export const run = (c: any, id: string) => c.request({ path: \`/v1/themes/\${id}/css/approve\`, method: 'POST' })`,
+        },
+      ]),
+    ).toHaveLength(1)
+  }, SCAN_TIMEOUT_MS)
 })

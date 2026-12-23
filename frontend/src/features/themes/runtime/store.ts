@@ -47,6 +47,7 @@ export type ThemePreviewError = {
 }
 
 const MAX_COMPILED_MEMO = 32
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i
 const VALID_BUILTIN_REF_MODES = new Set(['dark', 'carbon', 'midnight', 'forest', 'light', 'system'])
 const ALL_SCOPES: readonly ThemeScope[] = ['general', 'chat', 'code', 'pulse']
 const BOOT_SCOPES: readonly BootScopeName[] = ['general', 'pulse']
@@ -66,9 +67,11 @@ export type ThemeRuntimeSnapshot = {
 }
 
 export type ThemeAssetUrlResolver = (ref: string, id: string, assetName: string) => string
+export type ThemeCssUrlResolver = (id: string, cssSha256: string) => string
 
 export type ThemeRuntimeStoreOptions = {
   assetUrlResolver?: ThemeAssetUrlResolver
+  cssUrlResolver?: ThemeCssUrlResolver
   subscribeGlobalSafeMode?: boolean
 }
 
@@ -88,6 +91,10 @@ function defaultAssetUrlResolver(ref: string, id: string, assetName: string): st
     return `/v1/theme-presets/${encodedId}/assets/${encodedName}`
   }
   return `/v1/themes/${encodedId}/assets/${encodedName}`
+}
+
+function defaultCssUrlResolver(id: string, cssSha256: string): string {
+  return `/v1/themes/${encodeURIComponent(id)}/css?v=${encodeURIComponent(cssSha256)}`
 }
 
 function resolveBuiltinPrefMode(
@@ -168,6 +175,7 @@ function activePayloadSignature(active: ActiveThemesResponse): string {
 
 export class ThemeRuntimeStore {
   private readonly assetUrlResolver: ThemeAssetUrlResolver
+  private readonly cssUrlResolver: ThemeCssUrlResolver
   private readonly listeners = new Set<() => void>()
   private readonly compiledMemo = new Map<string, CompiledTheme>()
   private readonly dismissedErrorKeys = new Set<string>()
@@ -194,6 +202,7 @@ export class ThemeRuntimeStore {
 
   constructor(options: ThemeRuntimeStoreOptions = {}) {
     this.assetUrlResolver = options.assetUrlResolver ?? defaultAssetUrlResolver
+    this.cssUrlResolver = options.cssUrlResolver ?? defaultCssUrlResolver
     if (options.subscribeGlobalSafeMode !== false) {
       this.unsubSafeMode = subscribeSafeMode(() => {
         this.invalidateSnapshot()
@@ -204,6 +213,15 @@ export class ThemeRuntimeStore {
 
   private getEffectiveSafeMode(): boolean {
     return this.safeModeOverride !== null ? this.safeModeOverride : isSafeModeActive()
+  }
+
+  private resolveApprovedCssHref(ref: string, detail: ThemeDetail): string | null {
+    if (!ref.startsWith('custom:')) return null
+    if (detail.css !== 'approved') return null
+    if (typeof detail.css_sha256 !== 'string' || !SHA256_HEX_RE.test(detail.css_sha256)) {
+      return null
+    }
+    return this.cssUrlResolver(detail.id, detail.css_sha256.toLowerCase())
   }
 
   private invalidateSnapshot(): void {
@@ -323,6 +341,11 @@ export class ThemeRuntimeStore {
         this.emit()
       }
     }
+  }
+
+  /** The preview on screen now, so whoever set one can tell if it is still theirs before clearing it. */
+  getPreview(): ThemePreview | null {
+    return this.lastValidPreview
   }
 
   getPreviewError(): ThemePreviewError | null {
@@ -647,6 +670,7 @@ export class ThemeRuntimeStore {
         const variant = resolveVariant(detail.theme, variantPref, systemDark)
         const compiled = this.compileMemoized(ref, detail, variant, sc)
         hasAnyCompiledCustom = true
+        const approvedCssHref = this.resolveApprovedCssHref(ref, detail)
         scopes[sc] = {
           kind: 'custom',
           ref,
@@ -659,6 +683,7 @@ export class ThemeRuntimeStore {
           chrome: compiled.chrome,
           hasDualVariants: hasDualVariantsInDetail(detail),
           layout: composedLayout,
+          ...(approvedCssHref ? { approvedCssHref } : {}),
         }
         if ((BOOT_SCOPES as readonly string[]).includes(sc)) {
           bootScopes[sc as BootScopeName] = {
@@ -743,6 +768,7 @@ export class ThemeRuntimeStore {
           chrome: compiled.chrome,
           hasDualVariants: hasDualVariantsInDocument(activePreview.theme),
           compiled,
+          approvedCssHref: null,
           isPreview: true,
         }
       } catch {
@@ -768,6 +794,7 @@ export class ThemeRuntimeStore {
           chrome: cachedScope.chrome,
           hasDualVariants: cachedScope.hasDualVariants,
           compiled: null,
+          approvedCssHref: cachedScope.approvedCssHref ?? null,
         }
       }
       if (cachedScope?.kind === 'builtin') {
@@ -905,6 +932,7 @@ export class ThemeRuntimeStore {
         chrome: compiled.chrome,
         hasDualVariants: hasDualVariantsInDetail(detail),
         compiled,
+        approvedCssHref: activePreview ? null : this.resolveApprovedCssHref(ref, detail),
         ...(activePreview ? { isPreview: true } : {}),
       }
     } catch (error) {

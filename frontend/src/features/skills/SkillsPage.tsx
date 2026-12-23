@@ -524,7 +524,7 @@ function SkillCardsGrid({
   }
   if (items.length === 0) {
     return (
-      <p className="skills-state" data-testid="skills-empty-state">
+      <p className="skills-state" data-testid="skills-empty-state" data-theme-empty-state="skills">
         Nenhuma skill corresponde à busca atual.
       </p>
     )

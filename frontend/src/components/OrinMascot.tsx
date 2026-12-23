@@ -87,6 +87,7 @@ export function OrinMascot({
       className={`orin-mascot orin-mascot--${validVariant}${animated ? ' is-animated' : ''}${celebrating ? ' is-celebrating' : ''}${className ? ` ${className}` : ''}`}
       style={{ width: `${pxSize}px`, height: `${pxSize}px` }}
       data-testid="orin-mascot"
+      data-theme-slot="mascot"
       data-variant={validVariant}
       data-status-dot={validStatus}
       data-celebrating={celebrating ? 'true' : 'false'}

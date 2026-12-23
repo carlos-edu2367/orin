@@ -185,7 +185,7 @@ O filtro lê a árvore, mantém só o permitido e **gera um CSS novo** a partir 
 
 - CSS importado ou criado pelo agente fica **pendente**. O resto do tema funciona sem ele.
 - A tela mostra peças afetadas, trechos removidos e prévia. A prévia usa o CSS já filtrado, devolvido por `css/check`, e roda numa amostra em `iframe` com `sandbox="allow-same-origin"`, sem `allow-scripts`, para que as imagens do tema carreguem. **CSS pendente nunca é aplicado ao app real.** A aprovação vale para o SHA-256 daquele CSS; qualquer mudança volta a pendente.
-- **Salvar nunca aprova.** A aprovação é sempre uma chamada separada, com o hash do texto exibido. No editor, ela acompanha o "Salvar" somente se a pessoa editou o CSS naquela sessão e o texto inteiro estava na aba CSS. Se havia CSS pendente do agente ou de um pacote, a tela de aprovação aparece normalmente.
+- **Salvar e Aplicar nunca aprovam.** A única aprovação é o clique no diálogo de aprovação, que envia o hash do texto exibido; quando o tema publicado tem CSS pendente, Salvar, Aplicar e "Publicar e fechar" abrem esse diálogo (uma vez por hash naquela abertura do editor).
 
 ### 9.4 Limite declarado
 

@@ -1,1 +1,384 @@
-/* Theme images (spec section 6). Every rule depends on `data-custom-theme` of <html>. */
+/* Theme images (spec section 6, Wave 3D).
+ * Every rule depends on `html[data-custom-theme]` so absence of a custom theme produces zero changes.
+ * Zero `background-attachment: fixed`, zero `filter` on large areas, zero styling inside `[data-orin-protected]`.
+ */
+
+/* ==========================================================================
+   1. app-background
+   ========================================================================== */
+
+@container style(--orin-image-app-background) and (not style(--orin-image-app-background: none)) {
+  html[data-custom-theme] .workspace-shell::before,
+  html[data-custom-theme] .home:not(.canvas-stage > .home)::before,
+  html[data-custom-theme] .chat:not(.canvas-stage > .chat):not(.conversation-pane--panel)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -2;
+    pointer-events: none;
+    background-image: var(--orin-image-app-background);
+    background-size: var(--orin-image-app-background-size, cover);
+    background-position: var(--orin-image-app-background-position, 50% 50%);
+    background-repeat: var(--orin-image-app-background-repeat, no-repeat);
+    opacity: var(--orin-image-app-background-opacity, 1);
+  }
+
+  html[data-custom-theme] .workspace-shell::after,
+  html[data-custom-theme] .home:not(.canvas-stage > .home)::after,
+  html[data-custom-theme] .chat:not(.canvas-stage > .chat):not(.conversation-pane--panel)::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-color: var(--orin-image-app-background-veil, transparent);
+  }
+
+  /* Let app-background show cleanly through main canvas containers without touching protected surfaces. */
+  html[data-custom-theme] .workspace-shell__canvas,
+  html[data-custom-theme] .canvas-stage > .home,
+  html[data-custom-theme] .canvas-stage > .chat:not(.conversation-pane--panel),
+  html[data-custom-theme] .home__glow {
+    background: transparent;
+  }
+}
+
+/* ==========================================================================
+   2. chat-background
+   ========================================================================== */
+
+@container style(--orin-image-chat-background) and (not style(--orin-image-chat-background: none)) {
+  html[data-custom-theme] .chat:not(.conversation-pane--panel) > .chat__body::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -3;
+    pointer-events: none;
+    background-image: var(--orin-image-chat-background);
+    background-size: var(--orin-image-chat-background-size, cover);
+    background-position: var(--orin-image-chat-background-position, 50% 50%);
+    background-repeat: var(--orin-image-chat-background-repeat, no-repeat);
+    opacity: var(--orin-image-chat-background-opacity, 1);
+  }
+
+  html[data-custom-theme] .chat:not(.conversation-pane--panel) > .chat__body::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -2;
+    pointer-events: none;
+    background-color: var(--orin-image-chat-background-veil, transparent);
+  }
+}
+
+/* ==========================================================================
+   3. sidebar-background
+   ========================================================================== */
+
+@container style(--orin-image-sidebar-background) and (not style(--orin-image-sidebar-background: none)) {
+  @media (min-width: 901px) {
+    html[data-custom-theme] .workspace-shell > .workspace-navigation {
+      overflow: hidden;
+    }
+
+    html[data-custom-theme] .workspace-shell > .workspace-navigation::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -2;
+      pointer-events: none;
+      border-radius: inherit;
+      background-image: var(--orin-image-sidebar-background);
+      background-size: var(--orin-image-sidebar-background-size, cover);
+      background-position: var(--orin-image-sidebar-background-position, 50% 50%);
+      background-repeat: var(--orin-image-sidebar-background-repeat, no-repeat);
+      opacity: var(--orin-image-sidebar-background-opacity, 1);
+    }
+
+    html[data-custom-theme] .workspace-shell > .workspace-navigation::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      border-radius: inherit;
+      background-color: var(--orin-image-sidebar-background-veil, transparent);
+    }
+  }
+
+  @media (max-width: 900px) {
+    html[data-custom-theme] .workspace-navigation .project-navigation {
+      isolation: isolate;
+      overflow: hidden;
+    }
+
+    html[data-custom-theme] .workspace-navigation .project-navigation::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -2;
+      pointer-events: none;
+      background-image: var(--orin-image-sidebar-background);
+      background-size: var(--orin-image-sidebar-background-size, cover);
+      background-position: var(--orin-image-sidebar-background-position, 50% 50%);
+      background-repeat: var(--orin-image-sidebar-background-repeat, no-repeat);
+      opacity: var(--orin-image-sidebar-background-opacity, 1);
+    }
+
+    html[data-custom-theme] .workspace-navigation .project-navigation::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background-color: var(--orin-image-sidebar-background-veil, transparent);
+    }
+  }
+}
+
+/* ==========================================================================
+   4. home-hero
+   ========================================================================== */
+
+@container style(--orin-image-home-hero) and (not style(--orin-image-home-hero: none)) {
+  html[data-custom-theme] .home__hero {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    width: min(100%, 680px);
+    padding: 28px 24px;
+    border-radius: var(--orin-r-16);
+  }
+
+  html[data-custom-theme] .home__hero::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -2;
+    pointer-events: none;
+    background-image: var(--orin-image-home-hero);
+    background-size: var(--orin-image-home-hero-size, cover);
+    background-position: var(--orin-image-home-hero-position, 50% 50%);
+    background-repeat: var(--orin-image-home-hero-repeat, no-repeat);
+    opacity: var(--orin-image-home-hero-opacity, 1);
+  }
+
+  html[data-custom-theme] .home__hero::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-color: var(--orin-image-home-hero-veil, transparent);
+  }
+}
+
+/* ==========================================================================
+   5. mascot (never inside [data-orin-protected], so the official Orin seal stays intact)
+   ========================================================================== */
+
+@container style(--orin-image-mascot) and (not style(--orin-image-mascot: none)) {
+  html[data-custom-theme] .orin-mascot:not([data-orin-protected]):not([data-orin-protected] *) > .orin-mascot__svg {
+    opacity: 0;
+  }
+
+  html[data-custom-theme] .orin-mascot:not([data-orin-protected]):not([data-orin-protected] *)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: var(--orin-image-mascot);
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    opacity: var(--orin-image-mascot-opacity, 1);
+  }
+}
+
+/* ==========================================================================
+   6. assistant-avatar (overrides mascot inside assistant chat turns; never in protected surfaces)
+   ========================================================================== */
+
+@container style(--orin-image-assistant-avatar) and (not style(--orin-image-assistant-avatar: none)) {
+  html[data-custom-theme] .chat__assistant-mascot .orin-mascot:not([data-orin-protected] *) > .orin-mascot__svg {
+    opacity: 0;
+  }
+
+  html[data-custom-theme] .chat__assistant-mascot .orin-mascot:not([data-orin-protected] *)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: var(--orin-r-8);
+    background-image: var(--orin-image-assistant-avatar);
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    opacity: var(--orin-image-assistant-avatar-opacity, 1);
+  }
+}
+
+/* ==========================================================================
+   7 & 8. sticker-top-right & sticker-bottom-right
+   Behind content, pointer-events: none, aria-hidden in DOM, hidden strictly below 900px.
+   ========================================================================== */
+
+html[data-custom-theme] .orin-theme-sticker {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  background-size: contain;
+  background-repeat: no-repeat;
+}
+
+@media (min-width: 900px) {
+  @container style(--orin-image-sticker-top-right) and (not style(--orin-image-sticker-top-right: none)) {
+    html[data-custom-theme] .workspace-shell__canvas > .orin-theme-sticker--top-right {
+      display: block;
+      top: calc(var(--of-header-h, 56px) + 12px);
+      right: 16px;
+      z-index: -1;
+      width: var(--orin-image-sticker-top-right-max, 180px);
+      height: var(--orin-image-sticker-top-right-max, 180px);
+      max-width: min(var(--orin-image-sticker-top-right-max, 180px), 34vw);
+      max-height: min(var(--orin-image-sticker-top-right-max, 180px), 38vh);
+      background-image: var(--orin-image-sticker-top-right);
+      background-position: top right;
+      opacity: var(--orin-image-sticker-top-right-opacity, 1);
+    }
+
+    html[data-custom-theme] .canvas-stage > .home,
+    html[data-custom-theme] .canvas-stage > .chat:not(.conversation-pane--panel),
+    html[data-custom-theme] .home__glow {
+      background: transparent;
+    }
+  }
+
+  @container style(--orin-image-sticker-bottom-right) and (not style(--orin-image-sticker-bottom-right: none)) {
+    html[data-custom-theme] .workspace-shell__canvas > .orin-theme-sticker--bottom-right {
+      display: block;
+      bottom: 16px;
+      right: 16px;
+      z-index: -1;
+      width: var(--orin-image-sticker-bottom-right-max, 180px);
+      height: var(--orin-image-sticker-bottom-right-max, 180px);
+      max-width: min(var(--orin-image-sticker-bottom-right-max, 180px), 34vw);
+      max-height: min(var(--orin-image-sticker-bottom-right-max, 180px), 38vh);
+      background-image: var(--orin-image-sticker-bottom-right);
+      background-position: bottom right;
+      opacity: var(--orin-image-sticker-bottom-right-opacity, 1);
+    }
+
+    html[data-custom-theme] .canvas-stage > .home,
+    html[data-custom-theme] .canvas-stage > .chat:not(.conversation-pane--panel),
+    html[data-custom-theme] .home__glow {
+      background: transparent;
+    }
+  }
+
+  /* When chat-background is active on a chat view, promote stickers into .chat__body
+     at z-index: -1 (above chat-background image/veil at -3/-2 and behind .chat__scroll messages)
+     and hide the shell-level stickers to avoid duplicates. */
+  @container style(--orin-image-chat-background) and (not style(--orin-image-chat-background: none)) {
+    html[data-custom-theme] .workspace-shell__canvas:has(.chat:not(.conversation-pane--panel) > .chat__body) > .orin-theme-sticker {
+      display: none;
+    }
+
+    @container style(--orin-image-sticker-top-right) and (not style(--orin-image-sticker-top-right: none)) {
+      html[data-custom-theme] .chat:not(.conversation-pane--panel) > .chat__body > .orin-theme-sticker--chat-top-right {
+        display: block;
+        top: 12px;
+        right: 16px;
+        z-index: -1;
+        width: var(--orin-image-sticker-top-right-max, 180px);
+        height: var(--orin-image-sticker-top-right-max, 180px);
+        max-width: min(var(--orin-image-sticker-top-right-max, 180px), 34vw);
+        max-height: min(var(--orin-image-sticker-top-right-max, 180px), 38vh);
+        background-image: var(--orin-image-sticker-top-right);
+        background-position: top right;
+        opacity: var(--orin-image-sticker-top-right-opacity, 1);
+      }
+    }
+
+    @container style(--orin-image-sticker-bottom-right) and (not style(--orin-image-sticker-bottom-right: none)) {
+      html[data-custom-theme] .chat:not(.conversation-pane--panel) > .chat__body > .orin-theme-sticker--chat-bottom-right {
+        display: block;
+        bottom: 16px;
+        right: 16px;
+        z-index: -1;
+        width: var(--orin-image-sticker-bottom-right-max, 180px);
+        height: var(--orin-image-sticker-bottom-right-max, 180px);
+        max-width: min(var(--orin-image-sticker-bottom-right-max, 180px), 34vw);
+        max-height: min(var(--orin-image-sticker-bottom-right-max, 180px), 38vh);
+        background-image: var(--orin-image-sticker-bottom-right);
+        background-position: bottom right;
+        opacity: var(--orin-image-sticker-bottom-right-opacity, 1);
+      }
+    }
+  }
+}
+
+@media (max-width: 899px) {
+  html[data-custom-theme] .orin-theme-sticker {
+    display: none;
+  }
+}
+
+/* ==========================================================================
+   9. empty-state
+   ========================================================================== */
+
+@container style(--orin-image-empty-state) and (not style(--orin-image-empty-state: none)) {
+  html[data-custom-theme] [data-theme-empty-state]:not([data-orin-protected]):not([data-orin-protected] *):not(.plugins-section__empty):not(.agents-studio__empty)::before {
+    content: "";
+    display: block;
+    width: 120px;
+    height: 120px;
+    margin: 0 auto 12px;
+    pointer-events: none;
+    background-image: var(--orin-image-empty-state);
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    opacity: var(--orin-image-empty-state-opacity, 1);
+  }
+
+  html[data-custom-theme] .plugins-section__empty[data-theme-empty-state]:not([data-orin-protected]):not([data-orin-protected] *) .plugins-section__empty-icon {
+    position: relative;
+    color: transparent;
+    font-size: 0;
+  }
+
+  html[data-custom-theme] .plugins-section__empty[data-theme-empty-state]:not([data-orin-protected]):not([data-orin-protected] *) .plugins-section__empty-icon::before {
+    content: "";
+    position: absolute;
+    inset: 4px;
+    pointer-events: none;
+    background-image: var(--orin-image-empty-state);
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    opacity: var(--orin-image-empty-state-opacity, 1);
+  }
+
+  html[data-custom-theme] .agents-studio__empty[data-theme-empty-state]:not([data-orin-protected]):not([data-orin-protected] *) .agents-studio__empty-art {
+    position: relative;
+  }
+
+  html[data-custom-theme] .agents-studio__empty[data-theme-empty-state]:not([data-orin-protected]):not([data-orin-protected] *) .agents-studio__empty-art > span {
+    opacity: 0;
+  }
+
+  html[data-custom-theme] .agents-studio__empty[data-theme-empty-state]:not([data-orin-protected]):not([data-orin-protected] *) .agents-studio__empty-art::before {
+    content: "";
+    position: absolute;
+    inset: 4px;
+    pointer-events: none;
+    background-image: var(--orin-image-empty-state);
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    opacity: var(--orin-image-empty-state-opacity, 1);
+  }
+}

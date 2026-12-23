@@ -13,6 +13,7 @@ import { UserPreferencesProvider } from './UserPreferencesContext'
 import { PulseLiveProvider } from '../features/pulse/PulseLiveContext'
 import { ThemeScopeBridge, ThemeSessionGuard } from '../features/themes/ThemeScopeBridge'
 import { ThemeSafeModeBanner } from '../features/themes/ThemeSafeModeBanner'
+import { ThemeEditorHost } from '../features/themes/editor/ThemeEditorHost'
 
 const SAFE_DEEP_LINK_ID = /^[a-zA-Z0-9_-]{1,128}$/
 
@@ -88,6 +89,7 @@ export function App() {
                     {renderRouteTree(routes)}
                     <Route path="*" element={<Navigate to="/" replace />} />
                   </Routes>
+                  <ThemeEditorHost client={client} />
                 </OnboardingGate>
               </PulseLiveProvider>
             </UserPreferencesProvider>

@@ -24,6 +24,7 @@ export {
   type ThemeCompiledCacheInput,
 } from './cache'
 export {
+  CUSTOM_THEME_CSS_LINK_ATTR,
   CUSTOM_THEME_STYLE_ID,
   MANAGED_CUSTOM_ATTRS,
   MANAGED_LAYOUT_ATTRS,
@@ -65,6 +66,7 @@ export {
   resetThemeRuntimeForTests,
   themeRuntimeStore,
   type ThemeAssetUrlResolver,
+  type ThemeCssUrlResolver,
   type ThemePreviewError,
   type ThemeRuntimeSnapshot,
   type ThemeRuntimeStoreOptions,

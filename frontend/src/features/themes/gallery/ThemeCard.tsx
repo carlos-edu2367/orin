@@ -23,6 +23,7 @@ export type ThemeCardProps = {
   onRequestRename: (theme: ThemeSummary, trigger: HTMLElement | null) => void
   onExport: (theme: ThemeSummary) => void
   onRequestDelete: (theme: ThemeSummary, trigger: HTMLElement | null) => void
+  onReviewCss?: (theme: ThemeSummary, trigger: HTMLElement | null) => void
   onRetryLocked: () => void
 }
 
@@ -40,6 +41,7 @@ export function ThemeCard({
   onRequestRename,
   onExport,
   onRequestDelete,
+  onReviewCss,
   onRetryLocked,
 }: ThemeCardProps) {
   const { t } = useI18n()
@@ -158,12 +160,24 @@ export function ThemeCard({
               </span>
             )}
             {!hasError && theme.css === 'pending' && (
-              <span
-                className="unified-hub__badge theme-gallery__badge is-warn"
-                data-testid="theme-badge-css-pending"
-              >
-                {t('themeGallery.badges.cssPending')}
-              </span>
+              onReviewCss ? (
+                <button
+                  type="button"
+                  className="button button--quiet theme-gallery__badge is-warn"
+                  data-testid="theme-badge-css-pending"
+                  disabled={busy}
+                  onClick={(event) => onReviewCss(theme, event.currentTarget)}
+                >
+                  {t('themeGallery.badges.cssPending')}
+                </button>
+              ) : (
+                <span
+                  className="unified-hub__badge theme-gallery__badge is-warn"
+                  data-testid="theme-badge-css-pending"
+                >
+                  {t('themeGallery.badges.cssPending')}
+                </span>
+              )
             )}
             {!hasError && theme.has_draft && (
               <span

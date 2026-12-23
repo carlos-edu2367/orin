@@ -565,7 +565,7 @@ export function ProjectPage({ client }: ProjectPageProps) {
                         })}
                       </div>
                     ) : (
-                      <p className="project-page__empty">As conversas deste projeto aparecerão aqui.</p>
+                      <p className="project-page__empty" data-theme-empty-state="project">As conversas deste projeto aparecerão aqui.</p>
                     )}
                   </section>
                 </>

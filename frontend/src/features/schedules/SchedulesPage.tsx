@@ -818,7 +818,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={4} className="schedules-table__empty" data-testid="schedules-empty-state">
+                  <td colSpan={4} className="schedules-table__empty" data-testid="schedules-empty-state" data-theme-empty-state="schedules">
                     {searchQuery.trim()
                       ? 'Nenhuma ação corresponde à busca atual.'
                       : activeTab === 'active'

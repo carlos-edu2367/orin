@@ -1,3 +1,129 @@
 {
-  "title": "Theme images"
+  "title": "Theme images",
+  "intro": "Upload PNG, WebP or JPG (up to 10 MB). Automatic veil keeps text legible.",
+  "groups": {
+    "backgrounds": "Backgrounds",
+    "figures": "Figures",
+    "stickers": "Stickers"
+  },
+  "slots": {
+    "app-background": {
+      "label": "App background",
+      "description": "Shows behind the entire window."
+    },
+    "chat-background": {
+      "label": "Chat background",
+      "description": "Sits behind messages in chat."
+    },
+    "sidebar-background": {
+      "label": "Sidebar background",
+      "description": "Applies an image to the navigation sidebar."
+    },
+    "home-hero": {
+      "label": "Home hero",
+      "description": "Feature image behind the greeting on Home."
+    },
+    "mascot": {
+      "label": "Mascot",
+      "description": "Replaces the decorative mascot outside security surfaces."
+    },
+    "assistant-avatar": {
+      "label": "Assistant avatar",
+      "description": "Shown next to assistant replies."
+    },
+    "sticker-top-right": {
+      "label": "Top-right sticker",
+      "description": "Sits at the top-right corner behind content (wide screens)."
+    },
+    "sticker-bottom-right": {
+      "label": "Bottom-right sticker",
+      "description": "Sits at the bottom-right corner behind content (wide screens)."
+    },
+    "empty-state": {
+      "label": "Empty states",
+      "description": "Illustration shown when a list or conversation is empty."
+    }
+  },
+  "actions": {
+    "upload": "Upload image",
+    "replace": "Replace",
+    "remove": "Remove",
+    "uploading": "Uploading...",
+    "adjustVeil": "Adjust veil",
+    "dropHint": "Drag an image here or click to choose"
+  },
+  "preview": {
+    "alt": "Thumbnail for {{slot}}",
+    "meta": "{{width}}×{{height}} · {{size}}"
+  },
+  "controls": {
+    "fit": "Fit",
+    "fitOptions": {
+      "cover": "Fill",
+      "contain": "Fit inside",
+      "stretch": "Stretch",
+      "original": "Original size"
+    },
+    "positionX": "Position X",
+    "positionY": "Position Y",
+    "repeat": "Repeat",
+    "repeatOptions": {
+      "no-repeat": "Do not repeat",
+      "repeat": "Tile",
+      "repeat-x": "Tile horizontally",
+      "repeat-y": "Tile vertically"
+    },
+    "opacity": "Opacity",
+    "blur": "Blur",
+    "blurNone": "No blur",
+    "blurPx": "{{value}} px",
+    "veilTitle": "Readability veil",
+    "veilColor": "Veil color",
+    "veilColorTheme": "Theme background",
+    "veilColorCustom": "Custom color",
+    "veilHexLabel": "Veil hex color",
+    "veilStrength": "Veil strength",
+    "maxSize": "Maximum size (px)"
+  },
+  "veil": {
+    "ok": "Contrast looks good ({{ratio}}:1)",
+    "low": "Low contrast ({{ratio}}:1; minimum 4.5:1)",
+    "unachievable": "Current veil color cannot reach 4.5:1 on every variant. Use automatic adjust."
+  },
+  "errors": {
+    "empty": "The selected file is empty.",
+    "tooLarge": "Image exceeds the 10 MB limit.",
+    "svgUnsupported": "SVG files are not supported. Upload PNG, WebP or JPG.",
+    "animatedUnsupported": "Animated images are not supported. Upload a static image.",
+    "invalidFormat": "Unsupported format. Upload a valid PNG, WebP or JPG image.",
+    "dimensionsTooLarge": "Image exceeds the 4096 × 4096 pixel limit.",
+    "limitReached": "Theme asset limit reached (maximum 48 files or 36 MB total).",
+    "uploadFailed": "Could not upload the image. Please try again."
+  },
+  "inspector": {
+    "banner": "Click a part in the app or use arrow keys and Enter to pick. Esc cancels.",
+    "cancel": "Cancel",
+    "labelPrefix": "Part",
+    "noTarget": "Move the pointer over an editable part",
+    "parts": {
+      "app": "App background",
+      "sidebar": "Sidebar",
+      "header": "Header",
+      "composer": "Message composer",
+      "button": "Button",
+      "button-primary": "Primary button",
+      "icon-button": "Icon button",
+      "tab": "Tab",
+      "chip": "Chip",
+      "badge": "Badge",
+      "card": "Card",
+      "field": "Text field",
+      "modal": "Modal",
+      "popover": "Popover",
+      "bubble-user": "User bubble",
+      "bubble-assistant": "Assistant bubble",
+      "code-block": "Code block",
+      "tool-card": "Tool card"
+    }
+  }
 }

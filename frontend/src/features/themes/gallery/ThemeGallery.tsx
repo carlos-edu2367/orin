@@ -25,7 +25,8 @@ import {
 } from '../../../api/themes'
 import { useTheme } from '../../../app/ThemeContext'
 import { useI18n } from '../../../i18n'
-import { openThemeEditor } from '../editor/contract'
+import { openThemeEditor, subscribeThemeListChanged } from '../editor/contract'
+import { ThemeCssApprovalDialog } from '../css'
 import type { ThemeScope, ThemeVariantName } from '../engine/types'
 import { themeRuntimeStore } from '../runtime/store'
 import { ThemeCard } from './ThemeCard'
@@ -92,7 +93,12 @@ export function ThemeGallery({ client, fetchImpl, builtinSection }: ThemeGallery
   const importingRef = useRef(false)
   const [dragActive, setDragActive] = useState(false)
   const [importError, setImportError] = useState<ImportErrorState | null>(null)
-  const [pendingCssThemeName, setPendingCssThemeName] = useState<string | null>(null)
+  const [pendingCssTheme, setPendingCssTheme] = useState<{ id: string; name: string } | null>(null)
+  const [cssApprovalTarget, setCssApprovalTarget] = useState<{
+    id: string
+    name: string
+    trigger: HTMLElement | null
+  } | null>(null)
   const [conflictNotice, setConflictNotice] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [liveAnnouncement, setLiveAnnouncement] = useState('')
@@ -174,6 +180,13 @@ export function ThemeGallery({ client, fetchImpl, builtinSection }: ThemeGallery
       controller.abort()
     }
   }, [applyListFailure, applyListSuccess, client])
+
+  // Refresh the gallery when the editor publishes, saves a first draft, or discards changes.
+  useEffect(() => {
+    return subscribeThemeListChanged(() => {
+      void loadList()
+    })
+  }, [loadList])
 
   // Refresh the gallery when another window publishes a new theme revision.
   useEffect(() => {
@@ -483,7 +496,7 @@ export function ThemeGallery({ client, fetchImpl, builtinSection }: ThemeGallery
       setImporting(true)
       setBusyAction(true)
       setImportError(null)
-      setPendingCssThemeName(null)
+      setPendingCssTheme(null)
       setActionError(null)
       setConflictNotice(false)
       try {
@@ -491,7 +504,7 @@ export function ThemeGallery({ client, fetchImpl, builtinSection }: ThemeGallery
         if (!mountedRef.current) return
         await loadList()
         if (created.css === 'pending') {
-          setPendingCssThemeName(created.name)
+          setPendingCssTheme({ id: created.id, name: created.name })
         }
         announce(t('themeGallery.live.imported', { name: created.name }))
       } catch (error) {
@@ -806,7 +819,7 @@ export function ThemeGallery({ client, fetchImpl, builtinSection }: ThemeGallery
           </div>
         )}
 
-        {pendingCssThemeName && (
+        {pendingCssTheme && (
           <div
             className="theme-gallery__banner is-warn"
             role="status"
@@ -814,13 +827,27 @@ export function ThemeGallery({ client, fetchImpl, builtinSection }: ThemeGallery
           >
             <div className="theme-gallery__banner-copy">
               <strong>{t('themeGallery.import.pendingCssTitle')}</strong>
-              <p>{t('themeGallery.import.pendingCssDescription', { name: pendingCssThemeName })}</p>
+              <p>{t('themeGallery.import.pendingCssDescription', { name: pendingCssTheme.name })}</p>
             </div>
+            <button
+              type="button"
+              className="button button--secondary"
+              data-testid="theme-import-review-css"
+              onClick={(event) =>
+                setCssApprovalTarget({
+                  id: pendingCssTheme.id,
+                  name: pendingCssTheme.name,
+                  trigger: event.currentTarget,
+                })
+              }
+            >
+              {t('themeCss.approval.reviewAction')}
+            </button>
             <button
               type="button"
               className="icon-button"
               aria-label={t('themeGallery.actions.dismiss')}
-              onClick={() => setPendingCssThemeName(null)}
+              onClick={() => setPendingCssTheme(null)}
             >
               <svg width="14" height="14" viewBox="0 0 14 14" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
                 <path d="M3 3l8 8M11 3l-8 8" />
@@ -874,6 +901,9 @@ export function ThemeGallery({ client, fetchImpl, builtinSection }: ThemeGallery
                 onRequestRename={(item, trigger) => setRenameTarget({ theme: item, trigger })}
                 onExport={(item) => void handleExport(item)}
                 onRequestDelete={(item, trigger) => setDeleteTarget({ theme: item, trigger })}
+                onReviewCss={(item, trigger) =>
+                  setCssApprovalTarget({ id: item.id, name: item.name, trigger })
+                }
                 onRetryLocked={() => void loadList()}
               />
             ))}
@@ -904,6 +934,23 @@ export function ThemeGallery({ client, fetchImpl, builtinSection }: ThemeGallery
           returnFocusTo={renameTarget.trigger}
           onCancel={() => setRenameTarget(null)}
           onSubmit={(nextName) => void handleRenameSubmit(nextName)}
+        />
+      )}
+
+      {cssApprovalTarget && (
+        <ThemeCssApprovalDialog
+          client={client}
+          themeId={cssApprovalTarget.id}
+          themeName={cssApprovalTarget.name}
+          returnFocusTo={cssApprovalTarget.trigger}
+          onClose={() => setCssApprovalTarget(null)}
+          onApproved={(approved) => {
+            if (pendingCssTheme?.id === approved.id) {
+              setPendingCssTheme(null)
+            }
+            announce(t('themeCss.approval.approvedSuccess', { name: approved.name }))
+            void loadList()
+          }}
         />
       )}
     </div>

@@ -112,17 +112,51 @@ export type UpdateActiveThemesInput = {
   use_theme_layout?: boolean
 }
 
+export type ThemeCssSourceResponse = {
+  css: string
+  css_sha256: string | null
+}
+
 export type ThemeCssProblem = {
   path: string
   message: string
 }
 
+export type ThemeCssRemovedItem = {
+  line: number
+  snippet: string
+  reason: string
+  code: string
+}
+
+export type ThemeCssFilterTotals = {
+  rules_in: number
+  rules_out: number
+  declarations_in: number
+  declarations_out: number
+  removed: number
+  keyframes_in: number
+  keyframes_out: number
+}
+
+export type ThemeCssCheckInput =
+  | string
+  | {
+      css?: string
+      draft?: boolean
+    }
+
 export type ThemeCssCheckResponse = {
   ok: boolean
   css_sha256: string | null
+  source?: string
   warnings: string[]
   problems: ThemeCssProblem[]
   filtered_css?: string
+  affected_parts: string[]
+  removed: ThemeCssRemovedItem[]
+  referenced_assets: string[]
+  totals: ThemeCssFilterTotals
 }
 
 export type ThemeRawRequestOptions = {
@@ -409,6 +443,18 @@ export function parseActiveThemesResponse(value: unknown): ActiveThemesResponse 
   }
 }
 
+function parseNonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0
+}
+
+function parseCssSourceResponse(value: unknown): ThemeCssSourceResponse {
+  const data = asRecord(value)
+  return {
+    css: typeof data.css === 'string' ? data.css : '',
+    css_sha256: typeof data.css_sha256 === 'string' && data.css_sha256.length > 0 ? data.css_sha256 : null,
+  }
+}
+
 function parseCssCheckResponse(value: unknown): ThemeCssCheckResponse {
   const data = asRecord(value)
   const warnings = Array.isArray(data.warnings)
@@ -426,12 +472,50 @@ function parseCssCheckResponse(value: unknown): ThemeCssCheckResponse {
       }
     }
   }
+  const affectedParts = Array.isArray(data.affected_parts)
+    ? data.affected_parts.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : []
+  const removed: ThemeCssRemovedItem[] = []
+  if (Array.isArray(data.removed)) {
+    for (const entry of data.removed) {
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        const rec = entry as Record<string, unknown>
+        removed.push({
+          line: typeof rec.line === 'number' && Number.isFinite(rec.line) && rec.line >= 1 ? Math.floor(rec.line) : 1,
+          snippet: typeof rec.snippet === 'string' ? rec.snippet : '',
+          reason: typeof rec.reason === 'string' ? rec.reason : '',
+          code: typeof rec.code === 'string' ? rec.code : 'removed',
+        })
+      }
+    }
+  }
+  const referencedAssets = Array.isArray(data.referenced_assets)
+    ? data.referenced_assets.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : []
+  const rawTotals =
+    data.totals && typeof data.totals === 'object' && !Array.isArray(data.totals)
+      ? (data.totals as Record<string, unknown>)
+      : {}
+  const totals: ThemeCssFilterTotals = {
+    rules_in: parseNonNegativeInt(rawTotals.rules_in),
+    rules_out: parseNonNegativeInt(rawTotals.rules_out),
+    declarations_in: parseNonNegativeInt(rawTotals.declarations_in),
+    declarations_out: parseNonNegativeInt(rawTotals.declarations_out),
+    removed: parseNonNegativeInt(rawTotals.removed ?? removed.length),
+    keyframes_in: parseNonNegativeInt(rawTotals.keyframes_in),
+    keyframes_out: parseNonNegativeInt(rawTotals.keyframes_out),
+  }
   return {
     ok: data.ok === true,
     css_sha256: typeof data.css_sha256 === 'string' ? data.css_sha256 : null,
+    source: typeof data.source === 'string' ? data.source : undefined,
     warnings,
     problems,
     filtered_css: typeof data.filtered_css === 'string' ? data.filtered_css : undefined,
+    affected_parts: affectedParts,
+    removed,
+    referenced_assets: referencedAssets,
+    totals,
   }
 }
 
@@ -594,6 +678,36 @@ export function themeAssetUrl(client: ApiClient, themeId: string, assetName: str
   )
 }
 
+export async function getThemeCssSource(
+  client: ApiClient,
+  themeId: string,
+  options: ThemeRawRequestOptions = {},
+): Promise<ThemeCssSourceResponse> {
+  const path = `/v1/themes/${encodeSegment(themeId, 'themeId')}/css/source`
+  if (options.fetchImpl) {
+    const response = await rawFetch(client, path, {
+      method: 'GET',
+      accept: 'application/json',
+      signal: options.signal,
+      fetchImpl: options.fetchImpl,
+    })
+    if (!response.ok) {
+      throw await parseApiErrorResponse(response)
+    }
+    try {
+      return parseCssSourceResponse(await response.json())
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      throw invalidResponseError()
+    }
+  }
+  return client.request({
+    path,
+    signal: options.signal,
+    parse: parseCssSourceResponse,
+  })
+}
+
 export async function getThemeCss(
   client: ApiClient,
   themeId: string,
@@ -612,16 +726,31 @@ export async function getThemeCss(
   return response.text()
 }
 
+export function themeCssUrl(client: ApiClient, themeId: string, cssSha256?: string | null): string {
+  const basePath = `/v1/themes/${encodeSegment(themeId, 'themeId')}/css`
+  const trimmed = typeof cssSha256 === 'string' ? cssSha256.trim() : ''
+  return client.resolveUrl(basePath, trimmed.length > 0 ? { v: trimmed } : undefined)
+}
+
 export function checkThemeCss(
   client: ApiClient,
   themeId: string,
-  css: string,
+  input: ThemeCssCheckInput = {},
+  signal?: AbortSignal,
 ): Promise<ThemeCssCheckResponse> {
+  const body =
+    typeof input === 'string'
+      ? { css: input }
+      : {
+          ...(input.css !== undefined ? { css: input.css } : {}),
+          ...(input.draft !== undefined ? { draft: input.draft } : {}),
+        }
   return client.request({
     path: `/v1/themes/${encodeSegment(themeId, 'themeId')}/css/check`,
     method: 'POST',
     headers: mutationHeaders(),
-    body: { css },
+    body,
+    signal,
     parse: parseCssCheckResponse,
   })
 }
@@ -630,12 +759,14 @@ export function approveThemeCss(
   client: ApiClient,
   themeId: string,
   cssSha256: string,
+  signal?: AbortSignal,
 ): Promise<ThemeDetail> {
   return client.request({
     path: `/v1/themes/${encodeSegment(themeId, 'themeId')}/css/approve`,
     method: 'POST',
     headers: mutationHeaders(),
     body: { css_sha256: cssSha256 },
+    signal,
     parse: parseThemeDetail,
   })
 }

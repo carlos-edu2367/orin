@@ -395,11 +395,12 @@ export const PROTECTED_SURFACE_ENTRIES: readonly ProtectedSurfaceEntry[] = [
   {
     id: 'theme-css-approval-dialog',
     component: 'ThemeCssApprovalDialog',
-    file: null,
+    file: 'src/features/themes/css/ThemeCssApprovalDialog.tsx',
     category: 'session-and-system',
-    protectedElement: 'Custom CSS approval dialog (scheduled for Wave 4)',
+    protectedElement: '<ProtectedSurface as="div" role="dialog" className="session-dialog theme-css-approval__dialog"> with <OrinProtectedSeal />',
+    elements: 1,
     hasOrinSeal: true,
-    implemented: false,
+    implemented: true,
     wave: 4,
   },
 
@@ -725,6 +726,7 @@ export const APPROVAL_API_FUNCTIONS: readonly string[] = [
   'setPluginHooksEnabled',
   'setCodeModeSettings',
   'resumePipelineRun',
+  'approveThemeCss',
 ] as const
 
 /** API calls whose response carries a secret that the caller shows on screen once (password, code, link or token). */

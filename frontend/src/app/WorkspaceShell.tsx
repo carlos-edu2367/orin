@@ -18,6 +18,7 @@ import { PinnedSessionTabs } from '../features/sessions/PinnedSessionTabs'
 import { useSessionStore } from '../features/sessions/sessionStore'
 import { useI18n } from '../i18n'
 import { isKeyboardCaptureEvent } from '../features/keybindings/keyboardCapture'
+import { useCustomThemeState } from '../features/themes/customThemeStore'
 import { useTheme } from './ThemeContext'
 import {
   WorkspaceShellProvider,
@@ -87,6 +88,7 @@ function WorkspaceShellFrame({
   const navigate = useNavigate()
   const { primaryPulse } = usePulseLive()
   const { themeSidebarInitial } = useTheme()
+  const customTheme = useCustomThemeState()
   const { slots, setPortalHost, railCollapsed, toggleRail } = useWorkspaceShellContext()
   const [userSidebarChoice, setUserSidebarChoice] = useState<boolean | null>(() => readExplicitSidebarChoice())
   const prevContextRailRef = useRef(railCollapsed)
@@ -199,6 +201,20 @@ function WorkspaceShellFrame({
       </aside>
 
       <div className="workspace-shell__canvas">
+        {customTheme.active && (
+          <>
+            <div
+              className="orin-theme-sticker orin-theme-sticker--top-right"
+              data-testid="theme-sticker-top-right"
+              aria-hidden="true"
+            />
+            <div
+              className="orin-theme-sticker orin-theme-sticker--bottom-right"
+              data-testid="theme-sticker-bottom-right"
+              aria-hidden="true"
+            />
+          </>
+        )}
         <header className="canvas-header canvas-header--glass" data-testid="canvas-header">
           <div className="canvas-header__left" ref={handleLeftHostRef}>{effectiveHeaderLeft}</div>
           <div className="canvas-header__center" ref={handleCenterHostRef}>
