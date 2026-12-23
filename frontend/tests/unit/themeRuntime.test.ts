@@ -12,7 +12,14 @@ import {
   readCompiledCache,
   writeBootCache,
 } from '../../src/features/themes/runtime/cache'
-import { CUSTOM_THEME_STYLE_ID, applyThemeToDom } from '../../src/features/themes/runtime/dom'
+import {
+  CUSTOM_THEME_STYLE_ID,
+  THEME_SWITCHING_ATTR,
+  applyThemeToDom,
+  disconnectThemeDomObserver,
+  stripCustomThemeFromDom,
+} from '../../src/features/themes/runtime/dom'
+import * as compileThemeMod from '../../src/features/themes/engine/compileTheme'
 import {
   deactivateSafeMode,
   initSafeMode,
@@ -502,5 +509,91 @@ describe('ThemeRuntimeStore & DOM applier', () => {
       const fn = new Function('location', 'localStorage', 'document', bootScript)
       fn({ pathname: '/', search: '' }, blockedStorage, document)
     }).not.toThrow()
+  })
+
+  it('desliga transições com data-theme-switching apenas ao aplicar/trocar tema personalizado com UI montada, nunca sem tema', () => {
+    const rafQueue: Array<(time: number) => void> = []
+    const origRaf = window.requestAnimationFrame
+    const origCancelRaf = window.cancelAnimationFrame
+    window.requestAnimationFrame = vi.fn((cb: (time: number) => void) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    window.cancelAnimationFrame = vi.fn()
+
+    const rootDiv = document.createElement('div')
+    document.body.appendChild(rootDiv)
+
+    try {
+      const store = createThemeRuntimeStore({ subscribeGlobalSafeMode: false })
+      const prefs = { mode: 'dark' as const, accent: 'violet' as const, glassIntensity: 'standard' as const }
+
+      // Sem tema -> sem tema: nunca ativa data-theme-switching
+      applyThemeToDom(store.resolveForDisplay(prefs, true), prefs)
+      expect(document.documentElement.hasAttribute(THEME_SWITCHING_ATTR)).toBe(false)
+
+      // Entrando em tema personalizado com UI montada -> ativa data-theme-switching e limpa após 2 rAFs
+      store.setAuthenticatedUser('user-trans')
+      store.syncFromServer(
+        makeActiveResponse({
+          refs: { general: 'custom:cyber', chat: null, code: null, pulse: null },
+          themes: { 'custom:cyber': makeDetail('cyber', makeThemeDoc()) },
+        }),
+      )
+      applyThemeToDom(store.resolveForDisplay(prefs, true), prefs)
+      expect(document.documentElement.hasAttribute(THEME_SWITCHING_ATTR)).toBe(true)
+
+      // 1º rAF ainda mantém ativo durante a pintura; 2º rAF limpa
+      rafQueue.shift()?.(16)
+      expect(document.documentElement.hasAttribute(THEME_SWITCHING_ATTR)).toBe(true)
+      rafQueue.shift()?.(32)
+      expect(document.documentElement.hasAttribute(THEME_SWITCHING_ATTR)).toBe(false)
+
+      // Modo seguro remove imediatamente mesmo antes do 2º rAF
+      store.syncFromServer(
+        makeActiveResponse({
+          revision: 2,
+          refs: { general: 'custom:cyber2', chat: null, code: null, pulse: null },
+          themes: { 'custom:cyber2': makeDetail('cyber2', makeThemeDoc({ name: 'Cyber 2' }), 'etag_2') },
+        }),
+      )
+      applyThemeToDom(store.resolveForDisplay(prefs, true), prefs)
+      expect(document.documentElement.hasAttribute(THEME_SWITCHING_ATTR)).toBe(true)
+      stripCustomThemeFromDom('dark')
+      expect(document.documentElement.hasAttribute(THEME_SWITCHING_ATTR)).toBe(false)
+      store.dispose()
+    } finally {
+      disconnectThemeDomObserver()
+      rootDiv.remove()
+      window.requestAnimationFrame = origRaf
+      window.cancelAnimationFrame = origCancelRaf
+    }
+  })
+
+  it('compila o mesmo tema uma única vez para todos os 4 escopos ao alternar escopo e persistir cache', () => {
+    const spy = vi.spyOn(compileThemeMod, 'compileTheme')
+    const store = createThemeRuntimeStore({ subscribeGlobalSafeMode: false })
+    const prefs = { mode: 'dark' as const, accent: 'violet' as const, glassIntensity: 'standard' as const }
+    store.setAuthenticatedUser('user-memo')
+    store.syncFromServer(
+      makeActiveResponse({
+        refs: { general: 'custom:cyber', chat: null, code: null, pulse: null },
+        themes: { 'custom:cyber': makeDetail('cyber', makeThemeDoc(), 'etag_memo') },
+      }),
+    )
+
+    for (const sc of ['general', 'chat', 'code', 'pulse'] as const) {
+      store.setScope(sc)
+      const display = store.resolveForDisplay(prefs, true)
+      expect(display.kind).toBe('custom')
+      if (display.kind === 'custom') {
+        expect(display.attributes['data-theme-scope']).toBe(sc)
+      }
+      store.commitResolvedDisplay(display, prefs, true)
+    }
+
+    expect(spy).toHaveBeenCalledTimes(1)
+    spy.mockRestore()
+    store.dispose()
   })
 })

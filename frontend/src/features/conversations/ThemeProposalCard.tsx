@@ -727,7 +727,7 @@ function ThemeProposalCardInner({
       <div className="theme-proposal-card__actions">
         <button
           type="button"
-          className="button--secondary theme-proposal-card__btn"
+          className="button button--secondary theme-proposal-card__btn"
           disabled={deleted || loadingPreview || applying}
           data-testid="theme-proposal-preview-btn"
           aria-pressed={previewing}
@@ -755,7 +755,7 @@ function ThemeProposalCardInner({
         {!deleted && scopeOverride && (
           <button
             type="button"
-            className="button--secondary theme-proposal-card__btn"
+            className="button button--secondary theme-proposal-card__btn"
             disabled={applyingScope || applying}
             data-testid="theme-proposal-apply-scope-btn"
             onClick={() => void handleApplyCurrentScope()}
@@ -768,7 +768,7 @@ function ThemeProposalCardInner({
 
         <button
           type="button"
-          className="button--secondary theme-proposal-card__btn"
+          className="button button--secondary theme-proposal-card__btn"
           disabled={deleted || applying}
           data-testid="theme-proposal-edit-btn"
           onClick={handleEdit}

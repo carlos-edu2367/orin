@@ -71,6 +71,116 @@ export const EMPTY_COMPOSED_LAYOUT: ComposedThemeLayout = Object.freeze({
   composerWidth: null,
 })
 
+export type ShellLockMode = 'builtin' | 'custom'
+
+export interface ShellGeometry {
+  readonly lock: ShellLockMode | null
+  readonly css: string | null
+}
+
+export const EMPTY_SHELL_GEOMETRY: ShellGeometry = Object.freeze({
+  lock: null,
+  css: null,
+})
+
+const SHELL_LOCKED_PARTS = new Set([
+  'sidebar',
+  'header',
+  'button',
+  'button-primary',
+  'icon-button',
+  'chip',
+  'badge',
+  'tab',
+  'field',
+])
+
+const FONT_FACE_BLOCK_RE = /@font-face\s*\{[^}]*\}/g
+const CSS_VAR_DECL_RE = /^\s*(--orin-[a-z0-9-]+)\s*:\s*([^;]+);/gm
+const PART_GEOM_VAR_RE = /^--orin-part-([a-z-]+)-(border-width|border-style|frame)$/
+
+/**
+ * Extracts the measure-affecting CSS declarations (font stacks, `@font-face` blocks, global border
+ * width, and border-width/border-style/frame of shell parts) from a compiled `general` theme CSS
+ * string and emits a scoped `html[data-shell-lock="custom"]` block so the sidebar and header keep
+ * exact 0px-stable geometry when a mode overrides the active theme (Spec Section 8).
+ */
+export function extractShellGeometryCss(generalCompiledCss: string | null): string | null {
+  if (!generalCompiledCss) return null
+
+  const rootShellVars: string[] = []
+  const containerShellVars: string[] = []
+  const seenRoot = new Set<string>()
+  const seenContainer = new Set<string>()
+  CSS_VAR_DECL_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = CSS_VAR_DECL_RE.exec(generalCompiledCss)) !== null) {
+    const name = match[1]
+    const value = match[2].trim()
+    if (!value) continue
+
+    if (name === '--orin-font-sans') {
+      if (!seenContainer.has(name)) {
+        seenContainer.add(name)
+        containerShellVars.push(`  --orin-font-sans: ${value};`)
+      }
+      continue
+    }
+    if (name === '--orin-font-mono') {
+      if (!seenContainer.has(name)) {
+        seenContainer.add(name)
+        containerShellVars.push(`  --orin-font-mono: ${value};`)
+        containerShellVars.push(`  --mono: ${value};`)
+      }
+      continue
+    }
+    if (name === '--orin-border-w') {
+      if (!seenRoot.has('--orin-shell-border-w')) {
+        seenRoot.add('--orin-shell-border-w')
+        rootShellVars.push(`  --orin-shell-border-w: ${value};`)
+      }
+      if (!seenContainer.has(name)) {
+        seenContainer.add(name)
+        containerShellVars.push(`  --orin-border-w: ${value};`)
+      }
+      continue
+    }
+
+    const partMatch = PART_GEOM_VAR_RE.exec(name)
+    if (partMatch && SHELL_LOCKED_PARTS.has(partMatch[1])) {
+      if (partMatch[2] === 'frame' && (partMatch[1] === 'badge' || partMatch[1] === 'field')) {
+        continue
+      }
+      const target = `--orin-shell-part-${partMatch[1]}-${partMatch[2]}`
+      if (!seenRoot.has(target)) {
+        seenRoot.add(target)
+        rootShellVars.push(`  ${target}: ${value};`)
+      }
+    }
+  }
+
+  const fontFaces = generalCompiledCss.match(FONT_FACE_BLOCK_RE) ?? []
+  if (rootShellVars.length === 0 && containerShellVars.length === 0 && fontFaces.length === 0) {
+    return null
+  }
+
+  const parts: string[] = []
+  if (fontFaces.length > 0) {
+    parts.push(fontFaces.join('\n\n'))
+  }
+  if (rootShellVars.length > 0) {
+    parts.push(`html[data-shell-lock="custom"] {\n${rootShellVars.join('\n')}\n}`)
+  }
+  if (containerShellVars.length > 0) {
+    parts.push(
+      `html[data-shell-lock="custom"] .workspace-shell > .workspace-navigation,\n` +
+        `html[data-shell-lock="custom"] .canvas-header,\n` +
+        `html[data-shell-lock="custom"] .canvas-pinned-bar {\n${containerShellVars.join('\n')}\n}`,
+    )
+  }
+  return `${parts.join('\n\n')}\n`
+}
+
 export interface ComposeLayoutSources {
   readonly general?: ThemeLayout
   readonly currentScope?: ThemeLayout

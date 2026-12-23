@@ -4,13 +4,15 @@ import {
   LAYOUT_ATTR_ALLOWED_VALUES,
   LAYOUT_ATTR_NAMES,
   type ComposedThemeLayout,
+  type ShellLockMode,
 } from '../engine/layout'
 
 export const BOOT_CACHE_KEY = 'orin.theme.boot.v1'
 export const COMPILED_CACHE_KEY = 'orin.theme.compiled.v1'
-/** Increment when the Stage 2 compiled cache schema changes (v3 adds composed layout per scope). */
-export const COMPILED_CACHE_VERSION = 3
+/** Increment when the Stage 2 compiled cache schema changes (v4 adds shell geometry lock per scope). */
+export const COMPILED_CACHE_VERSION = 4
 export const MAX_CACHED_SCOPE_CSS_BYTES = 65_536
+const MAX_CACHED_SHELL_CSS_BYTES = 16_384
 
 const HEX6_RE = /^#[0-9a-fA-F]{6}$/
 const SAFE_THEME_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/
@@ -45,12 +47,16 @@ export type CachedCompiledCustomScope = {
   readonly hasDualVariants: boolean
   readonly layout: ComposedThemeLayout
   readonly approvedCssHref?: string | null
+  readonly shellLock?: ShellLockMode | null
+  readonly shellCss?: string | null
 }
 
 export type CachedCompiledBuiltinScope = {
   readonly kind: 'builtin'
   readonly builtinRefMode?: 'dark' | 'carbon' | 'midnight' | 'forest' | 'light' | 'system' | null
   readonly layout: ComposedThemeLayout
+  readonly shellLock?: ShellLockMode | null
+  readonly shellCss?: string | null
 }
 
 export type CachedCompiledScope = CachedCompiledCustomScope | CachedCompiledBuiltinScope
@@ -208,25 +214,47 @@ export function clearBootCache(): void {
   safeStorageRemove(BOOT_CACHE_KEY)
 }
 
+function validateCachedShellFields(rec: Record<string, unknown>): {
+  shellLock: ShellLockMode | null
+  shellCss: string | null
+} | null {
+  let shellLock: ShellLockMode | null = null
+  if (rec.shellLock === 'builtin' || rec.shellLock === 'custom') {
+    shellLock = rec.shellLock
+  } else if (rec.shellLock !== null && rec.shellLock !== undefined) {
+    return null
+  }
+  let shellCss: string | null = null
+  if (typeof rec.shellCss === 'string') {
+    if (byteLength(rec.shellCss) > MAX_CACHED_SHELL_CSS_BYTES) return null
+    shellCss = rec.shellCss
+  } else if (rec.shellCss !== null && rec.shellCss !== undefined) {
+    return null
+  }
+  return { shellLock, shellCss }
+}
+
 function validateCachedScope(value: unknown): CachedCompiledScope | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const rec = value as Record<string, unknown>
   const layout = validateCachedLayout(rec.layout)
   if (!layout) return null
+  const shell = validateCachedShellFields(rec)
+  if (!shell) return null
 
   if (rec.kind === 'builtin') {
     const rawMode = rec.builtinRefMode
-    if (rawMode === undefined || rawMode === null) {
-      return { kind: 'builtin', builtinRefMode: null, layout }
+    const builtinRefMode =
+      typeof rawMode === 'string' && VALID_BUILTIN_MODES.has(rawMode)
+        ? (rawMode as CachedCompiledBuiltinScope['builtinRefMode'])
+        : null
+    return {
+      kind: 'builtin',
+      builtinRefMode,
+      layout,
+      ...(shell.shellLock ? { shellLock: shell.shellLock } : {}),
+      ...(shell.shellCss ? { shellCss: shell.shellCss } : {}),
     }
-    if (typeof rawMode === 'string' && VALID_BUILTIN_MODES.has(rawMode)) {
-      return {
-        kind: 'builtin',
-        builtinRefMode: rawMode as CachedCompiledBuiltinScope['builtinRefMode'],
-        layout,
-      }
-    }
-    return { kind: 'builtin', builtinRefMode: null, layout }
   }
   if (rec.kind !== 'custom') return null
   if (typeof rec.ref !== 'string' || !SAFE_THEME_ID_RE.test(rec.ref)) return null
@@ -265,6 +293,8 @@ function validateCachedScope(value: unknown): CachedCompiledScope | null {
     hasDualVariants: rec.hasDualVariants === true,
     layout,
     ...(approvedCssHref ? { approvedCssHref } : {}),
+    ...(shell.shellLock ? { shellLock: shell.shellLock } : {}),
+    ...(shell.shellCss ? { shellCss: shell.shellCss } : {}),
   }
 }
 
@@ -326,11 +356,26 @@ export function writeCompiledCache(cache: ThemeCompiledCacheInput): void {
     const entry = cache.scopes[scope]
     if (!entry) continue
     const layout = entry.layout ?? EMPTY_COMPOSED_LAYOUT
+    const safeShellCss =
+      typeof entry.shellCss === 'string' && byteLength(entry.shellCss) <= MAX_CACHED_SHELL_CSS_BYTES
+        ? entry.shellCss
+        : null
     if (entry.kind === 'custom' && byteLength(entry.css) > MAX_CACHED_SCOPE_CSS_BYTES) {
-      filteredScopes[scope] = { kind: 'builtin', builtinRefMode: null, layout }
+      filteredScopes[scope] = {
+        kind: 'builtin',
+        builtinRefMode: null,
+        layout,
+        ...(entry.shellLock ? { shellLock: entry.shellLock } : {}),
+        ...(safeShellCss ? { shellCss: safeShellCss } : {}),
+      }
       continue
     }
-    filteredScopes[scope] = { ...entry, layout }
+    filteredScopes[scope] = {
+      ...entry,
+      layout,
+      ...(entry.shellLock ? { shellLock: entry.shellLock } : { shellLock: undefined }),
+      ...(safeShellCss ? { shellCss: safeShellCss } : { shellCss: undefined }),
+    }
   }
   const payload: ThemeCompiledCache = {
     v: COMPILED_CACHE_VERSION,

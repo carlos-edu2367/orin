@@ -169,7 +169,7 @@
   padding: 6px 5px;
   text-align: center;
   white-space: nowrap;
-  border-radius: var(--orin-r-8);
+  border-radius: var(--orin-part-tab-radius, var(--orin-r-8));
 }
 
 .theme-editor__body {

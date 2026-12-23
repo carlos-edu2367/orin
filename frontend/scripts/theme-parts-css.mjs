@@ -53,7 +53,7 @@ const PREFLIGHT_BORDER_COLOR = '#e5e7eb'
 /** O preflight declara a cor destes elementos com especificidade 0,0,1; a reserva precisa empatar para valer. */
 const CONTROLS = ':is(button, a, input, select, textarea)'
 /** Campos têm fundo próprio do navegador, que uma regra de autor apagaria. */
-const NOT_FIELD = ':where(:not(input, select, textarea))'
+const NOT_FIELD = ':not(input, select, textarea)'
 /** Quatro repetições: vence toda regra de componente e fica abaixo do CSS livre do tema. */
 const THEMED = 'html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]'
 
@@ -86,6 +86,7 @@ export const FOCUS_SUFFIXES = ['bg', 'color']
 const NESTABLE = ['card', 'tool-card']
 
 const list = (selectors) => selectors.join(',\n  ')
+const mapList = (selectors, wrap) => selectors.map(wrap).join(',\n')
 const rule = (selector, declarations) => `${selector} {\n${declarations.map((d) => `  ${d};`).join('\n')}\n}\n`
 
 export function buildThemePartsCss(contract) {
@@ -97,7 +98,9 @@ export function buildThemePartsCss(contract) {
     if (name === 'app') continue
     const selectors = [...new Set([...part.selectors, ...Object.values(part.variants).flatMap((variant) => variant.selectors)])]
     selectors.forEach((sel) => known.add(sel))
-    const all = `:where(\n  ${list(selectors)}\n)`
+    // Emite cada seletor individualmente para que o motor de estilo indexe por classe
+    // (evitando que `:where(a, b, ...)` ou `:is(a, b, ...)` caia no bucket universal).
+    const all = mapList(selectors, (sel) => `:where(${sel})`)
     const read = (suffix, fallback) => `var(--orin-part-${name}-${suffix}, ${fallback})`
     const has = (property) => part.properties.includes(property)
 
@@ -108,16 +111,16 @@ export function buildThemePartsCss(contract) {
     const shape = []
     if (has('radius')) shape.push(`border-radius: ${read('radius', '0px')}`)
     if (has('shadow')) shape.push(`box-shadow: ${read('shadow', 'none')}`)
-    if (shape.length > 0) blocks.push(rule(`:where(\n  ${list(outer)}\n)`, shape))
+    if (shape.length > 0) blocks.push(rule(mapList(outer, (sel) => `:where(${sel})`), shape))
 
-    if (has('background')) blocks.push(rule(`${all}${NOT_FIELD}`, [`background: ${read('bg', 'transparent')}`]))
-    if (has('background')) blocks.push(rule(`:is(button, a)${all}`, [`background: ${read('bg', 'transparent')}`]))
-    if (has('color')) blocks.push(rule(`${CONTROLS}${all}`, [`color: ${read('color', 'inherit')}`]))
+    if (has('background')) blocks.push(rule(mapList(selectors, (sel) => `:where(${sel}${NOT_FIELD})`), [`background: ${read('bg', 'transparent')}`]))
+    if (has('background')) blocks.push(rule(mapList(selectors, (sel) => `:is(button, a):where(${sel})`), [`background: ${read('bg', 'transparent')}`]))
+    if (has('color')) blocks.push(rule(mapList(selectors, (sel) => `${CONTROLS}:where(${sel})`), [`color: ${read('color', 'inherit')}`]))
 
     const borderless = selectors.filter((sel) => BORDERLESS_SELECTORS.includes(sel))
     if (has('border') && borderless.length > 0) {
       blocks.push(
-        rule(`:where(${borderless.join(', ')})`, [
+        rule(mapList(borderless, (sel) => `:where(${sel})`), [
           `border: ${read('border-width', '0px')} ${read('border-style', 'solid')} ${read('border-color', PREFLIGHT_BORDER_COLOR)}`,
         ]),
       )
@@ -125,7 +128,7 @@ export function buildThemePartsCss(contract) {
     if (has('frame')) {
       const original = part.preserved.filter((sel) => sel !== ':disabled')
       const preserved = original.length > 0 ? `:not(:where(${original.join(', ')}))` : ''
-      blocks.push(rule(`${THEMED} :is(\n  ${list(outer)}\n)${preserved}`, [`border-image: ${read('frame', 'none')}`]))
+      blocks.push(rule(mapList(outer, (sel) => `${THEMED} ${sel}${preserved}`), [`border-image: ${read('frame', 'none')}`]))
     }
 
     const suffixes = part.properties.flatMap((property) => STATE_SUFFIXES[property] ?? [])
@@ -133,10 +136,20 @@ export function buildThemePartsCss(contract) {
     const group = `:is(\n  ${list(selectors)}\n)`
     for (const state of PART_STATES[name] ?? []) {
       const { selector, sets } = STATE_RULES[state]
-      blocks.push(rule(`:where(html[data-custom-theme] ${group}${selector})`, sets.flatMap((target) => assign(target, `-${state}`))))
+      blocks.push(
+        rule(
+          mapList(selectors, (sel) => `:where(html[data-custom-theme] ${sel}${selector})`),
+          sets.flatMap((target) => assign(target, `-${state}`)),
+        ),
+      )
     }
     if (NESTABLE.includes(name)) {
-      blocks.push(rule(`:where(html[data-custom-theme] ${group}:hover ${group}:not(:hover))`, assign('', '-rest')))
+      blocks.push(
+        rule(
+          mapList(selectors, (sel) => `:where(html[data-custom-theme] ${group}:hover ${sel}:not(:hover))`),
+          assign('', '-rest'),
+        ),
+      )
     }
   }
   const unknown = BORDERLESS_SELECTORS.filter((sel) => !known.has(sel))

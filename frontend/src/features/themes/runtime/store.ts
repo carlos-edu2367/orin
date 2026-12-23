@@ -15,8 +15,11 @@ import {
 } from '../engine'
 import {
   EMPTY_COMPOSED_LAYOUT,
+  EMPTY_SHELL_GEOMETRY,
   composeLayout,
+  extractShellGeometryCss,
   type ComposedThemeLayout,
+  type ShellGeometry,
 } from '../engine/layout'
 import { getBuiltinWindowChrome, type BuiltinResolvedTheme } from './builtinChrome'
 import {
@@ -178,6 +181,7 @@ export class ThemeRuntimeStore {
   private readonly cssUrlResolver: ThemeCssUrlResolver
   private readonly listeners = new Set<() => void>()
   private readonly compiledMemo = new Map<string, CompiledTheme>()
+  private readonly shellCssMemo = new Map<string, string | null>()
   private readonly dismissedErrorKeys = new Set<string>()
   private userId: string | null = null
   private scope: ThemeScope = 'general'
@@ -373,6 +377,7 @@ export class ThemeRuntimeStore {
       this.lastAppliedRevision = -1
       this.errorNotice = null
       this.compiledMemo.clear()
+      this.shellCssMemo.clear()
       this.dismissedErrorKeys.clear()
       this.clearPreviewState()
     }
@@ -459,6 +464,7 @@ export class ThemeRuntimeStore {
     this.errorNotice = null
     this.lastPersistedCacheKey = null
     this.compiledMemo.clear()
+    this.shellCssMemo.clear()
     this.dismissedErrorKeys.clear()
     this.clearPreviewState()
     clearAllThemeCaches()
@@ -480,6 +486,7 @@ export class ThemeRuntimeStore {
     this.safeModeOverride = null
     this.lastPersistedCacheKey = null
     this.compiledMemo.clear()
+    this.shellCssMemo.clear()
     this.dismissedErrorKeys.clear()
     this.clearPreviewState()
     this.lastVariantPref = 'dark'
@@ -494,12 +501,21 @@ export class ThemeRuntimeStore {
     variant: ThemeVariantName,
     scope: ThemeScope,
   ): CompiledTheme {
-    const memoKey = `${ref}|${detail.etag}|${variant}|${scope}`
+    // Compiled CSS, chrome, terminal, and warnings depend only on (ref, etag, variant);
+    // `scope` affects only `attributes['data-theme-scope']`. Memoizing without `scope` avoids
+    // compiling the same theme up to 4x during scope switches and cache persistence.
+    const memoKey = `${ref}|${detail.etag}|${variant}`
     const cached = this.compiledMemo.get(memoKey)
     if (cached) {
       this.compiledMemo.delete(memoKey)
       this.compiledMemo.set(memoKey, cached)
-      return cached
+      if (cached.attributes['data-theme-scope'] === scope) {
+        return cached
+      }
+      return {
+        ...cached,
+        attributes: { ...cached.attributes, 'data-theme-scope': scope },
+      }
     }
 
     const compiled = compileTheme(detail.theme, variant, scope, {
@@ -516,6 +532,83 @@ export class ThemeRuntimeStore {
       this.compiledMemo.delete(oldest)
     }
     return compiled
+  }
+
+  private extractShellCssMemoized(memoKey: string, compiledCss: string): string | null {
+    if (this.shellCssMemo.has(memoKey)) {
+      return this.shellCssMemo.get(memoKey) ?? null
+    }
+    const extracted = extractShellGeometryCss(compiledCss)
+    this.shellCssMemo.set(memoKey, extracted)
+    while (this.shellCssMemo.size > MAX_COMPILED_MEMO) {
+      const oldest = this.shellCssMemo.keys().next().value
+      if (oldest === undefined) break
+      this.shellCssMemo.delete(oldest)
+    }
+    return extracted
+  }
+
+  private resolveGeneralCompiledForShell(
+    variantPref: ThemeVariantPreference,
+    systemDark: boolean,
+    activePreview: ThemePreview | null,
+  ): { ref: string; memoKey: string; compiled: CompiledTheme } | null {
+    if (activePreview && isScopeInPreview(activePreview, 'general')) {
+      try {
+        const variant =
+          activePreview.variant ?? resolveVariant(activePreview.theme, variantPref, systemDark)
+        const compiled = this.compilePreviewCached(activePreview, variant, 'general')
+        return {
+          ref: `preview:${activePreview.themeId}`,
+          memoKey: `preview:${activePreview.themeId}|${this.previewRevision}|${variant}`,
+          compiled,
+        }
+      } catch {
+        return null
+      }
+    }
+    if (!this.active) return null
+    const generalRef = this.active.refs.general ?? null
+    if (!generalRef || (!generalRef.startsWith('custom:') && !generalRef.startsWith('preset:'))) {
+      return null
+    }
+    if (this.active.missing.includes(generalRef)) return null
+    const detail = this.active.themes[generalRef]
+    if (!detail) return null
+    try {
+      const variant = resolveVariant(detail.theme, variantPref, systemDark)
+      const compiled = this.compileMemoized(generalRef, detail, variant, 'general')
+      return {
+        ref: generalRef,
+        memoKey: `${generalRef}|${detail.etag}|${variant}`,
+        compiled,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  private resolveShellGeometry(
+    currentKind: 'custom' | 'builtin',
+    currentRef: string | null,
+    variantPref: ThemeVariantPreference,
+    systemDark: boolean,
+    activePreview: ThemePreview | null,
+  ): ShellGeometry {
+    const general = this.resolveGeneralCompiledForShell(variantPref, systemDark, activePreview)
+    if (general) {
+      if (currentKind === 'custom' && currentRef === general.ref) {
+        return EMPTY_SHELL_GEOMETRY
+      }
+      return {
+        lock: 'custom',
+        css: this.extractShellCssMemoized(general.memoKey, general.compiled.css),
+      }
+    }
+    if (currentKind === 'custom') {
+      return { lock: 'builtin', css: null }
+    }
+    return EMPTY_SHELL_GEOMETRY
   }
 
   private compilePreviewCached(
@@ -643,27 +736,51 @@ export class ThemeRuntimeStore {
       const ref = this.active.refs[sc] ?? this.active.refs.general ?? null
       const composedLayout = this.resolveComposedLayout(sc, variantPref, systemDark, null)
       if (!ref) {
-        scopes[sc] = { kind: 'builtin', builtinRefMode: null, layout: composedLayout }
+        const shellGeom = this.resolveShellGeometry('builtin', null, variantPref, systemDark, null)
+        scopes[sc] = {
+          kind: 'builtin',
+          builtinRefMode: null,
+          layout: composedLayout,
+          ...(shellGeom.lock ? { shellLock: shellGeom.lock } : {}),
+          ...(shellGeom.css ? { shellCss: shellGeom.css } : {}),
+        }
         continue
       }
       if (ref.startsWith('builtin:')) {
         const rawMode = ref.slice('builtin:'.length)
+        const shellGeom = this.resolveShellGeometry('builtin', ref, variantPref, systemDark, null)
         scopes[sc] = {
           kind: 'builtin',
           builtinRefMode: VALID_BUILTIN_REF_MODES.has(rawMode)
             ? (rawMode as BuiltinThemePrefs['mode'])
             : null,
           layout: composedLayout,
+          ...(shellGeom.lock ? { shellLock: shellGeom.lock } : {}),
+          ...(shellGeom.css ? { shellCss: shellGeom.css } : {}),
         }
         continue
       }
       if (!ref.startsWith('custom:') && !ref.startsWith('preset:')) {
-        scopes[sc] = { kind: 'builtin', builtinRefMode: null, layout: composedLayout }
+        const shellGeom = this.resolveShellGeometry('builtin', null, variantPref, systemDark, null)
+        scopes[sc] = {
+          kind: 'builtin',
+          builtinRefMode: null,
+          layout: composedLayout,
+          ...(shellGeom.lock ? { shellLock: shellGeom.lock } : {}),
+          ...(shellGeom.css ? { shellCss: shellGeom.css } : {}),
+        }
         continue
       }
       const detail = this.active.themes[ref]
       if (!detail || this.active.missing.includes(ref)) {
-        scopes[sc] = { kind: 'builtin', builtinRefMode: null, layout: composedLayout }
+        const shellGeom = this.resolveShellGeometry('builtin', null, variantPref, systemDark, null)
+        scopes[sc] = {
+          kind: 'builtin',
+          builtinRefMode: null,
+          layout: composedLayout,
+          ...(shellGeom.lock ? { shellLock: shellGeom.lock } : {}),
+          ...(shellGeom.css ? { shellCss: shellGeom.css } : {}),
+        }
         continue
       }
       try {
@@ -671,6 +788,7 @@ export class ThemeRuntimeStore {
         const compiled = this.compileMemoized(ref, detail, variant, sc)
         hasAnyCompiledCustom = true
         const approvedCssHref = this.resolveApprovedCssHref(ref, detail)
+        const shellGeom = this.resolveShellGeometry('custom', ref, variantPref, systemDark, null)
         scopes[sc] = {
           kind: 'custom',
           ref,
@@ -684,6 +802,8 @@ export class ThemeRuntimeStore {
           hasDualVariants: hasDualVariantsInDetail(detail),
           layout: composedLayout,
           ...(approvedCssHref ? { approvedCssHref } : {}),
+          ...(shellGeom.lock ? { shellLock: shellGeom.lock } : {}),
+          ...(shellGeom.css ? { shellCss: shellGeom.css } : {}),
         }
         if ((BOOT_SCOPES as readonly string[]).includes(sc)) {
           bootScopes[sc as BootScopeName] = {
@@ -693,7 +813,14 @@ export class ThemeRuntimeStore {
         }
       } catch {
         // Broken themes are never written as custom to Stage 1/2 cache; mark scope explicitly builtin
-        scopes[sc] = { kind: 'builtin', builtinRefMode: null, layout: composedLayout }
+        const shellGeom = this.resolveShellGeometry('builtin', null, variantPref, systemDark, null)
+        scopes[sc] = {
+          kind: 'builtin',
+          builtinRefMode: null,
+          layout: composedLayout,
+          ...(shellGeom.lock ? { shellLock: shellGeom.lock } : {}),
+          ...(shellGeom.css ? { shellCss: shellGeom.css } : {}),
+        }
       }
     }
 
@@ -754,6 +881,13 @@ export class ThemeRuntimeStore {
           activePreview.variant ?? resolveVariant(activePreview.theme, variantPref, systemDark)
         const compiled = this.compilePreviewCached(activePreview, variant, this.scope)
         const layout = this.resolveComposedLayout(this.scope, variantPref, systemDark, activePreview)
+        const shellGeom = this.resolveShellGeometry(
+          'custom',
+          `preview:${activePreview.themeId}`,
+          variantPref,
+          systemDark,
+          activePreview,
+        )
         return {
           kind: 'custom',
           scope: this.scope,
@@ -769,6 +903,8 @@ export class ThemeRuntimeStore {
           hasDualVariants: hasDualVariantsInDocument(activePreview.theme),
           compiled,
           approvedCssHref: null,
+          shellLock: shellGeom.lock,
+          shellCss: shellGeom.css,
           isPreview: true,
         }
       } catch {
@@ -795,6 +931,8 @@ export class ThemeRuntimeStore {
           hasDualVariants: cachedScope.hasDualVariants,
           compiled: null,
           approvedCssHref: cachedScope.approvedCssHref ?? null,
+          shellLock: cachedScope.shellLock ?? null,
+          shellCss: cachedScope.shellCss ?? null,
         }
       }
       if (cachedScope?.kind === 'builtin') {
@@ -809,6 +947,8 @@ export class ThemeRuntimeStore {
           layout: cachedScope.layout,
           chrome: getBuiltinWindowChrome(mode),
           errorNotice: null,
+          shellLock: cachedScope.shellLock ?? null,
+          shellCss: cachedScope.shellCss ?? null,
         }
       }
     }
@@ -849,6 +989,7 @@ export class ThemeRuntimeStore {
     const composedLayout = this.resolveComposedLayout(this.scope, variantPref, systemDark, activePreview)
 
     if (!ref) {
+      const shellGeom = this.resolveShellGeometry('builtin', null, variantPref, systemDark, activePreview)
       return {
         kind: 'builtin',
         scope: this.scope,
@@ -857,6 +998,8 @@ export class ThemeRuntimeStore {
         layout: composedLayout,
         chrome: getBuiltinWindowChrome(fallbackBuiltin),
         errorNotice: null,
+        shellLock: shellGeom.lock,
+        shellCss: shellGeom.css,
         ...(activePreview ? { isPreview: true } : {}),
       }
     }
@@ -866,6 +1009,7 @@ export class ThemeRuntimeStore {
       const builtinMode: BuiltinResolvedTheme = VALID_BUILTIN_REF_MODES.has(rawMode)
         ? resolveBuiltinPrefMode(rawMode as BuiltinThemePrefs['mode'], systemDark)
         : fallbackBuiltin
+      const shellGeom = this.resolveShellGeometry('builtin', ref, variantPref, systemDark, activePreview)
       return {
         kind: 'builtin',
         scope: this.scope,
@@ -874,11 +1018,14 @@ export class ThemeRuntimeStore {
         layout: composedLayout,
         chrome: getBuiltinWindowChrome(builtinMode),
         errorNotice: null,
+        shellLock: shellGeom.lock,
+        shellCss: shellGeom.css,
         ...(activePreview ? { isPreview: true } : {}),
       }
     }
 
     if (!ref.startsWith('custom:') && !ref.startsWith('preset:')) {
+      const shellGeom = this.resolveShellGeometry('builtin', null, variantPref, systemDark, activePreview)
       return {
         kind: 'builtin',
         scope: this.scope,
@@ -887,6 +1034,8 @@ export class ThemeRuntimeStore {
         // A broken theme gives up only its own part: the sidebar and the header still follow the general theme
         layout: composedLayout,
         chrome: getBuiltinWindowChrome(fallbackBuiltin),
+        shellLock: shellGeom.lock,
+        shellCss: shellGeom.css,
         errorNotice: {
           key: `invalid:${ref}`,
           code: 'invalid',
@@ -898,6 +1047,7 @@ export class ThemeRuntimeStore {
 
     const detail = this.active.themes[ref]
     if (!detail || this.active.missing.includes(ref)) {
+      const shellGeom = this.resolveShellGeometry('builtin', null, variantPref, systemDark, activePreview)
       return {
         kind: 'builtin',
         scope: this.scope,
@@ -906,6 +1056,8 @@ export class ThemeRuntimeStore {
         // A broken theme gives up only its own part: the sidebar and the header still follow the general theme
         layout: composedLayout,
         chrome: getBuiltinWindowChrome(fallbackBuiltin),
+        shellLock: shellGeom.lock,
+        shellCss: shellGeom.css,
         errorNotice: {
           key: `missing:${ref}`,
           code: 'missing',
@@ -918,6 +1070,7 @@ export class ThemeRuntimeStore {
     try {
       const variant = resolveVariant(detail.theme, variantPref, systemDark)
       const compiled = this.compileMemoized(ref, detail, variant, this.scope)
+      const shellGeom = this.resolveShellGeometry('custom', ref, variantPref, systemDark, activePreview)
       return {
         kind: 'custom',
         scope: this.scope,
@@ -933,9 +1086,12 @@ export class ThemeRuntimeStore {
         hasDualVariants: hasDualVariantsInDetail(detail),
         compiled,
         approvedCssHref: activePreview ? null : this.resolveApprovedCssHref(ref, detail),
+        shellLock: shellGeom.lock,
+        shellCss: shellGeom.css,
         ...(activePreview ? { isPreview: true } : {}),
       }
     } catch (error) {
+      const shellGeom = this.resolveShellGeometry('builtin', null, variantPref, systemDark, activePreview)
       return {
         kind: 'builtin',
         scope: this.scope,
@@ -944,6 +1100,8 @@ export class ThemeRuntimeStore {
         // A broken theme gives up only its own part: the sidebar and the header still follow the general theme
         layout: composedLayout,
         chrome: getBuiltinWindowChrome(fallbackBuiltin),
+        shellLock: shellGeom.lock,
+        shellCss: shellGeom.css,
         errorNotice: {
           key: `compile:${ref}:${detail.etag}`,
           code: 'compile_failed',

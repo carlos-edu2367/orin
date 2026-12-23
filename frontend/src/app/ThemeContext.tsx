@@ -5,16 +5,19 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
+import { readBrowserSessionBootstrap } from '../api/browserSession'
 import { isKeyboardCaptureEvent } from '../features/keybindings/keyboardCapture'
 import type { ThemeScope } from '../features/themes/engine'
 import { getBuiltinWindowChrome } from '../features/themes/runtime/builtinChrome'
 import { readBootCacheEntry } from '../features/themes/runtime/cache'
-import { applyBootInlineStyles, applyThemeToDom } from '../features/themes/runtime/dom'
+import { applyBootInlineStyles, applyThemeToDom, type BuiltinThemePrefs, type ResolvedDisplayTheme } from '../features/themes/runtime/dom'
 import { deactivateSafeMode, initSafeMode, isSafeModeActive } from '../features/themes/runtime/safeMode'
+import { resolveScopeForPathname } from '../features/themes/runtime/scopeCache'
 import { themeRuntimeStore } from '../features/themes/runtime/store'
 
 export type ThemeMode = 'dark' | 'carbon' | 'midnight' | 'forest' | 'light' | 'system'
@@ -100,6 +103,12 @@ export type ChatComfortAttributes = {
   todoBarPlacement?: TodoBarPlacement
 }
 
+function setAttrIfChanged(el: Element, name: string, value: string): void {
+  if (el.getAttribute(name) !== value) {
+    el.setAttribute(name, value)
+  }
+}
+
 export function applyChatComfortAttributes(attrs?: ChatComfortAttributes): void {
   if (typeof document === 'undefined' || !document.documentElement) return
   const root = document.documentElement
@@ -109,11 +118,11 @@ export function applyChatComfortAttributes(attrs?: ChatComfortAttributes): void 
   const userMessageStyle = attrs?.userMessageStyle ?? readValid(USER_MESSAGE_STYLE_KEY, VALID_USER_MESSAGE_STYLES, DEFAULT_USER_MESSAGE_STYLE)
   const todoBarPlacement = attrs?.todoBarPlacement ?? readValid(TODO_BAR_PLACEMENT_KEY, VALID_TODO_BAR_PLACEMENTS, 'agent-map')
 
-  root.setAttribute('data-chat-width', chatWidth)
-  root.setAttribute('data-chat-font', chatFontSize)
-  root.setAttribute('data-chat-contrast', chatToolContrast)
-  root.setAttribute('data-user-message-style', userMessageStyle)
-  root.setAttribute('data-todo-bar-placement', todoBarPlacement)
+  setAttrIfChanged(root, 'data-chat-width', chatWidth)
+  setAttrIfChanged(root, 'data-chat-font', chatFontSize)
+  setAttrIfChanged(root, 'data-chat-contrast', chatToolContrast)
+  setAttrIfChanged(root, 'data-user-message-style', userMessageStyle)
+  setAttrIfChanged(root, 'data-todo-bar-placement', todoBarPlacement)
 }
 
 function applyBasePreferenceAttributes(
@@ -125,18 +134,18 @@ function applyBasePreferenceAttributes(
 ): void {
   if (typeof document !== 'undefined' && document.documentElement) {
     const root = document.documentElement
-    root.setAttribute('data-theme-preference', mode)
-    root.setAttribute('data-accent', accent)
-    root.setAttribute('data-ambient', ambient)
-    root.setAttribute('data-reduce-motion', reduceMotion ? 'true' : 'false')
-    root.setAttribute('data-glass', glassIntensity)
+    setAttrIfChanged(root, 'data-theme-preference', mode)
+    setAttrIfChanged(root, 'data-accent', accent)
+    setAttrIfChanged(root, 'data-ambient', ambient)
+    setAttrIfChanged(root, 'data-reduce-motion', reduceMotion ? 'true' : 'false')
+    setAttrIfChanged(root, 'data-glass', glassIntensity)
     if (!root.hasAttribute('data-window-active')) {
       root.setAttribute('data-window-active', 'true')
     }
     const hasDesktopBridge =
       typeof window !== 'undefined' && Boolean((window as { orinDesktop?: { isDesktop?: boolean } }).orinDesktop)
     if (hasDesktopBridge) {
-      root.setAttribute('data-desktop', 'true')
+      setAttrIfChanged(root, 'data-desktop', 'true')
     } else if (!root.hasAttribute('data-desktop')) {
       root.setAttribute('data-desktop', 'false')
     }
@@ -190,6 +199,28 @@ export function initThemeDom(): void {
 
   applyBasePreferenceAttributes(mode, accent, ambient, reduceMotion, glassIntensity)
   applyChatComfortAttributes()
+
+  // In confirmed local mode (loopback or host-injected CSRF, never server `session` mode),
+  // hydrate Stage 2 cache for `'local-user'` BEFORE React mounts the shell so the cached
+  // custom theme stylesheet is already in the DOM before the first computed style of any control.
+  if (!safeActive && typeof document !== 'undefined' && document.documentElement) {
+    const bootstrap = readBrowserSessionBootstrap(document)
+    if (bootstrap.status === 'loopback' || bootstrap.status === 'ready') {
+      const pathname = window.location?.pathname ?? '/'
+      themeRuntimeStore.setScope(resolveScopeForPathname(pathname, themeRuntimeStore.getSnapshot().scope))
+      themeRuntimeStore.setAuthenticatedUser('local-user')
+      const prefs: BuiltinThemePrefs = { mode, accent, glassIntensity }
+      const display = themeRuntimeStore.resolveForDisplay(prefs, resolveSystemTheme() === 'dark', pathname)
+      if (display.kind === 'custom') {
+        applyThemeToDom(display, prefs)
+        const themeChatWidth = mapComposerWidthToChatWidth(display.layout.composerWidth)
+        if (themeChatWidth) {
+          applyChatComfortAttributes({ chatWidth: themeChatWidth })
+        }
+        return
+      }
+    }
+  }
 
   // Preserve Stage 1 boot background/variant until the session confirms the user and Stage 2 / /active loads.
   const boot = !safeActive ? readBootCacheEntry(window.location?.pathname) : null
@@ -245,6 +276,68 @@ export type ThemeContextValue = {
   cycleMode: () => void
   cycleChatWidth: () => void
   exitSafeMode: () => void
+}
+
+type ThemeDomSyncProps = {
+  mode: ThemeMode
+  accent: ThemeAccent
+  ambient: ThemeAmbient
+  reduceMotion: boolean
+  glassIntensity: ThemeGlassIntensity
+  builtinPrefs: BuiltinThemePrefs
+  resolvedDisplay: ResolvedDisplayTheme
+  effectiveChatWidth: ChatWidth
+  chatFontSize: ChatFontSize
+  chatToolContrast: ChatToolContrast
+  userMessageStyle: UserMessageStyle
+  todoBarPlacement: TodoBarPlacement
+}
+
+/**
+ * Mounted as the FIRST child inside `ThemeContext.Provider` so its `useLayoutEffect` always runs
+ * BEFORE any descendant (`WorkspaceShell`, `Home`, `ConversationPane`) `useLayoutEffect` can
+ * trigger a style/layout calculation.
+ */
+function ThemeDomSync({
+  mode,
+  accent,
+  ambient,
+  reduceMotion,
+  glassIntensity,
+  builtinPrefs,
+  resolvedDisplay,
+  effectiveChatWidth,
+  chatFontSize,
+  chatToolContrast,
+  userMessageStyle,
+  todoBarPlacement,
+}: ThemeDomSyncProps) {
+  useLayoutEffect(() => {
+    applyBasePreferenceAttributes(mode, accent, ambient, reduceMotion, glassIntensity)
+    applyThemeToDom(resolvedDisplay, builtinPrefs)
+    applyChatComfortAttributes({
+      chatWidth: effectiveChatWidth,
+      chatFontSize,
+      chatToolContrast,
+      userMessageStyle,
+      todoBarPlacement,
+    })
+  }, [
+    mode,
+    accent,
+    ambient,
+    reduceMotion,
+    glassIntensity,
+    builtinPrefs,
+    resolvedDisplay,
+    effectiveChatWidth,
+    chatFontSize,
+    chatToolContrast,
+    userMessageStyle,
+    todoBarPlacement,
+  ])
+
+  return null
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null)
@@ -311,35 +404,61 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       : mapComposerWidthToChatWidth(resolvedDisplay.layout.composerWidth)
   const effectiveChatWidth: ChatWidth = themeChatWidthOverride ?? chatWidth
 
-  // Apply all theme attributes, custom stylesheet, protected store state, theme-color meta, and
-  // Desktop window chrome in a single synchronous layout pass (Spec Section 4 / Wave 2D).
-  // Commit error notices and Stage 1/2 cache writes outside render.
+  // Apply DOM updates synchronously the moment themeRuntimeStore emits (e.g. scope switch inside
+  // ThemeScopeBridge's useLayoutEffect or syncFromServer on Apply) so descendant layout effects
+  // like ConversationPane never measure layout under the outgoing theme before the new theme is applied.
+  const latestSyncRef = useRef({
+    builtinPrefs,
+    systemDark: systemTheme === 'dark',
+    chatWidth,
+    chatFontSize,
+    chatToolContrast,
+    userMessageStyle,
+    todoBarPlacement,
+  })
+
   useLayoutEffect(() => {
-    applyBasePreferenceAttributes(mode, accent, ambient, reduceMotion, glassIntensity)
-    applyThemeToDom(resolvedDisplay, builtinPrefs)
-    themeRuntimeStore.commitResolvedDisplay(resolvedDisplay, builtinPrefs, systemTheme === 'dark')
-    applyChatComfortAttributes({
-      chatWidth: effectiveChatWidth,
+    latestSyncRef.current = {
+      builtinPrefs,
+      systemDark: systemTheme === 'dark',
+      chatWidth,
       chatFontSize,
       chatToolContrast,
       userMessageStyle,
       todoBarPlacement,
-    })
+    }
   }, [
-    mode,
-    accent,
-    ambient,
-    reduceMotion,
-    glassIntensity,
     builtinPrefs,
     systemTheme,
-    resolvedDisplay,
-    effectiveChatWidth,
+    chatWidth,
     chatFontSize,
     chatToolContrast,
     userMessageStyle,
     todoBarPlacement,
   ])
+
+  useLayoutEffect(() => {
+    return themeRuntimeStore.subscribe(() => {
+      const cur = latestSyncRef.current
+      const display = themeRuntimeStore.resolveForDisplay(cur.builtinPrefs, cur.systemDark)
+      applyThemeToDom(display, cur.builtinPrefs)
+      const nextThemeChatWidth =
+        display.kind === 'pending' ? null : mapComposerWidthToChatWidth(display.layout.composerWidth)
+      applyChatComfortAttributes({
+        chatWidth: nextThemeChatWidth ?? cur.chatWidth,
+        chatFontSize: cur.chatFontSize,
+        chatToolContrast: cur.chatToolContrast,
+        userMessageStyle: cur.userMessageStyle,
+        todoBarPlacement: cur.todoBarPlacement,
+      })
+    })
+  }, [])
+
+  // Commit error notices and Stage 1/2 localStorage cache writes AFTER paint so theme switches
+  // never block the paint frame on serialization/storage I/O.
+  useEffect(() => {
+    themeRuntimeStore.commitResolvedDisplay(resolvedDisplay, builtinPrefs, systemTheme === 'dark')
+  }, [builtinPrefs, systemTheme, resolvedDisplay])
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined' || !document.documentElement) {
@@ -467,19 +586,27 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     writeStorage(SHOW_EFFORT_BOOST_KEY, validNext ? 'true' : 'false')
   }, [])
 
+  // Keep cycleMode identity stable across theme/scope switches so switching themes does not
+  // invalidate ThemeContextValue and re-render every `useTheme()` consumer in the app.
+  const cycleStateRef = useRef({ resolvedDisplay, resolvedTheme })
+  useLayoutEffect(() => {
+    cycleStateRef.current = { resolvedDisplay, resolvedTheme }
+  }, [resolvedDisplay, resolvedTheme])
+
   const cycleMode = useCallback(() => {
-    if (resolvedDisplay.kind === 'custom') {
-      if (!resolvedDisplay.hasDualVariants) {
+    const { resolvedDisplay: currentDisplay, resolvedTheme: currentResolved } = cycleStateRef.current
+    if (currentDisplay.kind === 'custom') {
+      if (!currentDisplay.hasDualVariants) {
         return
       }
-      setMode(resolvedDisplay.colorScheme === 'dark' ? 'light' : 'dark')
+      setMode(currentDisplay.colorScheme === 'dark' ? 'light' : 'dark')
       return
     }
     const order: readonly ResolvedTheme[] = ['dark', 'light', 'carbon']
-    const currentIdx = order.indexOf(resolvedTheme)
+    const currentIdx = order.indexOf(currentResolved)
     const next = order[(currentIdx + 1) % order.length]
     setMode(next)
-  }, [resolvedDisplay, resolvedTheme, setMode])
+  }, [setMode])
 
   const cycleChatWidth = useCallback(() => {
     const currentIdx = VALID_CHAT_WIDTHS.indexOf(chatWidth)
@@ -518,7 +645,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       userMessageStyle,
       todoBarPlacement,
       showEffortBoost,
-      activeScope: runtimeSnapshot.scope,
+      get activeScope() {
+        return themeRuntimeStore.getSnapshot().scope
+      },
       customThemeActive: resolvedDisplay.kind === 'custom',
       safeMode: runtimeSnapshot.safeMode,
       themeSidebarInitial,
@@ -551,7 +680,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       userMessageStyle,
       todoBarPlacement,
       showEffortBoost,
-      runtimeSnapshot.scope,
       runtimeSnapshot.safeMode,
       resolvedDisplay.kind,
       themeSidebarInitial,
@@ -573,7 +701,25 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     ],
   )
 
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
+  return (
+    <ThemeContext.Provider value={value}>
+      <ThemeDomSync
+        mode={mode}
+        accent={accent}
+        ambient={ambient}
+        reduceMotion={reduceMotion}
+        glassIntensity={glassIntensity}
+        builtinPrefs={builtinPrefs}
+        resolvedDisplay={resolvedDisplay}
+        effectiveChatWidth={effectiveChatWidth}
+        chatFontSize={chatFontSize}
+        chatToolContrast={chatToolContrast}
+        userMessageStyle={userMessageStyle}
+        todoBarPlacement={todoBarPlacement}
+      />
+      {children}
+    </ThemeContext.Provider>
+  )
 }
 
 export function useTheme(): ThemeContextValue {

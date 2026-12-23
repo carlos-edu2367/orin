@@ -9,7 +9,7 @@ import { WorkspaceShell } from '../../src/app/WorkspaceShell'
 import { PaneSplitter } from '../../src/features/conversations/PaneSplitter'
 import type { ThemePreview } from '../../src/features/themes/editor/contract'
 import * as compileThemeMod from '../../src/features/themes/engine/compileTheme'
-import { LAYOUT_ATTR_NAMES, composeLayout } from '../../src/features/themes/engine/layout'
+import { LAYOUT_ATTR_NAMES, composeLayout, extractShellGeometryCss } from '../../src/features/themes/engine/layout'
 import type { ThemeDocument, ThemeLayout } from '../../src/features/themes/engine/types'
 import {
   BOOT_CACHE_KEY,
@@ -20,6 +20,8 @@ import {
   readCompiledCache,
 } from '../../src/features/themes/runtime/cache'
 import {
+  SHELL_LOCK_ATTR,
+  SHELL_THEME_STYLE_ID,
   applyThemeToDom,
   disconnectThemeDomObserver,
   stripCustomThemeFromDom,
@@ -105,6 +107,7 @@ beforeEach(() => {
     document.documentElement.removeAttribute(attr.name)
   }
   document.getElementById('orin-custom-theme')?.remove()
+  document.getElementById(SHELL_THEME_STYLE_ID)?.remove()
 })
 
 afterEach(() => {
@@ -697,5 +700,147 @@ describe('ThemeContext composer.width, WorkspaceShell sidebar.initial, and PaneS
     expect(onChange).toHaveBeenLastCalledWith(340)
     fireEvent.pointerUp(splitter, { clientX: 580, pointerId: 1 })
     expect(onCommit).toHaveBeenLastCalledWith(340)
+  })
+})
+
+describe('Shell geometry lock across scopes (Criterion 4 / Spec Section 8)', () => {
+  it('extractShellGeometryCss keeps only measure-affecting vars and @font-face, never colors or radii', () => {
+    const sampleCss = [
+      '@font-face { font-family: "orin-theme-abc"; src: url("/v1/themes/a/assets/f.woff2") format("woff2"); }',
+      'html[data-custom-theme][data-custom-theme][data-custom-theme] {',
+      '  --orin-accent: #ff0088;',
+      '  --orin-border-w: 2px;',
+      '  --orin-font-sans: orin-theme-abc, sans-serif;',
+      '  --orin-font-mono: monospace;',
+      '  --orin-part-sidebar-border-width: 2px;',
+      '  --orin-part-sidebar-border-style: solid;',
+      '  --orin-part-sidebar-bg: #111111;',
+      '  --orin-part-button-frame: url("/a.png") 8 / 4px round;',
+      '  --orin-part-button-radius: 4px;',
+      '  --orin-part-card-border-width: 3px;',
+      '}',
+    ].join('\n')
+
+    const shellCss = extractShellGeometryCss(sampleCss)
+    expect(shellCss).not.toBeNull()
+    expect(shellCss).toContain('@font-face')
+    expect(shellCss).toContain('html[data-shell-lock="custom"]')
+    expect(shellCss).toContain('--orin-shell-border-w: 2px;')
+    expect(shellCss).toContain('--orin-border-w: 2px;')
+    expect(shellCss).toContain('--orin-font-sans: orin-theme-abc, sans-serif;')
+    expect(shellCss).toContain('--orin-font-mono: monospace;')
+    expect(shellCss).toContain('--mono: monospace;')
+    expect(shellCss).toContain('--orin-shell-part-sidebar-border-width: 2px;')
+    expect(shellCss).toContain('--orin-shell-part-sidebar-border-style: solid;')
+    expect(shellCss).toContain('--orin-shell-part-button-frame: url("/a.png") 8 / 4px round;')
+    // Colors, radii, and non-shell parts must NOT be locked
+    expect(shellCss).not.toContain('--orin-accent')
+    expect(shellCss).not.toContain('sidebar-bg')
+    expect(shellCss).not.toContain('button-radius')
+    expect(shellCss).not.toContain('card-border-width')
+  })
+
+  it('locks shell geometry to general across general=none/custom and mode=custom/builtin, persists in Stage 2 cache, and strips in safe mode', () => {
+    const genDoc: ThemeDocument = {
+      ...makeThemeDoc('General Thick'),
+      shape: { borderWidth: 2 },
+      parts: { sidebar: { border: { color: 'token:--orin-text-primary', width: 2, style: 'solid' } } },
+    }
+    const chatDoc: ThemeDocument = {
+      ...makeThemeDoc('Chat Thin', undefined, '#22c55e'),
+      shape: { borderWidth: 1 },
+      parts: { sidebar: { border: { color: 'token:--orin-accent', width: 1, style: 'solid' } } },
+    }
+    const genDetail = makeDetail('thm_gen_geom', genDoc, '1'.repeat(64))
+    const chatDetail = makeDetail('thm_chat_geom', chatDoc, '2'.repeat(64))
+
+    // Case 1: general=none, chat=custom -> general has no lock; chat locks to builtin
+    const store1 = createThemeRuntimeStore({ subscribeGlobalSafeMode: false })
+    store1.setAuthenticatedUser('user-geom-1')
+    store1.syncFromServer({
+      revision: 1,
+      use_theme_layout: true,
+      refs: { general: null, chat: 'custom:thm_chat_geom', code: null, pulse: null },
+      themes: { 'custom:thm_chat_geom': chatDetail },
+      missing: [],
+    })
+    store1.setScope('general')
+    const d1Gen = store1.resolveForDisplay(DEFAULT_PREFS, true)
+    expect(d1Gen.kind).toBe('builtin')
+    if (d1Gen.kind === 'builtin') expect(d1Gen.shellLock).toBeNull()
+    applyThemeToDom(d1Gen, DEFAULT_PREFS)
+    expect(document.documentElement.hasAttribute(SHELL_LOCK_ATTR)).toBe(false)
+
+    store1.setScope('chat')
+    const d1Chat = store1.resolveForDisplay(DEFAULT_PREFS, true)
+    expect(d1Chat.kind).toBe('custom')
+    if (d1Chat.kind === 'custom') {
+      expect(d1Chat.shellLock).toBe('builtin')
+      expect(d1Chat.shellCss).toBeNull()
+    }
+    applyThemeToDom(d1Chat, DEFAULT_PREFS)
+    expect(document.documentElement.getAttribute(SHELL_LOCK_ATTR)).toBe('builtin')
+    expect(document.getElementById(SHELL_THEME_STYLE_ID)).toBeNull()
+    store1.dispose()
+
+    // Case 2: general=custom (2px), chat=different custom (1px), code=builtin:dark
+    const store2 = createThemeRuntimeStore({ subscribeGlobalSafeMode: false })
+    store2.setAuthenticatedUser('user-geom-2')
+    store2.syncFromServer({
+      revision: 1,
+      use_theme_layout: true,
+      refs: { general: 'custom:thm_gen_geom', chat: 'custom:thm_chat_geom', code: 'builtin:dark', pulse: null },
+      themes: { 'custom:thm_gen_geom': genDetail, 'custom:thm_chat_geom': chatDetail },
+      missing: [],
+    })
+
+    // On general and pulse (inherits general): no shell lock needed
+    store2.setScope('general')
+    const d2Gen = store2.resolveForDisplay(DEFAULT_PREFS, true)
+    expect(d2Gen.kind === 'custom' && d2Gen.shellLock).toBeNull()
+    store2.setScope('pulse')
+    const d2Pulse = store2.resolveForDisplay(DEFAULT_PREFS, true)
+    expect(d2Pulse.kind === 'custom' && d2Pulse.shellLock).toBeNull()
+
+    // On chat (different custom): locks to general's 2px geometry
+    store2.setScope('chat')
+    const d2Chat = store2.resolveForDisplay(DEFAULT_PREFS, true)
+    expect(d2Chat.kind).toBe('custom')
+    if (d2Chat.kind === 'custom') {
+      expect(d2Chat.shellLock).toBe('custom')
+      expect(d2Chat.shellCss).toContain('--orin-shell-border-w: 2px;')
+      expect(d2Chat.shellCss).toContain('--orin-shell-part-sidebar-border-width: 2px;')
+    }
+    applyThemeToDom(d2Chat, DEFAULT_PREFS)
+    expect(document.documentElement.getAttribute(SHELL_LOCK_ATTR)).toBe('custom')
+    expect(document.getElementById(SHELL_THEME_STYLE_ID)?.textContent).toContain('--orin-shell-border-w: 2px;')
+    // orin-custom-theme MUST remain the last element in <head>
+    expect(document.head.lastElementChild?.id).toBe('orin-custom-theme')
+
+    // On code (builtin:dark): still locks shell geometry to general's 2px
+    store2.setScope('code')
+    const d2Code = store2.resolveForDisplay(DEFAULT_PREFS, true)
+    expect(d2Code.kind).toBe('builtin')
+    if (d2Code.kind === 'builtin') {
+      expect(d2Code.shellLock).toBe('custom')
+      expect(d2Code.shellCss).toContain('--orin-shell-border-w: 2px;')
+    }
+    applyThemeToDom(d2Code, DEFAULT_PREFS)
+    expect(document.documentElement.getAttribute(SHELL_LOCK_ATTR)).toBe('custom')
+    expect(document.getElementById(SHELL_THEME_STYLE_ID)?.textContent).toContain('--orin-shell-border-w: 2px;')
+
+    // Stage 2 cache v4 round-trip preserves shellLock and shellCss
+    store2.commitResolvedDisplay(d2Code, DEFAULT_PREFS, true)
+    const cached = readCompiledCache('user-geom-2')
+    expect(cached?.v).toBe(COMPILED_CACHE_VERSION)
+    expect(cached?.scopes.chat?.shellLock).toBe('custom')
+    expect(cached?.scopes.code?.shellLock).toBe('custom')
+    expect(cached?.scopes.code?.shellCss).toContain('--orin-shell-border-w: 2px;')
+
+    // Safe mode strips both data-shell-lock and <style id="orin-theme-shell">
+    stripCustomThemeFromDom('dark')
+    expect(document.documentElement.hasAttribute(SHELL_LOCK_ATTR)).toBe(false)
+    expect(document.getElementById(SHELL_THEME_STYLE_ID)).toBeNull()
+    store2.dispose()
   })
 })

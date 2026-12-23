@@ -10,6 +10,7 @@ import { ChangePasswordPage } from '../features/auth/ChangePasswordPage'
 import { LoginPage } from '../features/auth/LoginPage'
 import { SetupPage } from '../features/auth/SetupPage'
 import { afterOnboarding } from '../features/onboarding/destination'
+import { resolveScopeForPathname } from '../features/themes/runtime/scopeCache'
 import { themeRuntimeStore } from '../features/themes/runtime/store'
 import { useI18n } from '../i18n'
 import { SessionContext, type SessionContextValue } from './useSession'
@@ -49,6 +50,13 @@ function ServerSessionGate({ children, client: providedClient }: { children: Rea
 
   const apply = useCallback((next: GateState) => {
     setSessionCsrf(next.status === 'ready' ? next.session.csrfToken ?? undefined : undefined)
+    if (next.status === 'ready' && !next.session.user.mustChangePassword) {
+      // Hydrate Stage 2 compiled cache for the confirmed user before the shell mounts.
+      const pathname = typeof window !== 'undefined' ? window.location.pathname : '/'
+      const nextScope = resolveScopeForPathname(pathname, themeRuntimeStore.getSnapshot().scope)
+      themeRuntimeStore.setScope(nextScope)
+      themeRuntimeStore.setAuthenticatedUser(next.session.user.userId)
+    }
     setState(next)
   }, [])
   const accept = useCallback((session: SessionState) => apply({ status: 'ready', session }), [apply])

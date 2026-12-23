@@ -9,6 +9,7 @@ import {
   updateThemeDraft,
   uploadThemeAsset,
   type ThemeDetail,
+  type ThemeDraft,
   type UpdateThemeDraftInput,
 } from '../../../api/themes'
 import type { ThemeAssetInfo, ThemeAssets, ThemeDocument } from '../engine/types'
@@ -20,9 +21,61 @@ import {
 } from './contract'
 
 export const DEFAULT_DRAFT_DEBOUNCE_MS = 500
+export const DEFAULT_DRAFT_REQUEST_TIMEOUT_MS = 30_000
 export const MAX_UNDO_STEPS = 50
 
 const ASSET_SHA_RE = /^([0-9a-f]{64})\./i
+
+// Tracks pending publish/save work left behind by disposed stores per client+themeId
+// so reopening the same theme waits for those writes before loading (WeakMap prevents cross-test leaks).
+const pendingDisposedWorkByClient = new WeakMap<ApiClient, Map<string, Promise<void>>>()
+
+function registerDisposedWork(client: ApiClient, themeId: string, work: Promise<void>): Promise<void> {
+  let byTheme = pendingDisposedWorkByClient.get(client)
+  if (!byTheme) {
+    byTheme = new Map<string, Promise<void>>()
+    pendingDisposedWorkByClient.set(client, byTheme)
+  }
+  const prev = byTheme.get(themeId)
+  const settledWork = work.then(
+    () => undefined,
+    () => undefined,
+  )
+  const combined = prev ? Promise.all([prev, settledWork]).then(() => undefined) : settledWork
+  const tracked = combined.finally(() => {
+    if (byTheme.get(themeId) === tracked) {
+      byTheme.delete(themeId)
+    }
+  })
+  byTheme.set(themeId, tracked)
+  return tracked
+}
+
+async function waitForDisposedWork(
+  client: ApiClient,
+  themeId: string,
+  ignorePromise: Promise<void> | null,
+  signal: AbortSignal,
+): Promise<void> {
+  for (let guard = 0; guard < 8; guard += 1) {
+    if (signal.aborted) {
+      throw new DOMException('The request was aborted', 'AbortError')
+    }
+    const pending = pendingDisposedWorkByClient.get(client)?.get(themeId)
+    if (!pending || pending === ignorePromise) return
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        reject(new DOMException('The request was aborted', 'AbortError'))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      void pending.finally(() => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      })
+    })
+    if (pendingDisposedWorkByClient.get(client)?.get(themeId) === pending) return
+  }
+}
 
 type HistoryEntry = {
   readonly theme: ThemeDocument
@@ -35,6 +88,7 @@ type UpdateThemeDraftPayload = UpdateThemeDraftInput & {
 
 export interface CreateThemeDraftStoreOptions {
   readonly debounceMs?: number
+  readonly requestTimeoutMs?: number
   readonly fetchImpl?: typeof fetch
   readonly onPublished?: (detail: ThemeDetail) => void
 }
@@ -55,6 +109,45 @@ function cloneTheme(doc: ThemeDocument): ThemeDocument {
     return structuredClone(doc)
   }
   return JSON.parse(JSON.stringify(doc)) as ThemeDocument
+}
+
+function deepEqualJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return false
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqualJson(a[i], b[i])) return false
+    }
+    return true
+  }
+  const objA = a as Record<string, unknown>
+  const objB = b as Record<string, unknown>
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined)
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, key) || objB[key] === undefined) {
+      return false
+    }
+    if (!deepEqualJson(objA[key], objB[key])) return false
+  }
+  return true
+}
+
+function draftMatchesPayload(
+  serverDraft: ThemeDraft,
+  payloadTheme: ThemeDocument,
+  sentCss: boolean,
+  payloadCss: string,
+  baseEtag: string | null,
+): boolean {
+  if (!deepEqualJson(serverDraft.theme, payloadTheme)) return false
+  if (sentCss && serverDraft.css !== payloadCss) return false
+  if (baseEtag && serverDraft.base_etag !== baseEtag) return false
+  return true
 }
 
 function isAbortError(error: unknown): boolean {
@@ -97,6 +190,7 @@ export function createThemeDraftStore(
   options: CreateThemeDraftStoreOptions = {},
 ): ThemeDraftStoreController {
   const debounceMs = options.debounceMs ?? DEFAULT_DRAFT_DEBOUNCE_MS
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_DRAFT_REQUEST_TIMEOUT_MS
   const fetchImpl = options.fetchImpl
 
   const listeners = new Set<() => void>()
@@ -128,7 +222,16 @@ export function createThemeDraftStore(
   let pendingSave = false
   let inFlightSave: Promise<void> | null = null
   let inFlightPublish: Promise<void> | null = null
+  let activePublish: Promise<void> | null = null
+  let ownHandoff: Promise<void> | null = null
   let lastSaveError: unknown = null
+  let lastTimedOutPut: {
+    theme: ThemeDocument
+    css: string
+    sentCss: boolean
+    cssRevision: number
+    baseEtag: string | null
+  } | null = null
 
   let cachedSnapshot: ThemeDraftSnapshot | null = null
 
@@ -178,6 +281,9 @@ export function createThemeDraftStore(
     emit()
 
     try {
+      await waitForDisposedWork(client, themeId, ownHandoff, controller.signal)
+      if (disposed || myGen !== opGeneration) return
+
       const detail = await getTheme(client, themeId, controller.signal)
       if (disposed || myGen !== opGeneration) return
 
@@ -192,6 +298,7 @@ export function createThemeDraftStore(
         pendingSave = false
         pendingBaseEtag = null
         lastSaveError = null
+        lastTimedOutPut = null
         resetHistory()
         status = 'error'
         errorCode = 'draft_corrupted'
@@ -274,6 +381,7 @@ export function createThemeDraftStore(
       pendingSave = false
       pendingBaseEtag = null
       lastSaveError = null
+      lastTimedOutPut = null
       cssRevision = 0
       syncedCssRevision = 0
       resetHistory()
@@ -344,10 +452,12 @@ export function createThemeDraftStore(
             themeId,
             payload,
             etagToSend,
+            { timeoutMs: requestTimeoutMs },
           )
           if (myGen !== opGeneration) return
 
           currentEtag = saved.etag
+          lastTimedOutPut = null
           if (shouldSendCss) {
             syncedCssRevision = Math.max(syncedCssRevision, capturedCssRevision)
           }
@@ -361,6 +471,79 @@ export function createThemeDraftStore(
           }
         } catch (error) {
           if (myGen !== opGeneration) return
+
+          if (error instanceof ApiError && error.code === 'request_timeout') {
+            try {
+              const serverDraft = await getThemeDraft(client, themeId)
+              if (myGen !== opGeneration) return
+              if (draftMatchesPayload(serverDraft, payloadTheme, shouldSendCss, payloadCss, baseEtagToSend)) {
+                currentEtag = serverDraft.etag
+                if (shouldSendCss) {
+                  syncedCssRevision = Math.max(syncedCssRevision, capturedCssRevision)
+                }
+                const hadDraftBefore = hasServerDraft
+                hasServerDraft = true
+                lastSaveError = null
+                lastTimedOutPut = null
+                if (!disposed) {
+                  assets = { ...assets, ...serverDraft.assets }
+                  if (!hadDraftBefore) {
+                    notifyThemeListChanged()
+                  }
+                }
+                continue
+              }
+            } catch {
+              // Probe failed or no draft yet; keep timed-out payload so a retry 409 can still reconcile.
+            }
+            lastTimedOutPut = {
+              theme: payloadTheme,
+              css: payloadCss,
+              sentCss: shouldSendCss,
+              cssRevision: capturedCssRevision,
+              baseEtag: baseEtagToSend,
+            }
+          } else if (error instanceof ApiError && error.status === 409 && lastTimedOutPut !== null) {
+            const timedOut = lastTimedOutPut
+            lastTimedOutPut = null
+            try {
+              const serverDraft = await getThemeDraft(client, themeId)
+              if (myGen !== opGeneration) return
+              if (
+                draftMatchesPayload(
+                  serverDraft,
+                  timedOut.theme,
+                  timedOut.sentCss,
+                  timedOut.css,
+                  timedOut.baseEtag,
+                )
+              ) {
+                currentEtag = serverDraft.etag
+                if (timedOut.sentCss) {
+                  syncedCssRevision = Math.max(syncedCssRevision, timedOut.cssRevision)
+                }
+                const hadDraftBefore = hasServerDraft
+                hasServerDraft = true
+                lastSaveError = null
+                if (!disposed) {
+                  assets = { ...assets, ...serverDraft.assets }
+                  if (!hadDraftBefore) {
+                    notifyThemeListChanged()
+                  }
+                }
+                if (!draftMatchesPayload(serverDraft, payloadTheme, shouldSendCss, payloadCss, baseEtagToSend)) {
+                  pendingSave = true
+                  if (baseEtagToSend && !pendingBaseEtag) {
+                    pendingBaseEtag = baseEtagToSend
+                  }
+                }
+                continue
+              }
+            } catch {
+              // Fall through to standard 409 conflict handling.
+            }
+          }
+
           lastSaveError = error
           pendingSave = true
           if (baseEtagToSend && !pendingBaseEtag) {
@@ -528,28 +711,38 @@ export function createThemeDraftStore(
     return { sha256, info }
   }
 
-  async function flush(): Promise<void> {
-    if (disposed) return
+  async function flushInternal(
+    opts: { ignoreDisposed?: boolean; expectedGen?: number; awaitActivePublish?: boolean } = {},
+  ): Promise<void> {
+    const ignoreDisposed = opts.ignoreDisposed ?? false
+    const expectedGen = opts.expectedGen
+    const awaitActivePublish = opts.awaitActivePublish ?? true
+    const getPub = () => (awaitActivePublish ? (activePublish ?? inFlightPublish) : inFlightPublish)
+
+    if (!ignoreDisposed && disposed) return
     clearSaveTimer()
-    if (!inFlightPublish && status === 'conflict') {
+    if (!getPub() && status === 'conflict') {
       throw new ApiError({ status: 409, code: 'theme_conflict', serverMessage: 'Draft conflict' })
     }
-    if (!inFlightPublish && errorCode === 'theme_deleted') {
+    if (!getPub() && errorCode === 'theme_deleted') {
       throw new ApiError({ status: 404, code: 'theme_not_found', serverMessage: 'Theme deleted' })
     }
-    if (!inFlightPublish && !inFlightSave && !pendingSave && lastSaveError) {
+    if (!getPub() && !inFlightSave && !pendingSave && lastSaveError) {
       throw lastSaveError
     }
-    while (inFlightPublish || inFlightSave || pendingSave) {
-      if (inFlightPublish) {
+    while (getPub() || inFlightSave || pendingSave) {
+      if (expectedGen !== undefined && expectedGen !== opGeneration) return
+      const pub = getPub()
+      if (pub) {
         try {
-          await inFlightPublish
+          await pub
         } catch {
           // Publish errors are surfaced to the publish() caller; inspect updated state below.
         }
         clearSaveTimer()
       }
-      if (disposed) return
+      if (!ignoreDisposed && disposed) return
+      if (expectedGen !== undefined && expectedGen !== opGeneration) return
       if (status === 'conflict') {
         throw new ApiError({ status: 409, code: 'theme_conflict', serverMessage: 'Draft conflict' })
       }
@@ -571,6 +764,10 @@ export function createThemeDraftStore(
     }
   }
 
+  async function flush(): Promise<void> {
+    await flushInternal({ awaitActivePublish: true })
+  }
+
   async function retrySave(): Promise<void> {
     if (disposed || !theme) return
     lastSaveError = null
@@ -586,9 +783,10 @@ export function createThemeDraftStore(
   async function overwriteConflict(): Promise<void> {
     if (disposed || !theme) return
     clearSaveTimer()
-    if (inFlightPublish) {
+    const pendingPub = activePublish ?? inFlightPublish
+    if (pendingPub) {
       try {
-        await inFlightPublish
+        await pendingPub
       } catch {
         // Proceed with conflict overwrite after in-flight publish finishes.
       }
@@ -615,6 +813,7 @@ export function createThemeDraftStore(
       errorCode = null
       pendingSave = true
       lastSaveError = null
+      lastTimedOutPut = null
       emit()
       await flush()
     } catch (error) {
@@ -629,131 +828,226 @@ export function createThemeDraftStore(
 
   async function publish(): Promise<void> {
     if (disposed || !theme) return
-    if (inFlightPublish) {
-      await inFlightPublish
+    if (activePublish) {
+      await activePublish
       return
     }
-    // Always flush pending edits before publishing
-    await flush()
-    if (disposed || !theme) return
-    if (inFlightPublish) {
-      await inFlightPublish
-      return
-    }
-
-    if (!hasServerDraft) {
-      if (!dirty) return
-      // Ensure a draft exists on the server if dirty is set without a server draft
-      pendingSave = true
-      await flush()
-      if (disposed || !theme) return
-      if (inFlightPublish) {
-        await inFlightPublish
-        return
-      }
-    }
-
-    if (!currentEtag) return
     const myGen = opGeneration
-    const publishEtag = currentEtag
-    const publishedRevision = revision
-    const publishedCssRevision = cssRevision
-    status = 'saving'
-    errorCode = null
-    emit()
+    let outerSettled = false
 
-    let flushAfterPublish = false
-    let rescheduleAfterPublish = false
-    let preserveErrorStatus = false
-    let settled = false
+    const runFullPublish = async (): Promise<void> => {
+      // Always flush pending edits before publishing, and keep going even if dispose() runs mid-flush.
+      await flushInternal({ ignoreDisposed: true, expectedGen: myGen, awaitActivePublish: false })
+      if (!theme || myGen !== opGeneration) return
 
-    const runPublish = async (): Promise<void> => {
-      try {
-        const published = await publishThemeDraft(client, themeId, publishEtag)
-        if (myGen !== opGeneration) return
+      if (!hasServerDraft) {
+        if (!dirty) return
+        // Ensure a draft exists on the server if dirty is set without a server draft
+        pendingSave = true
+        await flushInternal({ ignoreDisposed: true, expectedGen: myGen, awaitActivePublish: false })
+        if (!theme || myGen !== opGeneration) return
+      }
 
-        currentEtag = published.etag
-        hasServerDraft = false
-        syncedCssRevision = publishedCssRevision
-        lastSaveError = null
+      if (!currentEtag) return
+      const publishEtag = currentEtag
+      const publishedRevision = revision
+      const publishedCssRevision = cssRevision
+      if (!disposed) {
+        status = 'saving'
+        errorCode = null
+        emit()
+      }
 
-        if (disposed) {
-          if ((revision !== publishedRevision || pendingSave) && theme !== null) {
+      let flushAfterPublish = false
+      let rescheduleAfterPublish = false
+      let preserveErrorStatus = false
+      let settled = false
+
+      const runPublish = async (): Promise<void> => {
+        try {
+          const published = await publishThemeDraft(client, themeId, publishEtag, {
+            timeoutMs: requestTimeoutMs,
+          })
+          if (myGen !== opGeneration) return
+
+          currentEtag = published.etag
+          hasServerDraft = false
+          syncedCssRevision = publishedCssRevision
+          lastSaveError = null
+          lastTimedOutPut = null
+
+          if (disposed) {
+            if ((revision !== publishedRevision || pendingSave) && theme !== null) {
+              dirty = true
+              pendingSave = true
+              flushAfterPublish = true
+            }
+            notifyThemeListChanged()
+            return
+          }
+
+          if (revision === publishedRevision) {
+            theme = cloneTheme(published.theme)
+            assets = { ...published.assets }
+            dirty = false
+            pendingSave = false
+            status = 'ready'
+            errorCode = null
+            emit()
+          } else {
+            // An edit arrived while publish was in flight: preserve local edits, stay dirty, and save with the new ETag.
+            assets = { ...published.assets, ...assets }
             dirty = true
             pendingSave = true
-            flushAfterPublish = true
+            status = 'saving'
+            errorCode = null
+            emit()
+            rescheduleAfterPublish = true
           }
+
           notifyThemeListChanged()
-          return
-        }
+          options.onPublished?.(published)
+        } catch (error) {
+          if (myGen !== opGeneration) return
+          let effectiveError: unknown = error
+          if (error instanceof ApiError && error.status === 404) {
+            try {
+              const detail = await getTheme(client, themeId)
+              if (myGen !== opGeneration) return
+              if (!detail.has_draft && detail.draft === null) {
+                let publishedCss = ''
+                if (detail.css !== 'none') {
+                  try {
+                    const source = await getThemeCssSource(client, themeId)
+                    if (myGen !== opGeneration) return
+                    publishedCss = source.css
+                  } catch (cssError) {
+                    if (!(cssError instanceof ApiError && cssError.status === 404)) {
+                      throw cssError
+                    }
+                  }
+                }
 
-        if (revision === publishedRevision) {
-          theme = cloneTheme(published.theme)
-          assets = { ...published.assets }
-          dirty = false
-          pendingSave = false
-          status = 'ready'
-          errorCode = null
+                const localMatchesPublished =
+                  theme !== null && deepEqualJson(detail.theme, theme) && publishedCss === css
+
+                currentEtag = detail.etag
+                hasServerDraft = false
+                lastSaveError = null
+                lastTimedOutPut = null
+
+                if (localMatchesPublished) {
+                  syncedCssRevision = cssRevision
+                  if (disposed) {
+                    dirty = false
+                    pendingSave = false
+                    notifyThemeListChanged()
+                    return
+                  }
+                  theme = cloneTheme(detail.theme)
+                  assets = { ...detail.assets }
+                  dirty = false
+                  pendingSave = false
+                  status = 'ready'
+                  errorCode = null
+                  emit()
+                  notifyThemeListChanged()
+                  options.onPublished?.(detail)
+                  return
+                }
+
+                if (publishedCss !== css && cssRevision <= syncedCssRevision) {
+                  cssRevision += 1
+                } else if (publishedCss === css) {
+                  syncedCssRevision = cssRevision
+                }
+                if (disposed) {
+                  if (theme !== null) {
+                    dirty = true
+                    pendingSave = true
+                    flushAfterPublish = true
+                  }
+                  notifyThemeListChanged()
+                  return
+                }
+                assets = { ...detail.assets, ...assets }
+                dirty = true
+                pendingSave = true
+                status = 'saving'
+                errorCode = null
+                emit()
+                rescheduleAfterPublish = true
+                notifyThemeListChanged()
+                return
+              }
+
+              effectiveError = new ApiError({
+                status: 409,
+                code: 'theme_conflict',
+                serverMessage: 'Theme draft state changed on server',
+              })
+            } catch (checkError) {
+              if (myGen !== opGeneration) return
+              effectiveError = checkError
+            }
+          }
+
+          const classified = classifyError(effectiveError)
+          const hasPendingLocalEdit = revision !== publishedRevision || pendingSave
+          const canSaveDraft =
+            hasPendingLocalEdit &&
+            theme !== null &&
+            currentEtag !== null &&
+            classified.status !== 'conflict' &&
+            classified.errorCode !== 'theme_deleted'
+
+          if (disposed) {
+            if (canSaveDraft) {
+              pendingSave = true
+              flushAfterPublish = true
+            }
+            return
+          }
+
+          status = classified.status
+          errorCode = classified.errorCode
           emit()
-        } else {
-          // An edit arrived while publish was in flight: preserve local edits, stay dirty, and save with the new ETag.
-          assets = { ...published.assets, ...assets }
-          dirty = true
-          pendingSave = true
-          status = 'saving'
-          errorCode = null
-          emit()
-          rescheduleAfterPublish = true
-        }
-
-        notifyThemeListChanged()
-        options.onPublished?.(published)
-      } catch (error) {
-        if (myGen !== opGeneration) return
-        const classified = classifyError(error)
-        const hasPendingLocalEdit = revision !== publishedRevision || pendingSave
-        const canSaveDraft =
-          hasPendingLocalEdit &&
-          theme !== null &&
-          currentEtag !== null &&
-          classified.status !== 'conflict' &&
-          classified.errorCode !== 'theme_deleted'
-
-        if (disposed) {
           if (canSaveDraft) {
             pendingSave = true
-            flushAfterPublish = true
+            rescheduleAfterPublish = true
+            preserveErrorStatus = true
           }
-          return
+          throw effectiveError
         }
-
-        status = classified.status
-        errorCode = classified.errorCode
-        emit()
-        if (canSaveDraft) {
-          pendingSave = true
-          rescheduleAfterPublish = true
-          preserveErrorStatus = true
-        }
-        throw error
       }
+
+      const publishPromise = runPublish().finally(() => {
+        settled = true
+        if (inFlightPublish === publishPromise) {
+          inFlightPublish = null
+        }
+        if (flushAfterPublish) {
+          void startSaveLoop()
+        } else if (rescheduleAfterPublish) {
+          scheduleAutosave({ preserveStatus: preserveErrorStatus })
+        }
+      })
+      if (!settled) {
+        inFlightPublish = publishPromise
+      }
+      await publishPromise
     }
 
-    const publishPromise = runPublish().finally(() => {
-      settled = true
-      if (inFlightPublish === publishPromise) {
-        inFlightPublish = null
-      }
-      if (flushAfterPublish) {
-        void startSaveLoop()
-      } else if (rescheduleAfterPublish) {
-        scheduleAutosave({ preserveStatus: preserveErrorStatus })
+    const fullPromise = runFullPublish().finally(() => {
+      outerSettled = true
+      if (activePublish === fullPromise) {
+        activePublish = null
       }
     })
-    if (!settled) {
-      inFlightPublish = publishPromise
+    if (!outerSettled) {
+      activePublish = fullPromise
     }
-    await publishPromise
+    await fullPromise
   }
 
   async function discard(): Promise<void> {
@@ -762,11 +1056,13 @@ export function createThemeDraftStore(
     pendingSave = false
     pendingBaseEtag = null
     lastSaveError = null
+    lastTimedOutPut = null
 
     // Wait for any in-flight publish or PUT so it cannot recreate draft/ after DELETE
-    if (inFlightPublish) {
+    const pendingPub = activePublish ?? inFlightPublish
+    if (pendingPub) {
       try {
-        await inFlightPublish
+        await pendingPub
       } catch {
         // Proceed with discard even if publish failed.
       }
@@ -814,6 +1110,33 @@ export function createThemeDraftStore(
     await loadInitial({ resolveStaleConflict: true })
   }
 
+  function drainDisposedWork(): Promise<void> | null {
+    if (!activePublish && !inFlightPublish && !inFlightSave) return null
+    return (async () => {
+      for (let guard = 0; guard < 8; guard += 1) {
+        const pub = activePublish ?? inFlightPublish
+        if (pub) {
+          try {
+            await pub
+          } catch {
+            // Errors are surfaced to the caller; handoff only waits for writes to settle.
+          }
+          continue
+        }
+        const save = inFlightSave
+        if (save) {
+          try {
+            await save
+          } catch {
+            // Ignore save error in handoff; the new store will load current server state.
+          }
+          continue
+        }
+        break
+      }
+    })()
+  }
+
   function dispose(): void {
     if (disposed) return
     disposed = true
@@ -823,6 +1146,7 @@ export function createThemeDraftStore(
     // Do not lose a pending unsaved change when unmounting or switching themes
     const shouldFlushPending =
       (pendingSave || saveTimer !== null) &&
+      !activePublish &&
       !inFlightPublish &&
       theme !== null &&
       currentEtag !== null &&
@@ -835,6 +1159,11 @@ export function createThemeDraftStore(
       if (!inFlightSave) {
         void startSaveLoop()
       }
+    }
+
+    const pendingWork = drainDisposedWork()
+    if (pendingWork) {
+      ownHandoff = registerDisposedWork(client, themeId, pendingWork)
     }
   }
 

@@ -475,6 +475,104 @@ async function main() {
       }
     }
 
+    console.log('[theme-editor-real] Checking Round-3 Minor 2 (reopen same theme during slow publish)...')
+    {
+      const { id } = await createTheme('r0')
+      const { context, page } = await openPage()
+      try {
+        await openEditor(page, id)
+        await renameInEditor(page, 'r1')
+        await sleep(900)
+
+        await page.route('**/draft/publish', async (route) => {
+          const response = await route.fetch()
+          await sleep(1800)
+          await route.fulfill({ response })
+        })
+
+        await page.locator('[data-testid="theme-editor-save"]').click()
+        await sleep(200)
+        await renameInEditor(page, 'r2-typed-before-close')
+        await sleep(100)
+
+        // Unmount editor by visiting a blocked path, then immediately return and reopen the SAME theme before publish resolves
+        await page.evaluate(() => {
+          history.pushState({}, '', '/orin-pc/screen')
+          dispatchEvent(new PopStateEvent('popstate'))
+        })
+        await sleep(150)
+        await page.evaluate(() => {
+          history.pushState({}, '', '/settings')
+          dispatchEvent(new PopStateEvent('popstate'))
+        })
+        await page.locator('[data-testid="theme-gallery"]').waitFor({ timeout: 10000 })
+        await page.locator(`[data-testid="theme-card-${id}"] [data-testid*="edit"]`).first().click()
+        await page.locator('[data-testid="theme-editor-panel"]').waitFor({ timeout: 10000 })
+        await page.locator('[data-testid="theme-editor-rename-btn"]').waitFor({ timeout: 10000 })
+
+        const reopenedTitle = await page.locator('[data-testid="theme-editor-title"]').innerText()
+        assert(
+          reopenedTitle === 'r2-typed-before-close',
+          `Round-3 Minor 2: reopened editor showed stale title '${reopenedTitle}' instead of 'r2-typed-before-close'`,
+        )
+
+        // Editing in the reopened editor must save cleanly with zero conflict
+        await renameInEditor(page, 'r3-after-reopen')
+        await sleep(900)
+        assert(
+          (await page.locator('[data-testid="theme-editor-conflict-banner"]').count()) === 0,
+          'Round-3 Minor 2: reopened editor hit conflict after editing',
+        )
+        const draftRes = await api('GET', `/v1/themes/${id}/draft`)
+        assert(
+          draftRes.status === 200 && draftRes.json.theme.name === 'r3-after-reopen',
+          `Round-3 Minor 2: expected draft 'r3-after-reopen', got ${draftRes.status} ${draftRes.json?.theme?.name}`,
+        )
+      } finally {
+        await context.close()
+      }
+    }
+
+    console.log('[theme-editor-real] Checking Round-3 Minor 3 (unmount during flush phase of publish still publishes)...')
+    {
+      const { id } = await createTheme('i0')
+      const { context, page } = await openPage()
+      try {
+        await openEditor(page, id)
+        let delayedFirstPut = false
+        await page.route('**/draft', async (route) => {
+          if (route.request().method() === 'PUT' && !delayedFirstPut) {
+            delayedFirstPut = true
+            await sleep(900)
+          }
+          await route.continue()
+        })
+
+        await renameInEditor(page, 'i1')
+        // Wait past debounce (500ms) so PUT i1 is in flight when Save is clicked
+        await sleep(650)
+        await page.locator('[data-testid="theme-editor-save"]').click()
+        await sleep(100)
+
+        // Unmount editor while publish() is still in its flush phase
+        await page.evaluate(() => {
+          history.pushState({}, '', '/orin-pc/screen')
+          dispatchEvent(new PopStateEvent('popstate'))
+        })
+        await sleep(2200)
+
+        const pubRes = (await api('GET', `/v1/themes/${id}`)).json
+        const draftRes = await api('GET', `/v1/themes/${id}/draft`)
+        assert(
+          pubRes.theme.name === 'i1',
+          `Round-3 Minor 3: publish was cancelled on dispose during flush (published=${pubRes.theme.name}, draft=${draftRes.status})`,
+        )
+        assert(draftRes.status === 404, `Round-3 Minor 3: expected draft 404 after publish, got ${draftRes.status}`)
+      } finally {
+        await context.close()
+      }
+    }
+
     // ------------------------------------------------------------------
     // 3. M1: Stale-base draft conflict resolves via overwrite AND reload
     // ------------------------------------------------------------------

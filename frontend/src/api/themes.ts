@@ -796,17 +796,23 @@ export function getThemeDraft(client: ApiClient, themeId: string, signal?: Abort
   })
 }
 
+export type ThemeDraftRequestOptions = {
+  timeoutMs?: number
+}
+
 export function updateThemeDraft(
   client: ApiClient,
   themeId: string,
   input: UpdateThemeDraftInput,
   etag: string,
+  options?: ThemeDraftRequestOptions,
 ): Promise<ThemeDraft> {
   return client.request({
     path: `/v1/themes/${encodeSegment(themeId, 'themeId')}/draft`,
     method: 'PUT',
     headers: mutationHeaders(etag),
     body: input,
+    timeoutMs: options?.timeoutMs,
     parse: parseThemeDraft,
   })
 }
@@ -824,11 +830,13 @@ export function publishThemeDraft(
   client: ApiClient,
   themeId: string,
   etag: string,
+  options?: ThemeDraftRequestOptions,
 ): Promise<ThemeDetail> {
   return client.request({
     path: `/v1/themes/${encodeSegment(themeId, 'themeId')}/draft/publish`,
     method: 'POST',
     headers: mutationHeaders(etag),
+    timeoutMs: options?.timeoutMs,
     parse: parseThemeDetail,
   })
 }

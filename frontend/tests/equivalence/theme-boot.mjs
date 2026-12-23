@@ -19,8 +19,12 @@ import { startViteServer } from '../../scripts/css-equivalence/server.mjs'
 
 const GENERAL_BG = '#fff0f5'
 const GENERAL_RGB = 'rgb(255, 240, 245)'
+const GENERAL_ACCENT = '#c2185b'
+const GENERAL_ACCENT_RGB = 'rgb(194, 24, 91)'
 const PULSE_BG = '#220826'
 const PULSE_RGB = 'rgb(34, 8, 38)'
+const PULSE_ACCENT = '#e879f9'
+const PULSE_ACCENT_RGB = 'rgb(232, 121, 249)'
 
 // Cores dos fundos embutidos (dark, carbon, midnight, forest, light) que NÃO podem vazar durante o boot
 const BUILTIN_BACKGROUNDS = new Set([
@@ -34,6 +38,11 @@ const BUILTIN_BACKGROUNDS = new Set([
   'rgb(250, 249, 246)', // light --orin-surface-1 (#faf9f6)
 ])
 
+const DEFAULT_VIOLET_ACCENTS = new Set([
+  'rgb(109, 40, 217)',  // light default violet (#6D28D9)
+  'rgb(180, 164, 239)', // dark default lavender (#B4A4EF)
+])
+
 const GENERAL_THEME = {
   schemaVersion: 1,
   name: 'Boot Rosa Claro',
@@ -43,7 +52,7 @@ const GENERAL_THEME = {
         background: GENERAL_BG,
         surface: '#ffffff',
         text: '#2b0d1f',
-        accent: '#c2185b',
+        accent: GENERAL_ACCENT,
       },
     },
   },
@@ -58,7 +67,7 @@ const PULSE_THEME = {
         background: PULSE_BG,
         surface: '#2d0c33',
         text: '#faf0ff',
-        accent: '#e879f9',
+        accent: PULSE_ACCENT,
       },
     },
   },
@@ -179,6 +188,12 @@ async function runBootScenario(
         const htmlStyle = root ? getComputedStyle(root) : null
         const bodyStyle = body ? getComputedStyle(body) : null
         const hasCustom = Boolean(root && root.hasAttribute('data-custom-theme'))
+        const shell = root ? document.querySelector('[data-testid="workspace-shell"]') : null
+        const btn = shell
+          ? shell.querySelector('[data-testid="sidebar-new-chat"]') ??
+            [...shell.querySelectorAll('button')].find((b) => /nova conversa|new chat/i.test(b.textContent ?? ''))
+          : null
+        const btnStyle = btn ? getComputedStyle(btn) : null
         window.__bootFrames.push({
           t: Math.round(window.performance.now()),
           dataTheme: root ? root.getAttribute('data-theme') : null,
@@ -186,10 +201,12 @@ async function runBootScenario(
           bodyBg: bodyStyle ? bodyStyle.backgroundColor : null,
           bgPrimaryVar: htmlStyle ? htmlStyle.getPropertyValue('--orin-bg-primary').trim() : null,
           hasCustom,
+          hasShell: Boolean(shell),
+          btnBg: btnStyle ? btnStyle.backgroundColor : null,
         })
         if (hasCustom) {
           postCustomCount += 1
-          if (postCustomCount >= 4) return
+          if (postCustomCount >= 12) return
         }
         if (window.__bootFrames.length < 2000) {
           requestAnimationFrame(sample)
@@ -247,7 +264,155 @@ async function runBootScenario(
     }
   }
 
+  const expectedAccentRgb = routePath === '/pulse' ? PULSE_ACCENT_RGB : GENERAL_ACCENT_RGB
+  const themedBtnFrames = frames.filter((f) => f.hasCustom && f.btnBg)
+  for (let i = 0; i < themedBtnFrames.length; i += 1) {
+    const f = themedBtnFrames[i]
+    if (DEFAULT_VIOLET_ACCENTS.has(f.btnBg)) {
+      failures.push(`[${label}] quadro pós-tema #${i} (t=${f.t}ms) pintou botão Nova conversa com violeta padrão ${f.btnBg}`)
+      break
+    }
+    if (f.btnBg !== expectedAccentRgb) {
+      failures.push(`[${label}] quadro pós-tema #${i} (t=${f.t}ms) pintou botão Nova conversa com "${f.btnBg}" (esperado "${expectedAccentRgb}", possível transição do violeta)`)
+      break
+    }
+  }
+
   return { framesCount: frames.length, preCustomCount: preCustomFrames.length, authMeCalls, activeCalls, failures }
+}
+
+/**
+ * Prova o reload com cache da Etapa 2 já gravado (modo local e modo servidor):
+ * - Nenhum quadro com o shell montado pode pintar o botão "Nova conversa" com o violeta padrão
+ *   ou desbotar entre cores (0 quadros errados desde o primeiro quadro do shell).
+ * - Em modo servidor, a Etapa 2 só aplica depois de `/v1/auth/me` confirmar o usuário.
+ */
+async function runCachedReloadScenario(
+  browser,
+  serverUrl,
+  { routePath, expectedThemeId, expectedAccentRgb, localMode, authMode },
+) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  const pageErrors = []
+  page.on('pageerror', (err) => pageErrors.push(err.message))
+  let authMeResolved
+  let delayRequests = false
+
+  await installEquivalenceMocks(page)
+  if (authMode === 'session') {
+    await page.route('**/*', async (route) => {
+      const req = route.request()
+      if (req.resourceType() === 'document' && /^http:\/\/127\.0\.0\.1:\d+\//.test(req.url())) {
+        const response = await route.fetch()
+        const rawHtml = await response.text()
+        const html = rawHtml.includes('name="agentos-auth-mode"')
+          ? rawHtml.replace(
+              /<meta\s+name="agentos-auth-mode"\s+content="[^"]*"\s*\/?>/i,
+              '<meta name="agentos-auth-mode" content="session">',
+            )
+          : rawHtml.replace('<head>', '<head><meta name="agentos-auth-mode" content="session">')
+        await route.fulfill({ response, body: html })
+        return
+      }
+      await route.fallback()
+    })
+  }
+
+  await page.route('**/v1/auth/me', async (route) => {
+    if (delayRequests) {
+      await delay(250)
+    }
+    authMeResolved = true
+    await route.fallback()
+  })
+  await page.route('**/v1/themes/active', async (route) => {
+    if (delayRequests) {
+      await delay(350)
+    }
+    await route.fulfill({ json: ACTIVE_PAYLOAD })
+  })
+
+  // Primeira visita para gravar os caches reais das Etapas 1 e 2 no localStorage
+  await page.addInitScript((m) => {
+    if (!localStorage.getItem('orin.theme.mode')) localStorage.setItem('orin.theme.mode', m)
+  }, localMode)
+  await page.goto(`${serverUrl}${routePath}`, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector(`html[data-custom-theme="${expectedThemeId}"]`, { timeout: 25_000 })
+  await page.waitForFunction(() => Boolean(localStorage.getItem('orin.theme.compiled.v1')), { timeout: 10_000 })
+
+  // Segundo carregamento (reload) com rede atrasada e amostragem quadro a quadro do botão "Nova conversa"
+  delayRequests = true
+  authMeResolved = false
+  await page.addInitScript(() => {
+    window.__reloadFrames = []
+    window.__preAuthCustom = false
+    const tick = () => {
+      const root = document.documentElement
+      const custom = root ? root.getAttribute('data-custom-theme') : null
+      const shell = root ? document.querySelector('[data-testid="workspace-shell"]') : null
+      if (shell) {
+        const btn =
+          shell.querySelector('[data-testid="sidebar-new-chat"]') ??
+          [...shell.querySelectorAll('button')].find((b) => /nova conversa|new chat/i.test(b.textContent ?? ''))
+        const cs = btn ? getComputedStyle(btn) : null
+        window.__reloadFrames.push({
+          t: Math.round(window.performance.now()),
+          custom,
+          btnBg: cs ? cs.backgroundColor : null,
+          btnBgImg: cs ? cs.backgroundImage : null,
+        })
+      } else if (custom) {
+        window.__preShellCustom = custom
+      }
+      if (window.__reloadFrames.length < 40) {
+        requestAnimationFrame(tick)
+      }
+    }
+    requestAnimationFrame(tick)
+  })
+
+  const reloadPromise = page.reload({ waitUntil: 'domcontentloaded' })
+  if (authMode === 'session') {
+    await delay(100)
+    const customBeforeAuth = await page.evaluate(() => document.documentElement.getAttribute('data-custom-theme'))
+    if (!authMeResolved && customBeforeAuth !== null) {
+      await reloadPromise
+      await page.close()
+      return {
+        shellFrames: 0,
+        wrongBtnFrames: 1,
+        failures: [`[reload:${authMode}:${routePath}] Etapa 2 vazou antes de /v1/auth/me (data-custom-theme="${customBeforeAuth}")`],
+      }
+    }
+  }
+  await reloadPromise
+  await page.locator('[data-testid="workspace-shell"]').first().waitFor({ state: 'visible', timeout: 25_000 })
+  await page.waitForFunction(() => (window.__reloadFrames?.length ?? 0) >= 20, { timeout: 15_000 })
+
+  const frames = await page.evaluate(() => window.__reloadFrames ?? [])
+  await page.close()
+
+  const label = `reload:${authMode}:${routePath}`
+  const failures = []
+  if (pageErrors.length > 0) {
+    failures.push(`[${label}] pageerror no reload: ${pageErrors.join(' | ')}`)
+  }
+  if (frames.length === 0) {
+    failures.push(`[${label}] nenhum quadro amostrado com workspace-shell`)
+  }
+  const shellWithoutCustom = frames.filter((f) => f.custom !== expectedThemeId)
+  if (shellWithoutCustom.length > 0) {
+    failures.push(
+      `[${label}] ${shellWithoutCustom.length}/${frames.length} quadros do shell apareceram sem data-custom-theme="${expectedThemeId}" (primeiro: "${shellWithoutCustom[0].custom}" em t=${shellWithoutCustom[0].t}ms)`,
+    )
+  }
+  const wrongBtn = frames.filter((f) => f.btnBg !== expectedAccentRgb)
+  if (wrongBtn.length > 0) {
+    failures.push(
+      `[${label}] ${wrongBtn.length}/${frames.length} quadros pintaram botão Nova conversa com "${wrongBtn[0].btnBg}" em vez de "${expectedAccentRgb}" (t=${wrongBtn[0].t}ms)`,
+    )
+  }
+  return { shellFrames: frames.length, wrongBtnFrames: wrongBtn.length, failures }
 }
 
 const server = await startViteServer({ root: process.cwd() })
@@ -294,9 +459,27 @@ try {
   })
   allFailures.push(...serverPulseRes.failures)
 
+  const reloadLocalRes = await runCachedReloadScenario(browser, server.url, {
+    routePath: '/',
+    expectedThemeId: 'thm_boot_general',
+    expectedAccentRgb: GENERAL_ACCENT_RGB,
+    localMode: 'dark',
+    authMode: 'local',
+  })
+  allFailures.push(...reloadLocalRes.failures)
+
+  const reloadSessionRes = await runCachedReloadScenario(browser, server.url, {
+    routePath: '/',
+    expectedThemeId: 'thm_boot_general',
+    expectedAccentRgb: GENERAL_ACCENT_RGB,
+    localMode: 'dark',
+    authMode: 'session',
+  })
+  allFailures.push(...reloadSessionRes.failures)
+
   if (allFailures.length === 0) {
     console.log(
-      `theme-boot OK: local '/' (${generalRes.preCustomCount}/${generalRes.framesCount}), local '/pulse' (${pulseRes.preCustomCount}/${pulseRes.framesCount}), session '/' (${serverGeneralRes.preCustomCount}/${serverGeneralRes.framesCount}, /v1/auth/me=${serverGeneralRes.authMeCalls}), session '/pulse' (${serverPulseRes.preCustomCount}/${serverPulseRes.framesCount}, /v1/auth/me=${serverPulseRes.authMeCalls}) sem nenhum clarão do tema embutido.`,
+      `theme-boot OK: local '/' (${generalRes.preCustomCount}/${generalRes.framesCount}), local '/pulse' (${pulseRes.preCustomCount}/${pulseRes.framesCount}), session '/' (${serverGeneralRes.preCustomCount}/${serverGeneralRes.framesCount}, /v1/auth/me=${serverGeneralRes.authMeCalls}), session '/pulse' (${serverPulseRes.preCustomCount}/${serverPulseRes.framesCount}, /v1/auth/me=${serverPulseRes.authMeCalls}), cached reload local (0/${reloadLocalRes.shellFrames} wrongBtn), cached reload session (0/${reloadSessionRes.shellFrames} wrongBtn) sem nenhum clarão de fundo ou botão.`,
     )
   }
 } finally {

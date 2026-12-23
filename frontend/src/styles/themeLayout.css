@@ -537,3 +537,72 @@
     grid-row: 2;
   }
 }
+
+/* ==========================================================================
+   8. Transition suppression during first custom theme apply & theme switch
+      (never set when no custom theme is involved)
+   ========================================================================== */
+
+html[data-theme-switching],
+html[data-theme-switching] *,
+html[data-theme-switching] *::before,
+html[data-theme-switching] *::after {
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+}
+
+/* ==========================================================================
+   9. Shell geometry lock across scopes (Spec Section 8)
+      Only active when the current scope uses a different theme than `general`.
+      Keeps sidebar, header, and the canvas divider at 0px difference while
+      colors, backgrounds, radii, shadows, and images follow the active scope.
+   ========================================================================== */
+
+html[data-shell-lock] .workspace-shell > .workspace-shell__canvas {
+  border-left-width: var(--orin-shell-border-w, 1px);
+}
+
+@media (min-width: 901px) {
+  html[data-shell-lock][data-layout-sidebar-side="right"] .workspace-shell > .workspace-shell__canvas {
+    border-left-width: 0;
+    border-right-width: var(--orin-shell-border-w, 1px);
+  }
+}
+
+html[data-shell-lock="custom"]:not([data-custom-theme]) .workspace-shell > .workspace-navigation {
+  --orin-part-sidebar-border-color: var(--orin-border-subtle);
+}
+
+html[data-shell-lock] .workspace-shell > .workspace-navigation,
+html[data-shell-lock] .canvas-header,
+html[data-shell-lock] .canvas-pinned-bar {
+  --orin-font-sans: 'Plus Jakarta Sans', 'Inter', 'Geist', -apple-system, BlinkMacSystemFont, sans-serif;
+  --orin-font-mono: 'JetBrains Mono', 'Geist Mono', monospace;
+  --mono: 'JetBrains Mono', 'Geist Mono', monospace;
+  --orin-border-w: 1px;
+  --orin-part-sidebar-border-width: var(--orin-shell-part-sidebar-border-width);
+  --orin-part-sidebar-border-style: var(--orin-shell-part-sidebar-border-style);
+  --orin-part-sidebar-frame: var(--orin-shell-part-sidebar-frame);
+  --orin-part-header-border-width: var(--orin-shell-part-header-border-width);
+  --orin-part-header-border-style: var(--orin-shell-part-header-border-style);
+  --orin-part-header-frame: var(--orin-shell-part-header-frame);
+  --orin-part-button-border-width: var(--orin-shell-part-button-border-width);
+  --orin-part-button-border-style: var(--orin-shell-part-button-border-style);
+  --orin-part-button-frame: var(--orin-shell-part-button-frame);
+  --orin-part-button-primary-border-width: var(--orin-shell-part-button-primary-border-width);
+  --orin-part-button-primary-border-style: var(--orin-shell-part-button-primary-border-style);
+  --orin-part-button-primary-frame: var(--orin-shell-part-button-primary-frame);
+  --orin-part-icon-button-border-width: var(--orin-shell-part-icon-button-border-width);
+  --orin-part-icon-button-border-style: var(--orin-shell-part-icon-button-border-style);
+  --orin-part-icon-button-frame: var(--orin-shell-part-icon-button-frame);
+  --orin-part-chip-border-width: var(--orin-shell-part-chip-border-width);
+  --orin-part-chip-border-style: var(--orin-shell-part-chip-border-style);
+  --orin-part-chip-frame: var(--orin-shell-part-chip-frame);
+  --orin-part-badge-border-width: var(--orin-shell-part-badge-border-width);
+  --orin-part-badge-border-style: var(--orin-shell-part-badge-border-style);
+  --orin-part-tab-border-width: var(--orin-shell-part-tab-border-width);
+  --orin-part-tab-border-style: var(--orin-shell-part-tab-border-style);
+  --orin-part-tab-frame: var(--orin-shell-part-tab-frame);
+  --orin-part-field-border-width: var(--orin-shell-part-field-border-width);
+  --orin-part-field-border-style: var(--orin-shell-part-field-border-style);
+}

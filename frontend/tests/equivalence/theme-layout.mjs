@@ -1,4 +1,4 @@
-/* global document, window, localStorage, getComputedStyle, Node */
+/* global document, window, localStorage, getComputedStyle, Node, history, PopStateEvent, dispatchEvent, URL */
 /**
  * Browser proof (Wave 3A) verifying theme layout options in Chromium at 900, 1120, and 1440px:
  * 1. Isolated options: sidebar side/style, header compact, density compact/comfortable,
@@ -13,6 +13,9 @@
  * Usage (cwd = frontend): node tests/equivalence/theme-layout.mjs
  */
 import console from 'node:console'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
 import process from 'node:process'
 import { chromium } from 'playwright'
 import {
@@ -706,13 +709,151 @@ try {
 
   await page.close()
 
+  // ---------------------------------------------------------------------------
+  // 5. Criterion 4: Per-item sidebar & header 0px geometry stability across
+  //    modes with all 4 real presets and built-in as general and mode themes
+  // ---------------------------------------------------------------------------
+  const PRESET_SLUGS = ['manga', 'neon', 'pixel', 'aconchegante']
+  const MIME_BY_EXT = { png: 'image/png', webp: 'image/webp', woff2: 'font/woff2' }
+  const presetDetails = {}
+  const presetFiles = {}
+  for (const slug of PRESET_SLUGS) {
+    const dir = path.resolve(process.cwd(), '../src/agentos/themes/presets', slug)
+    const raw = fs.readFileSync(path.join(dir, 'theme.json'), 'utf8')
+    const theme = JSON.parse(raw)
+    const variants = ['dark', 'light'].filter((v) => theme.variants?.[v])
+    const assets = {}
+    const files = new Map()
+    for (const name of fs.readdirSync(path.join(dir, 'assets'))) {
+      const [sha, ext] = name.split('.')
+      const data = fs.readFileSync(path.join(dir, 'assets', name))
+      files.set(name, { data, contentType: MIME_BY_EXT[ext] ?? 'application/octet-stream' })
+      assets[sha] = { kind: ext === 'woff2' ? 'font' : 'image', ext, mime: MIME_BY_EXT[ext] ?? 'application/octet-stream', name, bytes: data.length }
+    }
+    presetDetails[`preset:${slug}`] = {
+      id: slug,
+      ref: `preset:${slug}`,
+      name: theme.name,
+      author: theme.author ?? '',
+      description: theme.description ?? '',
+      variants,
+      preview: {},
+      etag: crypto.createHash('sha256').update(raw).digest('hex'),
+      updated_at: '2026-12-23T00:00:00Z',
+      has_draft: false,
+      css: 'none',
+      css_sha256: null,
+      draft: null,
+      theme,
+      assets,
+    }
+    presetFiles[slug] = files
+  }
+
+  const scopeCombinations = [
+    ['general=none', { general: null, chat: 'preset:manga', code: 'preset:neon', pulse: 'preset:pixel' }],
+    ['general=aconchegante', { general: 'preset:aconchegante', chat: 'preset:manga', code: 'preset:neon', pulse: 'preset:pixel' }],
+    ['general=manga', { general: 'preset:manga', chat: 'preset:aconchegante', code: 'builtin:dark', pulse: 'preset:pixel' }],
+    ['general=pixel', { general: 'preset:pixel', chat: 'preset:neon', code: 'preset:aconchegante', pulse: 'builtin:dark' }],
+    ['general=neon', { general: 'preset:neon', chat: 'builtin:dark', code: 'preset:pixel', pulse: 'preset:manga' }],
+  ]
+
+  let comboRefs = scopeCombinations[0][1]
+  let comboRev = 1
+  const comboPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })
+  await installEquivalenceMocks(comboPage)
+  await comboPage.route('**/v1/themes/active', (route) => {
+    const themes = {}
+    for (const ref of Object.values(comboRefs)) {
+      if (ref && presetDetails[ref]) themes[ref] = presetDetails[ref]
+    }
+    return route.fulfill({
+      json: { revision: comboRev, use_theme_layout: true, refs: comboRefs, themes, missing: [] },
+    })
+  })
+  await comboPage.route('**/v1/theme-presets/*/assets/*', (route) => {
+    const parts = new URL(route.request().url()).pathname.split('/')
+    const f = presetFiles[parts.at(-3)]?.get(parts.at(-1))
+    return f ? route.fulfill({ status: 200, contentType: f.contentType, body: f.data }) : route.fulfill({ status: 404, body: '' })
+  })
+
+  // Warm up Code route once so `isDeveloperMode` sidebar CTA state is identical across all measured routes
+  await comboPage.goto(`${server.url}/chats/${CODE_CONV_ID}`, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+  await comboPage.locator('[data-testid="workspace-shell"]').first().waitFor({ state: 'visible', timeout: 20_000 })
+  await settle(comboPage)
+
+  for (const [comboLabel, refs] of scopeCombinations) {
+    comboRefs = refs
+    comboRev += 1
+    // Reload / once per combo to apply the new active payload cleanly
+    await comboPage.goto(`${server.url}/chats/${CODE_CONV_ID}`, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+    await comboPage.locator('[data-testid="workspace-shell"]').first().waitFor({ state: 'visible', timeout: 20_000 })
+    await settle(comboPage)
+
+    for (const width of [1440, 1120]) {
+      await comboPage.setViewportSize({ width, height: 900 })
+      let baseline = null
+      for (const [scopeName, targetUrl] of [
+        ['general', '/'],
+        ['chat', `/chats/${CHAT_CONV_ID}`],
+        ['code', `/chats/${CODE_CONV_ID}`],
+        ['pulse', '/pulse'],
+        ['general-return', '/'],
+      ]) {
+        await comboPage.evaluate((u) => {
+          history.pushState({}, '', u)
+          dispatchEvent(new PopStateEvent('popstate'))
+        }, targetUrl)
+        const expectedScope = scopeName === 'general-return' ? 'general' : scopeName
+        await comboPage.waitForFunction(
+          (sc) => document.documentElement.getAttribute('data-theme-scope') === sc,
+          expectedScope,
+          { timeout: 15_000 },
+        )
+        await settle(comboPage)
+
+        const geom = await comboPage.evaluate(() => {
+          const box = (el) => {
+            const r = el.getBoundingClientRect()
+            return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)].join(',')
+          }
+          const out = {}
+          const sidebar = document.querySelector('.workspace-shell > .workspace-navigation')
+          if (sidebar) out.sidebar = box(sidebar)
+          const sideHeader = document.querySelector('header.project-navigation__header')
+          if (sideHeader) out.sideHeader = box(sideHeader)
+          const header = document.querySelector('header.canvas-header')
+          if (header) out.header = box(header)
+          for (const el of document.querySelectorAll('.workspace-navigation a, .workspace-navigation button')) {
+            const text = (el.textContent ?? '').trim()
+            if (['Nova conversa', 'Início', 'Pipelines', 'Biblioteca', 'Configurações'].includes(text) && el.getBoundingClientRect().width > 0) {
+              out[text] ??= box(el)
+            }
+          }
+          return out
+        })
+
+        if (!baseline) {
+          baseline = geom
+        } else {
+          for (const [key, val] of Object.entries(baseline)) {
+            if (geom[key] !== val) {
+              failures.push(`[c4-mode-measures ${comboLabel} ${width}px ${scopeName}] ${key} shifted: general=${val} ${scopeName}=${geom[key]}`)
+            }
+          }
+        }
+      }
+    }
+  }
+  await comboPage.close()
+
   if (failures.length > 0) {
     console.error(`theme-layout.mjs FAILED (${failures.length} issues):`)
     for (const f of failures) console.error(`  - ${f}`)
     process.exitCode = 1
   } else {
     console.log(
-      'theme-layout.mjs OK: 1440/1120/900px matrix (sidebar side x code panel x rail open/collapsed), desktop titlebar clearance, density, splitter drag+arrows both sides, scope stability, and footer hit-tests passed.',
+      'theme-layout.mjs OK: 1440/1120/900px matrix (sidebar side x code panel x rail open/collapsed), desktop titlebar clearance, density, splitter drag+arrows both sides, scope stability, 0px per-item mode measures across all presets/built-in, and footer hit-tests passed.',
     )
   }
 } finally {

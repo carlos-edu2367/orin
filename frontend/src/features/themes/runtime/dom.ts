@@ -1,11 +1,14 @@
 import { resetCustomThemeState, setCustomThemeState } from '../customThemeStore'
 import type { CompiledChrome, CompiledTheme, ThemeScope, ThemeVariantName } from '../engine'
-import { LAYOUT_ATTR_NAMES, type ComposedThemeLayout } from '../engine/layout'
+import { LAYOUT_ATTR_NAMES, type ComposedThemeLayout, type ShellLockMode } from '../engine/layout'
 import { getBuiltinWindowChrome, type BuiltinResolvedTheme } from './builtinChrome'
 import type { ThemeBootEntry } from './cache'
 import { setActiveThemeTerminal } from './terminal'
 
 export const CUSTOM_THEME_STYLE_ID = 'orin-custom-theme'
+export const SHELL_THEME_STYLE_ID = 'orin-theme-shell'
+export const SHELL_LOCK_ATTR = 'data-shell-lock'
+export const THEME_SWITCHING_ATTR = 'data-theme-switching'
 export const CUSTOM_THEME_CSS_LINK_ATTR = 'data-orin-theme-css'
 const CUSTOM_THEME_CSS_LINK_SELECTOR = `link[${CUSTOM_THEME_CSS_LINK_ATTR}]`
 
@@ -59,6 +62,8 @@ export type ResolvedDisplayTheme =
       readonly hasDualVariants: boolean
       readonly compiled: CompiledTheme | null
       readonly approvedCssHref?: string | null
+      readonly shellLock?: ShellLockMode | null
+      readonly shellCss?: string | null
       readonly isPreview?: boolean
     }
   | {
@@ -69,6 +74,8 @@ export type ResolvedDisplayTheme =
       readonly layout: ComposedThemeLayout
       readonly chrome: CompiledChrome
       readonly errorNotice?: ThemeErrorNotice | null
+      readonly shellLock?: ShellLockMode | null
+      readonly shellCss?: string | null
       readonly isPreview?: boolean
     }
 
@@ -77,6 +84,54 @@ let headObserver: MutationObserver | null = null
 let observedHead: HTMLHeadElement | null = null
 let cssLinkGeneration = 0
 let desiredCssHref: string | null = null
+let transitionSuppressGeneration = 0
+let transitionSuppressRaf: number | null = null
+let transitionSuppressRaf2: number | null = null
+
+function setAttrIfChanged(el: Element, name: string, value: string): void {
+  if (el.getAttribute(name) !== value) {
+    el.setAttribute(name, value)
+  }
+}
+
+function removeAttrIfPresent(el: Element, name: string): void {
+  if (el.hasAttribute(name)) {
+    el.removeAttribute(name)
+  }
+}
+
+function cancelTransitionSuppression(root?: HTMLElement | null, win?: Window): void {
+  transitionSuppressGeneration += 1
+  if (transitionSuppressRaf !== null && typeof win?.cancelAnimationFrame === 'function') {
+    win.cancelAnimationFrame(transitionSuppressRaf)
+  }
+  transitionSuppressRaf = null
+  if (transitionSuppressRaf2 !== null && typeof win?.cancelAnimationFrame === 'function') {
+    win.cancelAnimationFrame(transitionSuppressRaf2)
+  }
+  transitionSuppressRaf2 = null
+  if (root) {
+    removeAttrIfPresent(root, THEME_SWITCHING_ATTR)
+  }
+}
+
+function suppressTransitionsForNextPaint(root: HTMLElement, win: Window | undefined): void {
+  if (!win || typeof win.requestAnimationFrame !== 'function') return
+  cancelTransitionSuppression(undefined, win)
+  const myGen = transitionSuppressGeneration
+  setAttrIfChanged(root, THEME_SWITCHING_ATTR, '')
+  transitionSuppressRaf = win.requestAnimationFrame(() => {
+    transitionSuppressRaf = null
+    if (myGen !== transitionSuppressGeneration) return
+    // Wait for the painted frame to complete before restoring transitions on the next frame,
+    // avoiding a second style recalc inside the switch frame itself.
+    transitionSuppressRaf2 = win.requestAnimationFrame(() => {
+      transitionSuppressRaf2 = null
+      if (myGen !== transitionSuppressGeneration) return
+      removeAttrIfPresent(root, THEME_SWITCHING_ATTR)
+    })
+  })
+}
 
 function updateThemeColorMeta(doc: Document, color: string): void {
   const head = doc.head
@@ -114,9 +169,13 @@ function getManagedCssLinks(head: HTMLHeadElement): HTMLLinkElement[] {
 function keepThemeNodesAtEndOfHead(doc: Document): void {
   const head = doc.head
   if (!head) return
+  const shellStyleEl = doc.getElementById(SHELL_THEME_STYLE_ID)
   const styleEl = doc.getElementById(CUSTOM_THEME_STYLE_ID)
   const links = getManagedCssLinks(head)
   const desiredTail: Element[] = []
+  if (shellStyleEl && shellStyleEl.parentNode === head) {
+    desiredTail.push(shellStyleEl)
+  }
   if (styleEl && styleEl.parentNode === head) {
     desiredTail.push(styleEl)
   }
@@ -313,6 +372,40 @@ export function disconnectThemeDomObserver(): void {
   lastSentChromeKey = null
   cssLinkGeneration += 1
   desiredCssHref = null
+  cancelTransitionSuppression(
+    typeof document !== 'undefined' ? document.documentElement : null,
+    typeof window !== 'undefined' ? window : undefined,
+  )
+}
+
+function syncShellGeometryDom(
+  doc: Document,
+  root: HTMLElement,
+  shellLock: ShellLockMode | null | undefined,
+  shellCss: string | null | undefined,
+): void {
+  if (shellLock === 'builtin' || shellLock === 'custom') {
+    setAttrIfChanged(root, SHELL_LOCK_ATTR, shellLock)
+  } else {
+    removeAttrIfPresent(root, SHELL_LOCK_ATTR)
+  }
+
+  const head = doc.head
+  if (!head) return
+  const existingShell = doc.getElementById(SHELL_THEME_STYLE_ID) as HTMLStyleElement | null
+  if (shellLock === 'custom' && typeof shellCss === 'string' && shellCss.length > 0) {
+    let shellEl = existingShell
+    if (!shellEl) {
+      shellEl = doc.createElement('style')
+      shellEl.id = SHELL_THEME_STYLE_ID
+      head.appendChild(shellEl)
+    }
+    if (shellEl.textContent !== shellCss) {
+      shellEl.textContent = shellCss
+    }
+  } else if (existingShell) {
+    existingShell.remove()
+  }
 }
 
 /**
@@ -332,15 +425,45 @@ export function applyThemeToDom(
   }
 
   const root = doc.documentElement
+  const existingStyleEl = doc.getElementById(CUSTOM_THEME_STYLE_ID) as HTMLStyleElement | null
+  const existingShellEl = doc.getElementById(SHELL_THEME_STYLE_ID) as HTMLStyleElement | null
+  const wasCustom = root.hasAttribute('data-custom-theme') || existingStyleEl !== null
+  const nextIsCustom = resolved.kind === 'custom'
+
+  const nextCustomId = nextIsCustom ? (resolved.attributes['data-custom-theme'] ?? null) : null
+  const nextDataTheme = nextIsCustom ? resolved.colorScheme : resolved.builtinMode
+  const nextCss = nextIsCustom ? resolved.css : null
+  const nextShellLock = resolved.shellLock ?? null
+  const nextShellCss = nextShellLock === 'custom' ? (resolved.shellCss ?? null) : null
+  const nextApprovedHref =
+    nextIsCustom && !resolved.isPreview && typeof resolved.approvedCssHref === 'string' && resolved.approvedCssHref.length > 0
+      ? resolved.approvedCssHref
+      : null
+
+  const themeVisualChanged =
+    (wasCustom || nextIsCustom) &&
+    (root.getAttribute('data-custom-theme') !== nextCustomId ||
+      root.getAttribute('data-theme') !== nextDataTheme ||
+      (existingStyleEl?.textContent ?? null) !== nextCss ||
+      root.getAttribute(SHELL_LOCK_ATTR) !== nextShellLock ||
+      (existingShellEl?.textContent ?? null) !== nextShellCss ||
+      desiredCssHref !== nextApprovedHref)
+
+  const hasRenderedUi = Boolean(doc.body && doc.body.firstElementChild)
+  if (themeVisualChanged && hasRenderedUi) {
+    suppressTransitionsForNextPaint(root, win)
+  }
+
   clearBootInlineStyles(root)
 
   // Layout attributes depend on the composed layout (not on data-custom-theme of the current scope).
   syncLayoutAttributes(root, resolved.layout)
+  syncShellGeometryDom(doc, root, nextShellLock, nextShellCss)
 
   if (resolved.kind === 'custom') {
     const head = doc.head
     if (head) {
-      let styleEl = doc.getElementById(CUSTOM_THEME_STYLE_ID) as HTMLStyleElement | null
+      let styleEl = existingStyleEl
       if (!styleEl) {
         styleEl = doc.createElement('style')
         styleEl.id = CUSTOM_THEME_STYLE_ID
@@ -349,27 +472,23 @@ export function applyThemeToDom(
       if (styleEl.textContent !== resolved.css) {
         styleEl.textContent = resolved.css
       }
-      const approvedHref =
-        !resolved.isPreview && typeof resolved.approvedCssHref === 'string' && resolved.approvedCssHref.length > 0
-          ? resolved.approvedCssHref
-          : null
-      syncApprovedThemeCssLink(doc, approvedHref)
+      syncApprovedThemeCssLink(doc, nextApprovedHref)
       keepThemeNodesAtEndOfHead(doc)
       ensureHeadObserver(doc)
     }
 
-    root.setAttribute('data-theme', resolved.colorScheme)
+    setAttrIfChanged(root, 'data-theme', resolved.colorScheme)
 
     const nextAttrs = resolved.attributes
     for (const attr of MANAGED_CUSTOM_ATTRS) {
       const value = nextAttrs[attr]
       if (typeof value === 'string' && value.length > 0) {
-        root.setAttribute(attr, value)
+        setAttrIfChanged(root, attr, value)
       } else {
-        root.removeAttribute(attr)
+        removeAttrIfPresent(root, attr)
       }
     }
-    root.setAttribute('data-theme-scope', resolved.scope)
+    setAttrIfChanged(root, 'data-theme-scope', resolved.scope)
 
     setCustomThemeState({
       active: true,
@@ -386,24 +505,27 @@ export function applyThemeToDom(
 
   // Built-in theme (either no custom theme at all, `builtin:<mode>` in this scope, or safe mode)
   removeAllThemeCssLinks(doc)
-  const existingStyle = doc.getElementById(CUSTOM_THEME_STYLE_ID)
-  if (existingStyle) {
-    existingStyle.remove()
+  if (existingStyleEl) {
+    existingStyleEl.remove()
   }
 
-  root.removeAttribute('data-custom-theme')
-  root.removeAttribute('data-bubble-shape')
-  root.removeAttribute('data-bubble-tail')
+  removeAttrIfPresent(root, 'data-custom-theme')
+  removeAttrIfPresent(root, 'data-bubble-shape')
+  removeAttrIfPresent(root, 'data-bubble-tail')
 
   // Invariant: `data-theme-scope` exists ONLY when a custom theme is active in at least one scope.
   // Without any custom theme, zero new attributes are added to <html>.
   if (resolved.hasAnyCustomTheme) {
-    root.setAttribute('data-theme-scope', resolved.scope)
+    setAttrIfChanged(root, 'data-theme-scope', resolved.scope)
+    if (nextShellLock === 'custom') {
+      keepThemeNodesAtEndOfHead(doc)
+      ensureHeadObserver(doc)
+    }
   } else {
-    root.removeAttribute('data-theme-scope')
+    removeAttrIfPresent(root, 'data-theme-scope')
   }
 
-  root.setAttribute('data-theme', resolved.builtinMode)
+  setAttrIfChanged(root, 'data-theme', resolved.builtinMode)
   resetCustomThemeState()
   setActiveThemeTerminal(null)
 
@@ -412,7 +534,8 @@ export function applyThemeToDom(
 }
 
 /**
- * Strips all custom theme artifacts (including `data-layout-*`) immediately without depending on React.
+ * Strips all custom theme artifacts (including `data-layout-*`, `data-shell-lock`, and
+ * `data-theme-switching`) immediately without depending on React.
  * Used by safe mode (`Ctrl+Alt+Shift+0` / `?theme=safe`) even if React has crashed.
  */
 export function stripCustomThemeFromDom(
@@ -422,17 +545,21 @@ export function stripCustomThemeFromDom(
 ): void {
   if (!doc || !doc.documentElement) return
   const root = doc.documentElement
+  cancelTransitionSuppression(root, win)
   clearBootInlineStyles(root)
   removeAllThemeCssLinks(doc)
   const styleEl = doc.getElementById(CUSTOM_THEME_STYLE_ID)
   if (styleEl) styleEl.remove()
+  const shellStyleEl = doc.getElementById(SHELL_THEME_STYLE_ID)
+  if (shellStyleEl) shellStyleEl.remove()
+  removeAttrIfPresent(root, SHELL_LOCK_ATTR)
   for (const attr of MANAGED_CUSTOM_ATTRS) {
-    root.removeAttribute(attr)
+    removeAttrIfPresent(root, attr)
   }
   for (const attr of MANAGED_LAYOUT_ATTRS) {
-    root.removeAttribute(attr)
+    removeAttrIfPresent(root, attr)
   }
-  root.setAttribute('data-theme', fallbackBuiltin)
+  setAttrIfChanged(root, 'data-theme', fallbackBuiltin)
   resetCustomThemeState()
   setActiveThemeTerminal(null)
   const chrome = getBuiltinWindowChrome(fallbackBuiltin)

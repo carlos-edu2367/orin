@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { ApiError } from '../../api/errors'
@@ -143,14 +143,24 @@ export function ThemeScopeBridge({
     [clearRetryTimer, client, focusMinIntervalMs, retryDelaysMs, userId],
   )
 
-  // 1. Sync route pathname -> active scope & active route conversationId
-  useEffect(() => {
+  // 1. Sync route pathname -> active scope & active route conversationId BEFORE paint
+  useLayoutEffect(() => {
     const convId = extractConversationIdFromPathname(location.pathname)
     setActiveRouteConversationId(convId)
     const currentScope = themeRuntimeStore.getSnapshot().scope
     const nextScope = resolveScopeForPathname(location.pathname, currentScope)
     themeRuntimeStore.setScope(nextScope)
   }, [location.pathname])
+
+  // 1b. Hydrate Stage 2 cache for the confirmed session user BEFORE paint
+  useLayoutEffect(() => {
+    if (!userId) return
+    const previousUser = themeRuntimeStore.getSnapshot().userId
+    if (previousUser !== null && previousUser !== userId) {
+      clearConversationScopeCache()
+    }
+    themeRuntimeStore.setAuthenticatedUser(userId)
+  }, [userId])
 
   // 2. Listen for ConversationPane publishing the loaded mode for the active conversation route
   useEffect(() => {
