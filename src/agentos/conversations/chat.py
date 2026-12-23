@@ -1919,6 +1919,8 @@ class PostgresChatStore:
                     text=message,
                     initiator_kind=resolved_initiator_kind,
                     now=now,
+                    turn_id=created_turn_id,
+                    idempotency_key=idempotency_key,
                 )
         return receipt
 
@@ -2121,8 +2123,17 @@ class PostgresChatStore:
                     text=cleaned_user,
                     initiator_kind="person",
                     now=now,
+                    turn_id=str(turn_meta["turn_id"]),
                 )
         return receipt
+
+    def _is_yes_to_live_question(self, conversation_id: str, user_id: str, text: str) -> bool:
+        """Whether this "yes" goes to a turn stopped inside ask_user, so it must not also confirm a Pulse goal."""
+        from agentos.pulse.goal_confirmation import is_plain_confirmation
+
+        return is_plain_confirmation(text) and (
+            ChatApplication(self).live_question_turn(conversation_id, user_id) is not None
+        )
 
     def _record_pulse_human_interaction(
         self,
@@ -2133,12 +2144,19 @@ class PostgresChatStore:
         text: str,
         initiator_kind: str = "person",
         now: datetime | None = None,
+        turn_id: str | None = None,
+        idempotency_key: str | None = None,
+        answers_live_question: bool = False,
     ) -> None:
-        """Best-effort hook advancing Pulse bond metrics on real human messages."""
+        """Best-effort hook on real human messages: Pulse bond metrics and typed answers to a goal confirmation."""
         if mode not in {"pulse", "friend"} or initiator_kind != "person":
             return
         try:
-            from agentos.conversations.internal_messages import is_internal_system_user_message
+            from agentos.conversations.internal_messages import (
+                AGENT_DISPATCH_KEY_PREFIXES,
+                is_internal_system_user_message,
+            )
+            from agentos.pulse.goal_confirmation import confirm_goals_from_reply
             from agentos.pulse.store import PulseStore
 
             if is_internal_system_user_message("user", text, initiator_kind=initiator_kind):
@@ -2149,6 +2167,21 @@ class PostgresChatStore:
                 target_pulse = pulse_store.get_primary(user_id)
             if target_pulse is not None:
                 pulse_store.record_human_interaction(user_id, target_pulse.pulse_id, now=now)
+                # Queued text was already checked when it was queued, against the question on screen at that moment.
+                # Once promoted it may be an agent's, or older than the question now above it.
+                promoted = ("queue:", "defer:", f"{_LIVE_QUEUED_INPUT_KEY_PREFIX}queue:")
+                if not answers_live_question and not str(idempotency_key or "").startswith(
+                    (*AGENT_DISPATCH_KEY_PREFIXES, *promoted)
+                ):
+                    confirm_goals_from_reply(
+                        self._engine,
+                        user_id=user_id,
+                        pulse=target_pulse,
+                        conversation_id=conversation_id,
+                        text=text,
+                        turn_id=turn_id,
+                        now=now,
+                    )
         except Exception:
             _LOGGER.warning(
                 "could not record pulse human interaction for user=%s conversation=%s",
@@ -3568,6 +3601,8 @@ class PostgresChatStore:
         queue_id = _id("queue")
         norm_attachments = _normalize_queue_attachments(attachments)
         conv_mode = ""
+        # Read before the insert: the asking turn may take the answer, and move on, as soon as the row exists.
+        answers_live_question = origin == "user" and self._is_yes_to_live_question(conversation_id, user_id, text)
         with self._engine.begin() as c:
             conv_row = c.execute(
                 select(conversations.c.conversation_id, conversations.c.mode).where(
@@ -3600,6 +3635,8 @@ class PostgresChatStore:
                 text=text,
                 initiator_kind="person",
                 now=now,
+                idempotency_key=key,
+                answers_live_question=answers_live_question,
             )
         return {
             "queue_id": queue_id,

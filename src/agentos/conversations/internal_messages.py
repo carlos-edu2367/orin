@@ -35,6 +35,10 @@ _INTERNAL_SYSTEM_PREFIXES = (
     "esta é uma execução agendada acontecendo agora.",
 )
 
+# Idempotency keys of turns an agent starts in another session with its own tools (agentic/tools/orin). They are
+# stored with ``initiator_kind="person"``, but the text was written by the agent.
+AGENT_DISPATCH_KEY_PREFIXES = ("friend:", "sess_start_", "sess_msg_", "sess_plan_", "sess_ans_", "code_start_", "code_decision_")
+
 _INTERNAL_BRACKET_RE = re.compile(
     r"^\[\s*(?:sistema|system)\s*[·:\-—|]",
     re.IGNORECASE,
@@ -99,6 +103,7 @@ def load_schedule_sources_by_id(
 
 
 __all__ = [
+    "AGENT_DISPATCH_KEY_PREFIXES",
     "INTERNAL_INITIATOR_KINDS",
     "INTERNAL_SCHEDULE_SOURCES",
     "is_internal_system_user_message",

@@ -12,6 +12,8 @@ Sources (strictly ``user_id``-isolated):
    ``objetivo(s)``, ``OKR``, ``ata de`` + a numbered/bulleted list).
 
 Security & anti-spam invariants:
+- Mines only what the person wrote: prompts of schedules, wakeups and sessions started by an agent are skipped.
+- A goal from a memory or a conversation that restates a known goal (any status) is not suggested again.
 - Reprocesses each source ONLY when its SHA-256 changes (persisted in ``pulse_observation_cursors``).
 - Frames every source body with cryptographic nonce tags (``frame_untrusted_content``) and explicit
   untrusted-data boundaries so injected instructions inside files/memories/messages cannot hijack
@@ -45,14 +47,17 @@ from typing import Any
 import unicodedata
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import and_, not_, or_, select
 from sqlalchemy.engine import Engine
 
+from agentos.conversations.internal_messages import AGENT_DISPATCH_KEY_PREFIXES, is_internal_system_user_message
 from agentos.installation import orin_paths
 from agentos.permissions.taint import frame_untrusted_content
 from agentos.persistence.postgres.schema import (
     agent_memories,
+    conversation_input_queue,
     conversation_messages,
+    conversation_turns,
     conversations,
     projects,
     workspace_roots,
@@ -444,6 +449,69 @@ def compute_goal_fingerprint(
 
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
     return f"fp_{digest}"
+
+
+_RESTATEMENT_STOPWORDS = frozenset(
+    "a o as os um uma de do da dos das em no na nos nas para pra pro por com e ou que ao aos the an of in on at to "
+    "for with and or my meu minha meus minhas".split()
+)
+_NEGATION_TOKENS = frozenset(
+    "nao nunca jamais nem nenhum nenhuma sem parar pare deixar deixe evitar evite cancelar cancele apenas somente so "
+    "exceto not no never without stop quit avoid cancel only except".split()
+)
+_MIN_RESTATEMENT_TOKENS = 5
+_DUE_DATE_DETAIL_RE = re.compile(r"Prazo: \d{4}-\d{2}-\d{2}")
+
+
+def _content_tokens(*texts: str | None) -> set[str]:
+    tokens = _normalize_alnum_tokens(" ".join(str(t) for t in texts if t)).split()
+    return {
+        t[:-1] if len(t) > 3 and t.endswith("s") and t not in _NEGATION_TOKENS else t
+        for t in tokens
+        if t not in _RESTATEMENT_STOPWORDS
+    }
+
+
+def _distinguishing_tokens(tokens: set[str]) -> set[str]:
+    return {t for t in tokens if t in _NEGATION_TOKENS or any(ch.isdigit() for ch in t)}
+
+
+def find_restated_objective(
+    goal: ExtractedGoal,
+    project_id: str | None,
+    objectives: Sequence[PulseObjective],
+) -> PulseObjective | None:
+    """The known objective that ``goal`` says again in other words, or None.
+
+    Conservative on purpose, because a match hides the suggestion: every content word of one title must appear in the
+    other goal's title or details, and both must have the same numbers and negations. A completed objective does not
+    count: the person may take the goal up again.
+    """
+    goal_title = _content_tokens(goal.title)
+    goal_full = goal_title | _content_tokens(goal.metric, goal.target)
+    for obj in objectives:
+        if project_id and obj.project_id and project_id != obj.project_id:
+            continue
+        if goal.due_date and obj.target_date and _ensure_utc(goal.due_date) != _ensure_utc(obj.target_date):
+            continue
+        if obj.status == "completed" or (obj.tracking_config or {}).get("retired_by") == "goal_miner":
+            continue
+        # Without structured details the description is the quote, which may hold other goals of the same sentence.
+        details = "" if obj.description == obj.evidence_quote else _DUE_DATE_DETAIL_RE.sub("", obj.description or "")
+        obj_title = _content_tokens(obj.title)
+        obj_full = obj_title | _content_tokens(details)
+        if _distinguishing_tokens(goal_full) != _distinguishing_tokens(obj_full):
+            continue
+        if (len(goal_title) >= _MIN_RESTATEMENT_TOKENS and goal_title <= obj_full) or (
+            len(obj_title) >= _MIN_RESTATEMENT_TOKENS and obj_title <= goal_full
+        ):
+            return obj
+    return None
+
+
+def _is_promoted_key(idempotency_key: Any) -> bool:
+    """True for a turn made from queued text (``queue:``, ``defer:`` or the voice-call variant ``live-q-queue:``)."""
+    return str(idempotency_key or "").startswith(("queue:", "defer:", "live-q-queue:"))
 
 
 def looks_like_goal_list(text: str | None) -> bool:
@@ -1017,6 +1085,8 @@ class GoalMiner:
 
         # 4) Recent user messages matching goal-list heuristic (last 14 days, isolated by user_id)
         if include_conversations:
+            from agentos.agentic.tools.orin.session_delivery import FRIEND_MESSAGE_PREFIX
+
             cutoff = utc_now - timedelta(days=14)
             cutoff_db = cutoff.replace(tzinfo=None) if self._engine.dialect.name == "sqlite" else cutoff
             with self._engine.connect() as conn:
@@ -1026,29 +1096,74 @@ class GoalMiner:
                         conversation_messages.c.conversation_id,
                         conversation_messages.c.content,
                         conversations.c.project_id,
+                        conversation_turns.c.idempotency_key,
                     )
                     .select_from(
                         conversation_messages.join(
                             conversations,
                             (conversation_messages.c.conversation_id == conversations.c.conversation_id)
                             & (conversations.c.user_id == pulse.user_id),
+                        ).outerjoin(
+                            conversation_turns,
+                            conversation_turns.c.turn_id == conversation_messages.c.turn_id,
                         )
                     )
                     .where(
                         conversation_messages.c.user_id == pulse.user_id,
                         conversation_messages.c.role == "user",
                         conversation_messages.c.created_at >= cutoff_db,
+                        or_(
+                            conversation_turns.c.turn_id.is_(None),
+                            and_(
+                                conversation_turns.c.scheduled_by_schedule_id.is_(None),
+                                conversation_turns.c.initiator_kind == "person",
+                                *(
+                                    not_(conversation_turns.c.idempotency_key.startswith(prefix, autoescape=True))
+                                    for prefix in AGENT_DISPATCH_KEY_PREFIXES
+                                ),
+                            ),
+                        ),
                     )
                     .order_by(conversation_messages.c.created_at.desc())
                     .limit(100)
                 )
                 msg_rows = conn.execute(msg_stmt).mappings().all()
+                # Queued text an agent sent with the person's authority becomes an ordinary turn without any prefix.
+                promoted_conversations = {
+                    str(r["conversation_id"]) for r in msg_rows if _is_promoted_key(r["idempotency_key"])
+                }
+                agent_texts: dict[str, list[str]] = {}
+                if promoted_conversations:
+                    for queued in conn.execute(
+                        select(conversation_input_queue.c.conversation_id, conversation_input_queue.c.content).where(
+                            conversation_input_queue.c.user_id == pulse.user_id,
+                            conversation_input_queue.c.conversation_id.in_(sorted(promoted_conversations)),
+                            or_(
+                                conversation_input_queue.c.origin != "user",
+                                *(
+                                    conversation_input_queue.c.idempotency_key.startswith(prefix, autoescape=True)
+                                    for prefix in AGENT_DISPATCH_KEY_PREFIXES
+                                ),
+                            ),
+                        )
+                    ).mappings():
+                        text = str(queued["content"] or "").strip()
+                        if text:
+                            agent_texts.setdefault(str(queued["conversation_id"]), []).append(text)
 
             for row in msg_rows:
                 pid = str(row["project_id"]) if row.get("project_id") else None
                 if scoped and pid and pid not in scoped:
                     continue
                 content = str(row.get("content") or "").strip()
+                # Text an agent added to a turn of the person's (a queued message) carries this prefix.
+                if content.startswith(FRIEND_MESSAGE_PREFIX) or is_internal_system_user_message("user", content):
+                    continue
+                # A promoted turn joins the queued texts with blank lines; only a whole one counts.
+                if _is_promoted_key(row["idempotency_key"]) and any(
+                    f"\n\n{text}\n\n" in f"\n\n{content}\n\n" for text in agent_texts.get(str(row["conversation_id"]), ())
+                ):
+                    continue
                 if not looks_like_goal_list(content):
                     continue
                 msg_id = str(row["message_id"])
@@ -1452,6 +1567,18 @@ class GoalMiner:
                         skipped_existing += 1
                     continue
 
+                if source.origin != "instruction_file":
+                    restated = find_restated_objective(goal, resolved_project_id, all_pulse_objs_incl_rejected)
+                    if restated is not None:
+                        _LOGGER.info(
+                            "Goal from %s restates objective %s (%s); not suggested again",
+                            source.default_source_ref,
+                            restated.objective_id,
+                            restated.status,
+                        )
+                        skipped_existing += 1
+                        continue
+
                 initial_tracking_cfg = (
                     {"source_refs": [base_ref]} if source.origin == "instruction_file" else None
                 )
@@ -1714,6 +1841,7 @@ __all__ = [
     "compute_goal_fingerprint",
     "evidence_quote_in_source",
     "find_evidence_line",
+    "find_restated_objective",
     "looks_like_goal_list",
     "parse_extracted_goals",
 ]

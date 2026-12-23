@@ -299,7 +299,7 @@ class BackgroundAgentRegistry:
                 cb(entry)
             except Exception:  # noqa: BLE001
                 logger.warning("background agent on_finish callback failed for %s", clean_id, exc_info=True)
-        # Emit structured pulse.task.finished for Pulse (subagent only alerts user on failure unless report requested).
+        # Emit structured pulse.task.finished for Pulse (never alerts the person unless a report was requested).
         pulse_eng = self._pulse_engine
         if pulse_eng is not None and entry is not None and entry.conversation_id:
             try:

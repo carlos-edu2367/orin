@@ -876,8 +876,14 @@ class PulseActionResolver:
         now: datetime | None = None,
         authorize_fn: Callable[[ActionInspection], None] | None = None,
         defer_notifications: bool = False,
+        append_chat_bubbles: bool = True,
+        resolved_by_message_id: str | None = None,
     ) -> tuple[dict[str, Any], Callable[[], None] | None]:
-        """Resolve an inline proactive action atomically with CAS fencing and durable dispatch."""
+        """Resolve an inline proactive action atomically with CAS fencing and durable dispatch.
+
+        A typed reply passes ``append_chat_bubbles=False`` and its own message id: the chat already holds the
+        person's message and the model writes the answer.
+        """
         utc_now = _utcnow(now)
         now_db = _db_dt(self._engine, utc_now)
         clean_via = str(resolved_via or "mobile").strip().lower()[:24] or "mobile"
@@ -1360,7 +1366,7 @@ class PulseActionResolver:
 
                     # Append deterministic chat bubbles (NEVER for send_reply).
                     created_msgs: list[dict[str, object]] = []
-                    if action_type != "send_reply":
+                    if action_type != "send_reply" and append_chat_bubbles:
                         created_msgs = append_pulse_user_and_assistant_messages(
                             self._engine,
                             user_id=user_id,
@@ -1372,7 +1378,7 @@ class PulseActionResolver:
                         )
 
                     resolved_by_msg_id = (
-                        str(created_msgs[0]["message_id"]) if created_msgs else None
+                        str(created_msgs[0]["message_id"]) if created_msgs else resolved_by_message_id
                     )
                     mark_message_proactive_action_resolved(
                         conn,
