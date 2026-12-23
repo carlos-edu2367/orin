@@ -1,7 +1,15 @@
 import { THEME_COMPILER_VERSION, type CompiledChrome, type ThemeScope, type ThemeVariantName } from '../engine'
+import {
+  EMPTY_COMPOSED_LAYOUT,
+  LAYOUT_ATTR_ALLOWED_VALUES,
+  LAYOUT_ATTR_NAMES,
+  type ComposedThemeLayout,
+} from '../engine/layout'
 
 export const BOOT_CACHE_KEY = 'orin.theme.boot.v1'
 export const COMPILED_CACHE_KEY = 'orin.theme.compiled.v1'
+/** Increment when the Stage 2 compiled cache schema changes (v3 adds composed layout per scope). */
+export const COMPILED_CACHE_VERSION = 3
 export const MAX_CACHED_SCOPE_CSS_BYTES = 65_536
 
 const HEX6_RE = /^#[0-9a-fA-F]{6}$/
@@ -9,6 +17,7 @@ const SAFE_THEME_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/
 const VALID_SCOPES: readonly ThemeScope[] = ['general', 'chat', 'code', 'pulse']
 const VALID_BOOT_SCOPES: readonly BootScopeName[] = ['general', 'pulse']
 const VALID_BUILTIN_MODES = new Set(['dark', 'carbon', 'midnight', 'forest', 'light', 'system'])
+const VALID_COMPOSER_WIDTHS = new Set(['narrow', 'wide', 'full'])
 
 export type BootScopeName = 'general' | 'pulse'
 
@@ -33,17 +42,23 @@ export type CachedCompiledCustomScope = {
   readonly attributes: Readonly<Record<string, string>>
   readonly chrome: CompiledChrome
   readonly hasDualVariants: boolean
+  readonly layout: ComposedThemeLayout
 }
 
 export type CachedCompiledBuiltinScope = {
   readonly kind: 'builtin'
   readonly builtinRefMode?: 'dark' | 'carbon' | 'midnight' | 'forest' | 'light' | 'system' | null
+  readonly layout: ComposedThemeLayout
 }
 
 export type CachedCompiledScope = CachedCompiledCustomScope | CachedCompiledBuiltinScope
 
+export type CachedCompiledScopeInput =
+  | (Omit<CachedCompiledCustomScope, 'layout'> & { readonly layout?: ComposedThemeLayout })
+  | (Omit<CachedCompiledBuiltinScope, 'layout'> & { readonly layout?: ComposedThemeLayout })
+
 export type ThemeCompiledCache = {
-  readonly v: 2
+  readonly v: typeof COMPILED_CACHE_VERSION
   readonly compilerVersion: number
   readonly userId: string
   readonly revision: number
@@ -51,8 +66,13 @@ export type ThemeCompiledCache = {
   readonly scopes: Partial<Record<ThemeScope, CachedCompiledScope>>
 }
 
-export type ThemeCompiledCacheInput = Omit<ThemeCompiledCache, 'compilerVersion'> & {
+export type ThemeCompiledCacheInput = {
+  readonly v?: number
   readonly compilerVersion?: number
+  readonly userId: string
+  readonly revision: number
+  readonly hasAnyCustomTheme: boolean
+  readonly scopes: Partial<Record<ThemeScope, CachedCompiledScopeInput>>
 }
 
 export function resolveBootScopeForPathname(pathname: string | undefined): BootScopeName {
@@ -101,6 +121,39 @@ function validateBootEntry(value: unknown): ThemeBootEntry | null {
   if (rec.variant !== 'dark' && rec.variant !== 'light') return null
   if (typeof rec.bg !== 'string' || !HEX6_RE.test(rec.bg)) return null
   return { variant: rec.variant, bg: rec.bg }
+}
+
+function validateCachedLayout(value: unknown): ComposedThemeLayout | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const rec = value as Record<string, unknown>
+  if (!rec.attributes || typeof rec.attributes !== 'object' || Array.isArray(rec.attributes)) return null
+
+  const attributes: Record<string, string> = {}
+  const rawAttrs = rec.attributes as Record<string, unknown>
+  for (const attr of LAYOUT_ATTR_NAMES) {
+    const val = rawAttrs[attr]
+    if (val === undefined) continue
+    if (typeof val !== 'string' || !LAYOUT_ATTR_ALLOWED_VALUES[attr].has(val)) {
+      return null
+    }
+    attributes[attr] = val
+  }
+
+  let sidebarInitial: 'open' | 'collapsed' | null = null
+  if (rec.sidebarInitial === 'open' || rec.sidebarInitial === 'collapsed') {
+    sidebarInitial = rec.sidebarInitial
+  } else if (rec.sidebarInitial !== null && rec.sidebarInitial !== undefined) {
+    return null
+  }
+
+  let composerWidth: 'narrow' | 'wide' | 'full' | null = null
+  if (typeof rec.composerWidth === 'string' && VALID_COMPOSER_WIDTHS.has(rec.composerWidth)) {
+    composerWidth = rec.composerWidth as 'narrow' | 'wide' | 'full'
+  } else if (rec.composerWidth !== null && rec.composerWidth !== undefined) {
+    return null
+  }
+
+  return { attributes, sidebarInitial, composerWidth }
 }
 
 export function readBootCache(): ThemeBootCache | null {
@@ -156,18 +209,22 @@ export function clearBootCache(): void {
 function validateCachedScope(value: unknown): CachedCompiledScope | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const rec = value as Record<string, unknown>
+  const layout = validateCachedLayout(rec.layout)
+  if (!layout) return null
+
   if (rec.kind === 'builtin') {
     const rawMode = rec.builtinRefMode
     if (rawMode === undefined || rawMode === null) {
-      return { kind: 'builtin', builtinRefMode: null }
+      return { kind: 'builtin', builtinRefMode: null, layout }
     }
     if (typeof rawMode === 'string' && VALID_BUILTIN_MODES.has(rawMode)) {
       return {
         kind: 'builtin',
         builtinRefMode: rawMode as CachedCompiledBuiltinScope['builtinRefMode'],
+        layout,
       }
     }
-    return { kind: 'builtin', builtinRefMode: null }
+    return { kind: 'builtin', builtinRefMode: null, layout }
   }
   if (rec.kind !== 'custom') return null
   if (typeof rec.ref !== 'string' || !SAFE_THEME_ID_RE.test(rec.ref)) return null
@@ -199,12 +256,14 @@ function validateCachedScope(value: unknown): CachedCompiledScope | null {
     attributes,
     chrome: { background: chrome.background, symbol: chrome.symbol },
     hasDualVariants: rec.hasDualVariants === true,
+    layout,
   }
 }
 
 /**
  * Reads Stage 2 compiled cache ONLY when the stored `userId` matches the confirmed user.
  * When a different user is stored, both Stage 1 and Stage 2 caches are immediately discarded.
+ * When cache format version or compiler version differs, only Stage 2 is discarded so Stage 1 boot colors stay intact.
  */
 export function readCompiledCache(expectedUserId: string): ThemeCompiledCache | null {
   if (!expectedUserId) return null
@@ -217,12 +276,11 @@ export function readCompiledCache(expectedUserId: string): ThemeCompiledCache | 
       return null
     }
     const rec = parsed as Record<string, unknown>
-    if (rec.v !== 2 || typeof rec.userId !== 'string' || rec.userId !== expectedUserId) {
+    if (typeof rec.userId !== 'string' || rec.userId !== expectedUserId) {
       clearAllThemeCaches()
       return null
     }
-    if (rec.compilerVersion !== THEME_COMPILER_VERSION) {
-      // App compiler updated: discard stale Stage 2 CSS while keeping Stage 1 boot colors intact
+    if (rec.v !== COMPILED_CACHE_VERSION || rec.compilerVersion !== THEME_COMPILER_VERSION) {
       clearCompiledCache()
       return null
     }
@@ -240,7 +298,7 @@ export function readCompiledCache(expectedUserId: string): ThemeCompiledCache | 
       if (validated) scopes[scope] = validated
     }
     return {
-      v: 2,
+      v: COMPILED_CACHE_VERSION,
       compilerVersion: THEME_COMPILER_VERSION,
       userId: rec.userId,
       revision,
@@ -259,14 +317,15 @@ export function writeCompiledCache(cache: ThemeCompiledCacheInput): void {
   for (const scope of VALID_SCOPES) {
     const entry = cache.scopes[scope]
     if (!entry) continue
+    const layout = entry.layout ?? EMPTY_COMPOSED_LAYOUT
     if (entry.kind === 'custom' && byteLength(entry.css) > MAX_CACHED_SCOPE_CSS_BYTES) {
-      filteredScopes[scope] = { kind: 'builtin', builtinRefMode: null }
+      filteredScopes[scope] = { kind: 'builtin', builtinRefMode: null, layout }
       continue
     }
-    filteredScopes[scope] = entry
+    filteredScopes[scope] = { ...entry, layout }
   }
   const payload: ThemeCompiledCache = {
-    v: 2,
+    v: COMPILED_CACHE_VERSION,
     compilerVersion: cache.compilerVersion ?? THEME_COMPILER_VERSION,
     userId: cache.userId,
     revision: cache.revision,

@@ -929,6 +929,23 @@ export async function installEquivalenceMocks(page) {
       return
     }
 
+    // No custom theme. A default `{}` is an invalid payload: the app would retry for ~6s and then re-apply the saved
+    // preferences over the attributes of the combination being captured.
+    if (method === 'GET' && pathname === '/v1/themes/active') {
+      await fulfillJson(route, {
+        revision: 0,
+        use_theme_layout: true,
+        refs: { general: null, chat: null, code: null, pulse: null },
+        themes: {},
+        missing: [],
+      })
+      return
+    }
+    if (method === 'GET' && pathname === '/v1/themes') {
+      await fulfillJson(route, { themes: [], presets: [], limits: { themes: 100 } })
+      return
+    }
+
     // Instance & auth
     if (method === 'GET' && pathname === '/v1/instance') {
       await fulfillJson(route, INSTANCE_INFO)

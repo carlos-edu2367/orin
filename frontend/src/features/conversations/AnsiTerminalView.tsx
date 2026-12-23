@@ -1,11 +1,56 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Terminal } from '@xterm/xterm'
+import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import type { CompiledTerminal } from '../themes/engine'
+import { useActiveThemeTerminal } from '../themes/runtime/terminal'
 
 export interface AnsiTerminalViewProps {
   output?: string
   chunks?: readonly string[]
   testId?: string
+}
+
+// Map CompiledTerminal (16 ANSI colors + bg/fg/cursor) to xterm's ITheme.
+function toXtermTheme(theme: CompiledTerminal): ITheme {
+  const [
+    black,
+    red,
+    green,
+    yellow,
+    blue,
+    magenta,
+    cyan,
+    white,
+    brightBlack,
+    brightRed,
+    brightGreen,
+    brightYellow,
+    brightBlue,
+    brightMagenta,
+    brightCyan,
+    brightWhite,
+  ] = theme.ansi
+  return {
+    background: theme.background,
+    foreground: theme.foreground,
+    cursor: theme.cursor,
+    black,
+    red,
+    green,
+    yellow,
+    blue,
+    magenta,
+    cyan,
+    white,
+    brightBlack,
+    brightRed,
+    brightGreen,
+    brightYellow,
+    brightBlue,
+    brightMagenta,
+    brightCyan,
+    brightWhite,
+  }
 }
 
 const ANSI_STRIP_RE = new RegExp(
@@ -35,7 +80,27 @@ export const AnsiTerminalView: React.FC<AnsiTerminalViewProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
   const writtenLenRef = useRef<number>(0)
+  const hadCustomThemeRef = useRef<boolean>(false)
   const [fallbackMode, setFallbackMode] = useState<boolean>(() => !canMountXterm())
+
+  const activeThemeTerminal = useActiveThemeTerminal()
+  const xtermTheme = useMemo<ITheme | null>(
+    () => (activeThemeTerminal ? toXtermTheme(activeThemeTerminal) : null),
+    [activeThemeTerminal],
+  )
+  const xtermThemeRef = useRef<ITheme | null>(xtermTheme)
+  // Declared before the mount effect, so a terminal created in the same commit already sees the current colors
+  useEffect(() => {
+    xtermThemeRef.current = xtermTheme
+  }, [xtermTheme])
+
+  const containerStyle = useMemo<React.CSSProperties | undefined>(
+    () =>
+      activeThemeTerminal
+        ? { backgroundColor: activeThemeTerminal.background, color: activeThemeTerminal.foreground }
+        : undefined,
+    [activeThemeTerminal],
+  )
 
   const fullText = useMemo(() => {
     if (chunks && chunks.length > 0) {
@@ -52,6 +117,7 @@ export const AnsiTerminalView: React.FC<AnsiTerminalViewProps> = ({
     let terminal: Terminal | null = null
     let fitAddon: FitAddon | null = null
     try {
+      const initialTheme = xtermThemeRef.current
       terminal = new Terminal({
         disableStdin: true,
         convertEol: true,
@@ -59,7 +125,9 @@ export const AnsiTerminalView: React.FC<AnsiTerminalViewProps> = ({
         scrollback: 5000,
         fontSize: 12,
         fontFamily: 'var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)',
+        ...(initialTheme ? { theme: initialTheme } : {}),
       })
+      hadCustomThemeRef.current = initialTheme !== null
       fitAddon = new FitAddon()
       terminal.loadAddon(fitAddon)
       terminal.open(host)
@@ -92,15 +160,30 @@ export const AnsiTerminalView: React.FC<AnsiTerminalViewProps> = ({
       window.removeEventListener('resize', onResize)
       termRef.current = null
       writtenLenRef.current = 0
+      hadCustomThemeRef.current = false
       try {
         terminal?.dispose()
       } catch {
         // Ignore teardown errors
       }
     }
-    // Mount once when xterm mode is active; incremental writes happen in the effect below
+    // Mount once when xterm mode is active; incremental writes and theme updates happen below
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fallbackMode])
+
+  // Swap xterm theme live without recreating the terminal or losing scroll/output.
+  useEffect(() => {
+    if (fallbackMode) return
+    const terminal = termRef.current
+    if (!terminal) return
+    if (xtermTheme !== null) {
+      terminal.options.theme = xtermTheme
+      hadCustomThemeRef.current = true
+    } else if (hadCustomThemeRef.current) {
+      terminal.options.theme = {}
+      hadCustomThemeRef.current = false
+    }
+  }, [fallbackMode, xtermTheme])
 
   useEffect(() => {
     if (fallbackMode) return
@@ -122,6 +205,7 @@ export const AnsiTerminalView: React.FC<AnsiTerminalViewProps> = ({
     return (
       <pre
         data-testid={`${testId}-fallback`}
+        style={containerStyle}
         className="code-workbench__terminal-output max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-[var(--surface-raised)] p-2 font-mono text-xs text-[var(--text-primary)]"
       >
         {plain}
@@ -133,6 +217,7 @@ export const AnsiTerminalView: React.FC<AnsiTerminalViewProps> = ({
     <div
       ref={containerRef}
       data-testid={testId}
+      style={containerStyle}
       className="code-workbench__terminal-output max-h-72 min-h-20 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--surface-raised)] p-1 text-xs text-[var(--text-primary)]"
     />
   )

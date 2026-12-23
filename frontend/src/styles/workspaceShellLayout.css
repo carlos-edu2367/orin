@@ -3,6 +3,33 @@
    so the inner <main> must use a single column, fill the stage height, and not
    isolate its stacking context below .canvas-header (z-index: 5). */
 
+:root {
+  --orin-sidebar-width: 264px;
+}
+
+:root:has(.workspace-shell[data-rail-collapsed="true"]),
+:root:has(.chat [data-rail-collapsed="true"]) {
+  --orin-sidebar-width: 64px;
+}
+
+.workspace-shell {
+  --orin-sidebar-width: 264px;
+}
+
+.workspace-shell[data-rail-collapsed="true"] {
+  --orin-sidebar-width: 64px;
+}
+
+@media (max-width: 900px) {
+  :root,
+  :root:has(.workspace-shell[data-rail-collapsed="true"]),
+  :root:has(.chat [data-rail-collapsed="true"]),
+  .workspace-shell,
+  .workspace-shell[data-rail-collapsed="true"] {
+    --orin-sidebar-width: 0px;
+  }
+}
+
 .canvas-stage:has(> .home),
 .canvas-stage:has(> .chat) {
   overflow: hidden;

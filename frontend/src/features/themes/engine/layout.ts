@@ -1,7 +1,14 @@
 /**
- * Ponto de extensão de layout (Onda 3A adicionará a emissão de `data-layout-*`).
- * Nesta onda, valida rigorosamente `theme.layout` contra o schema v1 para impedir
- * entradas inválidas ou hostis e expõe o contrato estável para o compilador.
+ * Theme layout validation and cross-scope composition (Spec Section 7, Wave 3A).
+ *
+ * Ownership rule:
+ * - `sidebar`, `header`, and `density` ALWAYS come from the `general` theme.
+ * - `composer` comes from the current scope theme, falling back per-property to `general`.
+ * - `codePanel` comes from the `code` theme, falling back to `general`.
+ *
+ * Therefore `compileLayout` only validates `theme.layout` for `compileTheme` (returning empty
+ * attributes so a single-scope compile never leaks layout attributes), while `composeLayout`
+ * produces the final `data-layout-*` attributes in the runtime from up to 3 themes.
  */
 import { assertSafeObject, ThemeCompileError } from './errors'
 import type { ThemeLayout } from './types'
@@ -25,9 +32,50 @@ const ALLOWED_LAYOUT_KEYS: ReadonlySet<string> = new Set([
 const ALLOWED_SIDEBAR_KEYS: ReadonlySet<string> = new Set(['side', 'style', 'initial'])
 const ALLOWED_COMPOSER_KEYS: ReadonlySet<string> = new Set(['style', 'width'])
 
+export const LAYOUT_ATTR_NAMES = [
+  'data-layout-sidebar-side',
+  'data-layout-sidebar-style',
+  'data-layout-header',
+  'data-layout-density',
+  'data-layout-composer',
+  'data-layout-composer-width',
+  'data-layout-code-panel',
+] as const
+
+export type LayoutAttrName = (typeof LAYOUT_ATTR_NAMES)[number]
+
+export const LAYOUT_ATTR_ALLOWED_VALUES: Readonly<Record<LayoutAttrName, ReadonlySet<string>>> = {
+  'data-layout-sidebar-side': new Set(['right']),
+  'data-layout-sidebar-style': new Set(['floating']),
+  'data-layout-header': new Set(['compact']),
+  'data-layout-density': new Set(['compact', 'comfortable']),
+  'data-layout-composer': new Set(['floating']),
+  'data-layout-composer-width': new Set(['narrow', 'wide', 'full']),
+  'data-layout-code-panel': new Set(['left']),
+}
+
 export interface CompiledLayout {
   readonly attributes: Record<string, string>
   readonly vars: Record<string, string>
+}
+
+export interface ComposedThemeLayout {
+  readonly attributes: Readonly<Record<string, string>>
+  readonly sidebarInitial: 'open' | 'collapsed' | null
+  readonly composerWidth: 'narrow' | 'wide' | 'full' | null
+}
+
+export const EMPTY_COMPOSED_LAYOUT: ComposedThemeLayout = Object.freeze({
+  attributes: Object.freeze({}),
+  sidebarInitial: null,
+  composerWidth: null,
+})
+
+export interface ComposeLayoutSources {
+  readonly general?: ThemeLayout
+  readonly currentScope?: ThemeLayout
+  readonly codeScope?: ThemeLayout
+  readonly enabled?: boolean
 }
 
 function assertEnum(value: unknown, allowed: ReadonlySet<string>, path: string): void {
@@ -36,9 +84,10 @@ function assertEnum(value: unknown, allowed: ReadonlySet<string>, path: string):
   }
 }
 
-export function compileLayout(layout?: ThemeLayout): CompiledLayout {
+/** Validates a ThemeLayout object strictly against schema v1. */
+export function validateThemeLayout(layout?: ThemeLayout): ThemeLayout | undefined {
   if (layout === undefined) {
-    return { attributes: {}, vars: {} }
+    return undefined
   }
   const obj = assertSafeObject(layout, 'layout')
   for (const key of Object.keys(obj)) {
@@ -71,6 +120,68 @@ export function compileLayout(layout?: ThemeLayout): CompiledLayout {
   }
   if (obj.codePanel !== undefined) assertEnum(obj.codePanel, CODE_PANELS, 'layout.codePanel')
 
-  // Emissão de data-layout-* fica a cargo do pacote 3A na onda 3.
+  return layout
+}
+
+/**
+ * Validates `theme.layout` inside `compileTheme`.
+ * Layout attributes are composed across scopes in the runtime via `composeLayout`, not emitted per-scope here.
+ */
+export function compileLayout(layout?: ThemeLayout): CompiledLayout {
+  validateThemeLayout(layout)
   return { attributes: {}, vars: {} }
+}
+
+/**
+ * Composes `data-layout-*` attributes, initial sidebar state, and composer width override
+ * from the general, current-scope, and code-scope themes. Only non-default values are emitted.
+ */
+export function composeLayout(sources: ComposeLayoutSources): ComposedThemeLayout {
+  if (sources.enabled === false) {
+    return EMPTY_COMPOSED_LAYOUT
+  }
+
+  const general = validateThemeLayout(sources.general)
+  const current = validateThemeLayout(sources.currentScope)
+  const code = validateThemeLayout(sources.codeScope)
+
+  const attributes: Record<string, string> = {}
+
+  // Sidebar, header, and density come strictly from the general theme
+  if (general?.sidebar?.side === 'right') {
+    attributes['data-layout-sidebar-side'] = 'right'
+  }
+  if (general?.sidebar?.style === 'floating') {
+    attributes['data-layout-sidebar-style'] = 'floating'
+  }
+  const sidebarInitial = general?.sidebar?.initial ?? null
+
+  if (general?.header === 'compact') {
+    attributes['data-layout-header'] = 'compact'
+  }
+  if (general?.density === 'compact' || general?.density === 'comfortable') {
+    attributes['data-layout-density'] = general.density
+  }
+
+  // Composer comes from the current scope theme, falling back per-property to general
+  const composerStyle = current?.composer?.style ?? general?.composer?.style
+  if (composerStyle === 'floating') {
+    attributes['data-layout-composer'] = 'floating'
+  }
+  const composerWidth = current?.composer?.width ?? general?.composer?.width ?? null
+  if (composerWidth !== null) {
+    attributes['data-layout-composer-width'] = composerWidth
+  }
+
+  // Code panel side comes from the code scope theme, falling back to general
+  const codePanel = code?.codePanel ?? general?.codePanel
+  if (codePanel === 'left') {
+    attributes['data-layout-code-panel'] = 'left'
+  }
+
+  return {
+    attributes,
+    sidebarInitial,
+    composerWidth,
+  }
 }

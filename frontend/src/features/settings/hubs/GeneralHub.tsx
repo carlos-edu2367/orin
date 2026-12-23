@@ -23,6 +23,7 @@ import {
 import { AboutSection } from '../AboutSection'
 import { BackgroundSection } from '../BackgroundSection'
 import { RuntimeSettingsPage } from '../RuntimeSettingsPage'
+import { ThemeGallery } from '../../themes/gallery'
 import { SettingsAccordion } from './SettingsAccordion'
 
 export type SettingsHubSectionProps = {
@@ -133,6 +134,7 @@ export function GeneralHub({
     reduceMotion,
     glassIntensity,
     chatWidth,
+    themeSetsChatWidth,
     chatFontSize,
     chatToolContrast,
     userMessageStyle,
@@ -192,58 +194,65 @@ export function GeneralHub({
           <p>{t('settings.general.appearanceDescription')}</p>
         </div>
 
-        <div className="unified-hub__group">
-          <span className="unified-hub__label">{t('settings.general.themeLabel')}</span>
-          <div className="unified-hub__theme-grid">
-            {THEME_MODES.map((item) => {
-              const active = mode === item.id
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={`theme-mode-${item.id}`}
-                  aria-pressed={active}
-                  className={`unified-hub__choice-card${active ? ' is-active' : ''}`}
-                  onClick={() => setMode(item.id)}
-                >
-                  <span className={`preferences-theme-card__preview is-${item.id}`} aria-hidden="true">
-                    <span className="preferences-theme-card__preview-rail" />
-                    <span className="preferences-theme-card__preview-canvas" />
-                  </span>
-                  <span className="unified-hub__choice-title">{t(item.labelKey)}</span>
-                </button>
-              )
-            })}
-          </div>
-        </div>
+        <ThemeGallery
+          client={apiClient}
+          builtinSection={
+            <>
+              <div className="unified-hub__group">
+                <span className="unified-hub__label">{t('settings.general.themeLabel')}</span>
+                <div className="unified-hub__theme-grid">
+                  {THEME_MODES.map((item) => {
+                    const active = mode === item.id
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-testid={`theme-mode-${item.id}`}
+                        aria-pressed={active}
+                        className={`unified-hub__choice-card${active ? ' is-active' : ''}`}
+                        onClick={() => setMode(item.id)}
+                      >
+                        <span className={`preferences-theme-card__preview is-${item.id}`} aria-hidden="true">
+                          <span className="preferences-theme-card__preview-rail" />
+                          <span className="preferences-theme-card__preview-canvas" />
+                        </span>
+                        <span className="unified-hub__choice-title">{t(item.labelKey)}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
 
-        <div className="unified-hub__group">
-          <span className="unified-hub__label">{t('settings.general.accentLabel')}</span>
-          <div className="preferences-accent-list" role="group" aria-label={t('settings.general.accentLabel')}>
-            {THEME_ACCENTS.map((accentOption) => {
-              const active = accent === accentOption.id
-              const label = t(accentOption.labelKey)
-              return (
-                <button
-                  key={accentOption.id}
-                  type="button"
-                  data-testid={`theme-accent-${accentOption.id}`}
-                  aria-pressed={active}
-                  aria-label={label}
-                  title={label}
-                  className={`preferences-accent-swatch is-${accentOption.id}${active ? ' is-active' : ''}`}
-                  onClick={() => setAccent(accentOption.id)}
-                >
-                  <span
-                    className={`preferences-accent-swatch__dot is-${accentOption.id}`}
-                    aria-hidden="true"
-                  />
-                  <span>{label}</span>
-                </button>
-              )
-            })}
-          </div>
-        </div>
+              <div className="unified-hub__group">
+                <span className="unified-hub__label">{t('settings.general.accentLabel')}</span>
+                <div className="preferences-accent-list" role="group" aria-label={t('settings.general.accentLabel')}>
+                  {THEME_ACCENTS.map((accentOption) => {
+                    const active = accent === accentOption.id
+                    const label = t(accentOption.labelKey)
+                    return (
+                      <button
+                        key={accentOption.id}
+                        type="button"
+                        data-testid={`theme-accent-${accentOption.id}`}
+                        aria-pressed={active}
+                        aria-label={label}
+                        title={label}
+                        className={`preferences-accent-swatch is-${accentOption.id}${active ? ' is-active' : ''}`}
+                        onClick={() => setAccent(accentOption.id)}
+                      >
+                        <span
+                          className={`preferences-accent-swatch__dot is-${accentOption.id}`}
+                          aria-hidden="true"
+                        />
+                        <span>{label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            </>
+          }
+        />
 
         <div className="unified-hub__group">
           <span className="unified-hub__label">{t('settings.general.glassIntensityLabel')}</span>
@@ -323,6 +332,11 @@ export function GeneralHub({
         <div className="unified-hub__group">
           <span className="unified-hub__label">{t('settings.general.chatWidthLabel')}</span>
           <p className="unified-hub__hint">{t('settings.general.chatWidthDescription')}</p>
+          {themeSetsChatWidth && (
+            <p className="unified-hub__hint" role="status" data-testid="chat-width-theme-hint">
+              {t('settings.general.chatWidthFromTheme')}
+            </p>
+          )}
           <div className="unified-hub__segmented" role="group" aria-label={t('settings.general.chatWidthLabel')}>
             {CHAT_WIDTH_OPTIONS.map((opt) => {
               const active = chatWidth === opt.id

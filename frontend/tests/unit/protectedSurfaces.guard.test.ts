@@ -126,9 +126,34 @@ describe('protected surfaces AST & CSS guard (Pacote 1D)', () => {
   it('recomputes inside protected surfaces every token that a component derives from theme tokens', () => {
     const LEAF_TOKENS = new Map([
       ['--quota-color', '.quota-ring defines and reads it on the same element, and never contains a protected surface'],
+      ['--orin-chat-panel-bottom', 'a distance, not a color: only the side panels of the conversation read it, to end above the floating composer'],
     ])
     const PROTECTED_SCOPE = '[data-orin-protected][data-theme]'
     const missing: string[] = []
+    // `--_x` is private to one stylesheet and read only by the bubble that declares it (and its pseudo-elements). A
+    // protected surface inherits the value, but nothing in it reads the name.
+    const PRIVATE_SUBJECTS: Record<string, RegExp> = {
+      'src/styles/bubbleShapes.css': /\.bubble--(?:user|assistant)(?::where\([^)]*\))?(?:::(?:before|after))?$/,
+    }
+    const privateReaders: string[] = []
+    for (const ext of ['.css', '.tsx', '.ts'] as const) {
+      for (const rel of walkProductionFiles(SRC_ROOT, FRONTEND_ROOT, ext)) {
+        const content = fs.readFileSync(path.join(FRONTEND_ROOT, rel), 'utf-8')
+        if (!content.includes('--_')) continue
+        const subject = PRIVATE_SUBJECTS[rel]
+        if (!subject) {
+          privateReaders.push(rel)
+          continue
+        }
+        postcss.parse(content).walkDecls((decl) => {
+          if (!decl.value.includes('var(--_') || decl.parent?.type !== 'rule') return
+          for (const selector of (decl.parent as postcss.Rule).selectors) {
+            if (!subject.test(selector.trim())) privateReaders.push(`${rel}: ${selector}`)
+          }
+        })
+      }
+    }
+    expect(privateReaders, 'Private --_ tokens read outside the element that declares them').toEqual([])
     const usedExceptions = new Set<string>()
     for (const rel of walkProductionFiles(SRC_ROOT, FRONTEND_ROOT, '.css')) {
       if (rel === 'src/styles/protectedSurface.css') continue
@@ -141,7 +166,7 @@ describe('protected surfaces AST & CSS guard (Pacote 1D)', () => {
         const selectors = (rule as postcss.Rule).selectors
         if (selectors.includes('[data-theme="dark"]')) byVariant.dark.add(decl.prop)
         if (selectors.includes('[data-theme="light"]')) byVariant.light.add(decl.prop)
-        if (/^--(?:orin-part|tw)-/.test(decl.prop) || !decl.value.includes('var(')) return
+        if (/^--(?:orin-part-|tw-|_)/.test(decl.prop) || !decl.value.includes('var(')) return
         if (selectors.includes(PROTECTED_SCOPE)) recomputed.set(decl.prop, decl.value)
         // A block on the surface's own attributes computes there; one that only matches the root does not
         if (selectors.some((s) => /^\[data-(?:theme|accent|glass|orin-protected)[^\s>+~.#]*$/.test(s))) return

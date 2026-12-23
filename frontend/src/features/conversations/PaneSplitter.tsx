@@ -34,6 +34,11 @@ if (typeof window !== 'undefined' && typeof window.PointerEvent === 'undefined' 
 const KEYBOARD_STEP_PX = 16
 const KEYBOARD_LARGE_STEP_PX = 64
 
+function getSplitterDirection(): 1 | -1 {
+  if (typeof document === 'undefined') return 1
+  return document.documentElement?.getAttribute('data-layout-code-panel') === 'left' ? -1 : 1
+}
+
 export type PaneSplitterProps = {
   value: number
   min: number
@@ -149,7 +154,7 @@ export function PaneSplitter({
       const { min: currentMin, max: currentMax } = boundsRef.current
       let finalValue = session.latestValue
       if (typeof clientX === 'number' && Number.isFinite(clientX) && (clientX !== 0 || !session.moved)) {
-        const delta = clientX - session.startX
+        const delta = (clientX - session.startX) * getSplitterDirection()
         finalValue = clampChatPaneWidth(session.startValue + delta, currentMin, currentMax)
       }
 
@@ -181,7 +186,7 @@ export function PaneSplitter({
       const session = dragRef.current
       if (!session) return
       const { min: currentMin, max: currentMax } = boundsRef.current
-      const delta = clientX - session.startX
+      const delta = (clientX - session.startX) * getSplitterDirection()
       session.moved = true
       const nextValue = clampChatPaneWidth(session.startValue + delta, currentMin, currentMax)
       scheduleFrameFlush(nextValue)
@@ -275,10 +280,11 @@ export function PaneSplitter({
     if (disabled) return
 
     const step = event.shiftKey ? KEYBOARD_LARGE_STEP_PX : KEYBOARD_STEP_PX
+    const dir = getSplitterDirection()
 
     if (event.key === 'ArrowLeft') {
       event.preventDefault()
-      const next = clampChatPaneWidth(value - step, min, max)
+      const next = clampChatPaneWidth(value - step * dir, min, max)
       onChange(next)
       onCommit?.(next)
       return
@@ -286,7 +292,7 @@ export function PaneSplitter({
 
     if (event.key === 'ArrowRight') {
       event.preventDefault()
-      const next = clampChatPaneWidth(value + step, min, max)
+      const next = clampChatPaneWidth(value + step * dir, min, max)
       onChange(next)
       onCommit?.(next)
       return

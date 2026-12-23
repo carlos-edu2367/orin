@@ -1,1 +1,539 @@
-/* Layout regions of a theme (spec section 7). Every rule depends on a `data-layout-*` attribute of <html>. */
+/* Layout regions of a theme (spec section 7, Wave 3A).
+   Every rule depends on a `data-layout-*` attribute on <html> so absence produces zero changes. */
+
+/* ==========================================================================
+   1. Sidebar on the right (>= 901px desktop shell + right-anchored overlays)
+   ========================================================================== */
+
+@media (min-width: 901px) {
+  html[data-layout-sidebar-side="right"] .workspace-shell,
+  html[data-layout-sidebar-side="right"] .workspace-shell[data-rail-collapsed="true"] {
+    grid-template-columns: minmax(0, 1fr) var(--orin-sidebar-width);
+  }
+
+  html[data-layout-sidebar-side="right"] .workspace-shell > .workspace-navigation {
+    grid-column: 2;
+    grid-row: 1 / -1;
+    padding: 14px 14px 14px 10px;
+    border-right: 0;
+    border-left: var(--orin-part-sidebar-border-width, 0)
+      var(--orin-part-sidebar-border-style, none)
+      var(--orin-part-sidebar-border-color, currentcolor);
+  }
+
+  html[data-layout-sidebar-side="right"] .workspace-shell[data-rail-collapsed="true"] > .workspace-navigation {
+    padding: 14px 8px;
+  }
+
+  html[data-layout-sidebar-side="right"] .workspace-shell > .workspace-shell__canvas {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    border-left: 0;
+    border-right: var(--orin-border-w) solid var(--orin-border-subtle);
+  }
+
+  /* Desktop Windows titlebar overlay (40px top-right draggable reservation):
+     - Expanded right sidebar (264px) owns the full 148px window-controls zone, so reserve 40px at
+       the top of the sidebar and free the header right edge.
+     - Collapsed right sidebar (64px) only covers part of the 148px zone, so keep the header
+       right-padding reservation while also reserving 40px at the top of the collapsed rail. */
+  html[data-desktop="true"][data-layout-sidebar-side="right"] .workspace-shell > .workspace-navigation {
+    padding-top: max(40px, var(--orin-titlebar-height, 40px));
+    -webkit-app-region: drag;
+  }
+
+  html[data-desktop="true"][data-layout-sidebar-side="right"] .workspace-shell > .workspace-navigation > * {
+    -webkit-app-region: no-drag;
+  }
+
+  html[data-desktop="true"][data-layout-sidebar-side="right"] .workspace-shell:not([data-rail-collapsed="true"]) .canvas-header {
+    padding-right: 20px;
+  }
+
+  html[data-desktop="true"][data-layout-sidebar-side="right"] .workspace-shell:not([data-rail-collapsed="true"]) .canvas-header.canvas-header--glass {
+    padding-right: 18px;
+  }
+
+  html[data-desktop="true"][data-layout-sidebar-side="right"] .workspace-shell[data-rail-collapsed="true"] .canvas-header,
+  html[data-desktop="true"][data-layout-sidebar-side="right"] .workspace-shell[data-rail-collapsed="true"] .canvas-header.canvas-header--glass {
+    padding-right: max(148px, calc(18px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
+  }
+
+  /* Shift right-anchored banners, toasts, drawers, live stage, and rewind overlay by sidebar width */
+  html[data-layout-sidebar-side="right"] .app-banner-stack,
+  html[data-layout-sidebar-side="right"] > body > .update-banner {
+    right: calc(22px + var(--orin-sidebar-width, 264px));
+    width: min(620px, calc(100vw - var(--orin-sidebar-width, 264px) - 44px));
+  }
+
+  html[data-layout-sidebar-side="right"] .pulse-toast-host {
+    right: calc(24px + var(--orin-sidebar-width, 264px));
+    width: min(376px, calc(100vw - var(--orin-sidebar-width, 264px) - 32px));
+  }
+
+  html[data-layout-sidebar-side="right"] .push-toast {
+    right: calc(20px + var(--orin-sidebar-width, 264px));
+  }
+
+  html[data-layout-sidebar-side="right"] .slide-over-drawer {
+    right: var(--orin-sidebar-width, 264px);
+    width: min(560px, calc(100vw - var(--orin-sidebar-width, 264px)));
+  }
+
+  html[data-layout-sidebar-side="right"] .workspace-shell .live-stage,
+  html[data-layout-sidebar-side="right"] .workspace-shell[data-rail-collapsed="true"] .live-stage,
+  html[data-layout-sidebar-side="right"] .chat .live-stage {
+    left: 0;
+    right: var(--orin-sidebar-width, 264px);
+    border-left: 0;
+    border-right: var(--orin-border-w) solid var(--orin-border-subtle);
+  }
+
+  html[data-layout-sidebar-side="right"] .command-info__backdrop.rewind-time-machine__backdrop {
+    left: 0;
+    right: var(--orin-sidebar-width, 264px);
+  }
+}
+
+/* ==========================================================================
+   2. Mobile/narrow drawer (<= 900px): ONLY sidebar side applies
+   ========================================================================== */
+
+@media (max-width: 900px) {
+  html[data-layout-sidebar-side="right"] .workspace-navigation__mobile-trigger {
+    left: auto;
+    right: 10px;
+  }
+
+  html[data-layout-sidebar-side="right"] .canvas-header,
+  html[data-layout-sidebar-side="right"] .home__bar,
+  html[data-layout-sidebar-side="right"] .chat__bar {
+    padding-left: 12px;
+    padding-right: 52px;
+  }
+
+  html[data-desktop="true"][data-layout-sidebar-side="right"] .workspace-navigation__mobile-trigger {
+    right: max(148px, calc(12px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
+  }
+
+  html[data-desktop="true"][data-layout-sidebar-side="right"] .canvas-header,
+  html[data-desktop="true"][data-layout-sidebar-side="right"] .home__bar,
+  html[data-desktop="true"][data-layout-sidebar-side="right"] .chat__bar {
+    padding-left: 12px;
+    padding-right: max(192px, calc(56px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
+  }
+
+  html[data-layout-sidebar-side="right"] .workspace-navigation .project-navigation {
+    left: auto;
+    right: 0;
+    border-right: 0;
+    border-left: var(--orin-part-sidebar-border-width, var(--orin-border-w))
+      var(--orin-part-sidebar-border-style, solid)
+      var(--orin-part-sidebar-border-color, var(--orin-border-strong));
+    transform: translateX(105%);
+  }
+
+  html[data-layout-sidebar-side="right"] .workspace-navigation .project-navigation.is-mobile-open {
+    transform: translateX(0);
+  }
+
+  html[data-desktop="true"][data-layout-sidebar-side="right"] .workspace-navigation .project-navigation {
+    padding-top: max(40px, var(--orin-titlebar-height, 40px));
+  }
+}
+
+/* ==========================================================================
+   3. Floating sidebar (>= 901px, occupies grid track with zero z-index change)
+   ========================================================================== */
+
+@media (min-width: 901px) {
+  html[data-layout-sidebar-style="floating"] .workspace-shell > .workspace-navigation {
+    margin: 10px 8px 10px 10px;
+    padding: 12px 10px;
+    border-radius: var(--orin-part-sidebar-radius, var(--orin-r-16));
+    border: var(--orin-part-sidebar-border-width, var(--orin-border-w))
+      var(--orin-part-sidebar-border-style, solid)
+      var(--orin-part-sidebar-border-color, var(--orin-border-subtle));
+    background: var(--orin-part-sidebar-bg, var(--orin-surface-2));
+    box-shadow: var(--orin-part-sidebar-shadow, 0 12px 32px rgb(var(--orin-ink-rgb) / 0.28));
+  }
+
+  html[data-layout-sidebar-side="right"][data-layout-sidebar-style="floating"] .workspace-shell > .workspace-navigation {
+    margin: 10px 10px 10px 8px;
+  }
+
+  html[data-layout-sidebar-style="floating"] .workspace-shell[data-rail-collapsed="true"] > .workspace-navigation {
+    margin: 8px 4px;
+    padding: 10px 4px;
+  }
+
+  html[data-desktop="true"][data-layout-sidebar-side="right"][data-layout-sidebar-style="floating"] .workspace-shell {
+    -webkit-app-region: drag;
+  }
+
+  html[data-desktop="true"][data-layout-sidebar-side="right"][data-layout-sidebar-style="floating"] .workspace-shell > * {
+    -webkit-app-region: no-drag;
+  }
+
+  html[data-desktop="true"][data-layout-sidebar-side="right"][data-layout-sidebar-style="floating"] .workspace-shell > .workspace-navigation {
+    margin-top: max(40px, var(--orin-titlebar-height, 40px));
+    padding-top: 12px;
+    -webkit-app-region: no-drag;
+  }
+
+  html[data-desktop="true"][data-layout-sidebar-side="right"][data-layout-sidebar-style="floating"] .workspace-shell[data-rail-collapsed="true"] > .workspace-navigation {
+    margin-top: max(40px, var(--orin-titlebar-height, 40px));
+    padding-top: 10px;
+  }
+}
+
+/* ==========================================================================
+   4. Compact header (40px, >= 901px, clickable targets >= 28px)
+   ========================================================================== */
+
+@media (min-width: 901px) {
+  html[data-layout-header="compact"] .canvas-header,
+  html[data-layout-header="compact"] .canvas-header.canvas-header--glass {
+    min-height: 40px;
+    height: 40px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    gap: 8px;
+  }
+
+  html[data-layout-header="compact"] .canvas-header__voice-btn.orin-glass-pill,
+  html[data-layout-header="compact"] .chat-header-workbench-btn,
+  html[data-layout-header="compact"] .chat-header-left__expand-btn {
+    height: 28px;
+    min-height: 28px;
+  }
+
+  html[data-layout-header="compact"] .chat-header-left__expand-btn {
+    width: 28px;
+  }
+
+  html[data-layout-header="compact"] .chat-header-center-pill {
+    min-height: 28px;
+    height: 30px;
+    padding: 1px 6px;
+  }
+
+  html[data-layout-header="compact"] .chat-header-voice-switch {
+    height: 32px;
+    padding: 2px;
+  }
+
+  html[data-layout-header="compact"] .chat-header-voice-switch__btn {
+    height: 28px;
+    min-height: 28px;
+  }
+
+  html[data-layout-header="compact"] .chat-header-more-btn {
+    width: 30px;
+    height: 30px;
+    min-height: 28px;
+  }
+
+  html[data-layout-header="compact"] .canvas-header__mascot button {
+    width: 30px;
+    height: 30px;
+    min-height: 28px;
+  }
+}
+
+/* ==========================================================================
+   5. Density (vertical spacing & gaps only; never font-size or targets < 28px)
+   ========================================================================== */
+
+@media (min-width: 901px) {
+  html[data-layout-density="compact"] .project-navigation__hubs {
+    gap: 1px;
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+  }
+
+  html[data-layout-density="compact"] .project-navigation__hub-link,
+  html[data-layout-density="compact"] .project-navigation__chat {
+    min-height: 28px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+    gap: 7px;
+  }
+
+  html[data-layout-density="compact"] .project-navigation__project {
+    margin-bottom: 6px;
+  }
+
+  html[data-layout-density="compact"] .project-navigation__project-heading {
+    min-height: 28px;
+  }
+
+  html[data-layout-density="compact"] .project-navigation__actions {
+    gap: 4px;
+    padding-top: 8px;
+  }
+
+  html[data-layout-density="compact"] .project-navigation__action {
+    min-height: 30px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  html[data-layout-density="compact"] .chat__thread {
+    gap: 12px;
+    padding-top: 18px;
+    padding-bottom: 28px;
+  }
+
+  html[data-layout-density="compact"] .activity-stream {
+    gap: 2px;
+  }
+
+  html[data-layout-density="compact"] .activity-card__trigger,
+  html[data-layout-density="compact"] .memory-learned {
+    min-height: 28px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  html[data-layout-density="compact"] .project-page__chat-list a {
+    min-height: 30px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  html[data-layout-density="compact"] .settings-card,
+  html[data-layout-density="compact"] .provider-card,
+  html[data-layout-density="compact"] .project-page__section {
+    gap: 8px;
+    padding-top: 14px;
+    padding-bottom: 14px;
+  }
+
+  html[data-layout-density="compact"] .background-settings__row {
+    min-height: 30px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    gap: 8px;
+  }
+
+  html[data-layout-density="compact"] .hub-page {
+    padding-top: 24px;
+    padding-bottom: 48px;
+  }
+
+  html[data-layout-density="compact"] .hub-page__header {
+    gap: 12px;
+    margin-bottom: 18px;
+    padding-bottom: 14px;
+  }
+
+  /* Comfortable density */
+  html[data-layout-density="comfortable"] .project-navigation__hubs {
+    gap: 6px;
+    margin-bottom: 16px;
+    padding-bottom: 14px;
+  }
+
+  html[data-layout-density="comfortable"] .project-navigation__hub-link,
+  html[data-layout-density="comfortable"] .project-navigation__chat {
+    min-height: 42px;
+    padding-top: 9px;
+    padding-bottom: 9px;
+    gap: 11px;
+  }
+
+  html[data-layout-density="comfortable"] .project-navigation__project {
+    margin-bottom: 18px;
+  }
+
+  html[data-layout-density="comfortable"] .project-navigation__project-heading {
+    min-height: 42px;
+  }
+
+  html[data-layout-density="comfortable"] .project-navigation__actions {
+    gap: 10px;
+    padding-top: 18px;
+  }
+
+  html[data-layout-density="comfortable"] .project-navigation__action {
+    min-height: 44px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  html[data-layout-density="comfortable"] .chat__thread {
+    gap: 28px;
+    padding-top: 36px;
+    padding-bottom: 56px;
+  }
+
+  html[data-layout-density="comfortable"] .activity-stream {
+    gap: 8px;
+  }
+
+  html[data-layout-density="comfortable"] .activity-card__trigger,
+  html[data-layout-density="comfortable"] .memory-learned {
+    min-height: 42px;
+    padding-top: 11px;
+    padding-bottom: 11px;
+  }
+
+  html[data-layout-density="comfortable"] .project-page__chat-list a {
+    padding-top: 16px;
+    padding-bottom: 16px;
+  }
+
+  html[data-layout-density="comfortable"] .settings-card,
+  html[data-layout-density="comfortable"] .provider-card,
+  html[data-layout-density="comfortable"] .project-page__section {
+    gap: 16px;
+    padding-top: 28px;
+    padding-bottom: 28px;
+  }
+
+  html[data-layout-density="comfortable"] .background-settings__row {
+    padding-top: 14px;
+    padding-bottom: 14px;
+    gap: 14px;
+  }
+
+  html[data-layout-density="comfortable"] .hub-page {
+    padding-top: 44px;
+    padding-bottom: 84px;
+  }
+
+  html[data-layout-density="comfortable"] .hub-page__header {
+    gap: 26px;
+    margin-bottom: 36px;
+    padding-bottom: 26px;
+  }
+}
+
+/* ==========================================================================
+   6. Floating composer (>= 901px, uses --orin-composer-offset)
+   ========================================================================== */
+
+@media (min-width: 901px) {
+  html[data-layout-composer="floating"] .canvas-stage > .chat:not(.conversation-pane--panel) > .chat__body {
+    grid-row: 1 / -1;
+    /* The body now runs under the composer; its side panels still end above it */
+    --orin-chat-panel-bottom: var(--orin-composer-offset, 120px);
+  }
+
+  html[data-layout-composer="floating"] .canvas-stage > .chat:not(.conversation-pane--panel) > .chat__body > .chat__new-activity {
+    bottom: calc(var(--orin-composer-offset, 120px) + 4px);
+  }
+
+  /* On the scroller, not on its content: messages, the Scene and anything added later end above the composer */
+  html[data-layout-composer="floating"] .canvas-stage > .chat:not(.conversation-pane--panel) > .chat__body > .chat__scroll {
+    padding-bottom: var(--orin-composer-offset, 120px);
+    scroll-padding-bottom: var(--orin-composer-offset, 120px);
+  }
+
+  html[data-layout-composer="floating"] .canvas-stage > .chat:not(.conversation-pane--panel) > .chat__foot {
+    grid-row: 2;
+    background: transparent;
+    border-top: 0;
+    padding: 0 24px 18px;
+    pointer-events: none;
+  }
+
+  html[data-layout-composer="floating"] .canvas-stage > .chat:not(.conversation-pane--panel) > .chat__foot > * {
+    pointer-events: auto;
+  }
+
+  html[data-layout-composer="floating"] .canvas-stage > .chat:not(.conversation-pane--panel) .composer__surface {
+    box-shadow: var(
+      --orin-part-composer-shadow,
+      0 20px 52px -10px rgb(var(--orin-ink-rgb) / 0.45),
+      0 6px 20px -4px rgb(var(--orin-ink-rgb) / 0.22)
+    );
+  }
+
+  html[data-layout-composer="floating"][data-chat-width="full"] .canvas-stage > .chat.chat--code-split:not(.conversation-pane--panel) > .chat__foot {
+    padding: 0 18px 18px;
+  }
+}
+
+/* ==========================================================================
+   7. Code workbench panel on the left (>= 1024px, DOM order unchanged)
+   ========================================================================== */
+
+@media (min-width: 1024px) {
+  /* Standalone .chat outside WorkspaceShell */
+  html[data-layout-code-panel="left"] .chat.chat--code-split {
+    grid-template-columns: 264px minmax(0, 1fr) var(--chat-pane-width, 420px);
+  }
+
+  html[data-layout-code-panel="left"] .chat.chat--code-split:has([data-rail-collapsed="true"]) {
+    grid-template-columns: 64px minmax(0, 1fr) var(--chat-pane-width, 420px);
+  }
+
+  html[data-layout-code-panel="left"] .chat.chat--code-split > .code-workbench {
+    grid-column: 2;
+    grid-row: 2 / 4;
+    border-left: 0;
+    border-right: 0;
+  }
+
+  html[data-layout-code-panel="left"] .chat.chat--code-split > .chat__body {
+    grid-column: 3;
+    grid-row: 2;
+  }
+
+  html[data-layout-code-panel="left"] .chat.chat--code-split > .chat__foot {
+    grid-column: 3;
+    grid-row: 3;
+  }
+
+  html[data-layout-code-panel="left"] .chat.chat--code-split > .pane-splitter {
+    grid-column: 3;
+    grid-row: 2 / 4;
+    justify-self: start;
+    align-self: stretch;
+    margin-left: -4px;
+  }
+
+  /* Inside WorkspaceShell (.canvas-stage > .chat.chat--code-split) */
+  html[data-layout-code-panel="left"] .canvas-stage > .chat.chat--code-split,
+  html[data-layout-code-panel="left"] .canvas-stage > .chat.chat--code-split:has([data-rail-collapsed="true"]) {
+    grid-template-columns: minmax(0, 1fr) var(--chat-pane-width, 420px);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  html[data-layout-code-panel="left"] .canvas-stage > .chat.chat--code-split > .code-workbench {
+    grid-column: 1;
+    grid-row: 1 / 3;
+    border-left: 0;
+    border-right: 0;
+  }
+
+  html[data-layout-code-panel="left"] .canvas-stage > .chat.chat--code-split > .chat__body {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  html[data-layout-code-panel="left"] .canvas-stage > .chat.chat--code-split > .chat__foot {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  html[data-layout-code-panel="left"] .canvas-stage > .chat.chat--code-split > .pane-splitter {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    justify-self: start;
+    align-self: stretch;
+    margin-left: -4px;
+  }
+
+  /* Floating composer combined with left code panel */
+  html[data-layout-code-panel="left"][data-layout-composer="floating"] .canvas-stage > .chat.chat--code-split > .chat__body {
+    grid-row: 1 / 3;
+  }
+
+  html[data-layout-code-panel="left"][data-layout-composer="floating"] .canvas-stage > .chat.chat--code-split > .chat__foot {
+    grid-column: 2;
+    grid-row: 2;
+  }
+}

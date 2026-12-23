@@ -1,15 +1,26 @@
 import type { ActiveThemesResponse, ThemeDetail } from '../../../api/themes'
+import type { ThemePreview } from '../editor/contract'
 import {
   THEME_COMPILER_VERSION,
+  ThemeCompileError,
   compileTheme,
   resolveVariant,
   type CompiledTheme,
+  type ThemeAssets,
+  type ThemeDocument,
+  type ThemeLayout,
   type ThemeScope,
   type ThemeVariantName,
   type ThemeVariantPreference,
 } from '../engine'
+import {
+  EMPTY_COMPOSED_LAYOUT,
+  composeLayout,
+  type ComposedThemeLayout,
+} from '../engine/layout'
 import { getBuiltinWindowChrome, type BuiltinResolvedTheme } from './builtinChrome'
 import {
+  COMPILED_CACHE_VERSION,
   clearAllThemeCaches,
   readBootCacheEntry,
   readCompiledCache,
@@ -30,6 +41,11 @@ import { isSafeModeActive, isSafeModeBannerHidden, subscribeSafeMode } from './s
 
 export type { ThemeErrorCode, ThemeErrorNotice }
 
+export type ThemePreviewError = {
+  readonly path?: string
+  readonly message: string
+}
+
 const MAX_COMPILED_MEMO = 32
 const VALID_BUILTIN_REF_MODES = new Set(['dark', 'carbon', 'midnight', 'forest', 'light', 'system'])
 const ALL_SCOPES: readonly ThemeScope[] = ['general', 'chat', 'code', 'pulse']
@@ -45,6 +61,8 @@ export type ThemeRuntimeSnapshot = {
   readonly bootSettled: boolean
   readonly errorNotice: ThemeErrorNotice | null
   readonly hasHydratedCache: boolean
+  readonly previewActive: boolean
+  readonly previewError: ThemePreviewError | null
 }
 
 export type ThemeAssetUrlResolver = (ref: string, id: string, assetName: string) => string
@@ -52,6 +70,15 @@ export type ThemeAssetUrlResolver = (ref: string, id: string, assetName: string)
 export type ThemeRuntimeStoreOptions = {
   assetUrlResolver?: ThemeAssetUrlResolver
   subscribeGlobalSafeMode?: boolean
+}
+
+type PreviewCompiledEntry = {
+  readonly themeId: string
+  readonly theme: ThemeDocument
+  readonly assets: ThemeAssets
+  readonly variant: ThemeVariantName
+  readonly scope: ThemeScope
+  readonly compiled: CompiledTheme
 }
 
 function defaultAssetUrlResolver(ref: string, id: string, assetName: string): string {
@@ -88,9 +115,13 @@ function hasAnyCustomThemeRef(active: ActiveThemesResponse | null): boolean {
   return false
 }
 
-function hasDualVariantsInDetail(detail: ThemeDetail): boolean {
-  const variants = detail.theme?.variants
+function hasDualVariantsInDocument(doc: ThemeDocument | undefined): boolean {
+  const variants = doc?.variants
   return Boolean(variants && variants.dark && variants.light)
+}
+
+function hasDualVariantsInDetail(detail: ThemeDetail): boolean {
+  return hasDualVariantsInDocument(detail.theme)
 }
 
 function isRefStillReferenced(active: ActiveThemesResponse, ref: string): boolean {
@@ -98,6 +129,41 @@ function isRefStillReferenced(active: ActiveThemesResponse, ref: string): boolea
     if (active.refs[scope] === ref) return true
   }
   return false
+}
+
+function isScopeInPreview(preview: ThemePreview | null, scope: ThemeScope): boolean {
+  if (!preview) return false
+  if (!preview.scopes) return true
+  return preview.scopes.includes(scope)
+}
+
+function toPreviewError(error: unknown): ThemePreviewError {
+  if (error instanceof ThemeCompileError) {
+    return error.path ? { path: error.path, message: error.message } : { message: error.message }
+  }
+  return { message: error instanceof Error ? error.message : String(error) }
+}
+
+function previewErrorsEqual(a: ThemePreviewError | null, b: ThemePreviewError | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.path === b.path && a.message === b.message
+}
+
+/** Everything in `/active` that can change what is applied. The ETag covers the theme document and its CSS. */
+function activePayloadSignature(active: ActiveThemesResponse): string {
+  return JSON.stringify([
+    active.revision,
+    active.use_theme_layout,
+    ALL_SCOPES.map((scope) => active.refs[scope] ?? null),
+    [...active.missing].sort(),
+    Object.keys(active.themes)
+      .sort()
+      .map((ref) => {
+        const { etag, css, css_sha256, has_draft, draft } = active.themes[ref]
+        return [ref, etag, css, css_sha256, has_draft, draft]
+      }),
+  ])
 }
 
 export class ThemeRuntimeStore {
@@ -116,6 +182,15 @@ export class ThemeRuntimeStore {
   private lastPersistedCacheKey: string | null = null
   private cachedSnapshot: ThemeRuntimeSnapshot | null = null
   private unsubSafeMode: (() => void) | null = null
+
+  // Draft preview state (never persisted to localStorage caches)
+  private preview: ThemePreview | null = null
+  private lastValidPreview: ThemePreview | null = null
+  private previewError: ThemePreviewError | null = null
+  private previewCompiledCache: PreviewCompiledEntry | null = null
+  private previewRevision = 0
+  private lastVariantPref: ThemeVariantPreference = 'dark'
+  private lastSystemDark = true
 
   constructor(options: ThemeRuntimeStoreOptions = {}) {
     this.assetUrlResolver = options.assetUrlResolver ?? defaultAssetUrlResolver
@@ -141,13 +216,32 @@ export class ThemeRuntimeStore {
     }
   }
 
+  private clearPreviewState(): boolean {
+    const hadAny =
+      this.preview !== null ||
+      this.lastValidPreview !== null ||
+      this.previewError !== null ||
+      this.previewCompiledCache !== null
+    this.preview = null
+    this.lastValidPreview = null
+    this.previewError = null
+    this.previewCompiledCache = null
+    if (hadAny) {
+      this.previewRevision += 1
+    }
+    return hadAny
+  }
+
   getSnapshot = (): ThemeRuntimeSnapshot => {
     const safeMode = this.getEffectiveSafeMode()
     const safeModeBannerHidden = safeMode ? isSafeModeBannerHidden() : false
+    const previewActive = this.lastValidPreview !== null
     if (
       this.cachedSnapshot &&
       this.cachedSnapshot.safeMode === safeMode &&
-      this.cachedSnapshot.safeModeBannerHidden === safeModeBannerHidden
+      this.cachedSnapshot.safeModeBannerHidden === safeModeBannerHidden &&
+      this.cachedSnapshot.previewActive === previewActive &&
+      this.cachedSnapshot.previewError === this.previewError
     ) {
       return this.cachedSnapshot
     }
@@ -161,6 +255,8 @@ export class ThemeRuntimeStore {
       bootSettled: this.bootSettled,
       errorNotice: this.errorNotice,
       hasHydratedCache: this.hydratedCache !== null,
+      previewActive,
+      previewError: this.previewError,
     })
     return this.cachedSnapshot
   }
@@ -190,8 +286,52 @@ export class ThemeRuntimeStore {
   }
 
   /**
+   * Sets or clears a live draft preview for this window only (never written to caches).
+   * If compilation fails, keeps the last valid preview on screen and exposes the error via `getPreviewError()`.
+   * Compiles once and caches the result so the immediately following `resolveForDisplay` does not recompile.
+   */
+  setPreview(preview: ThemePreview | null): void {
+    if (preview === null) {
+      if (this.clearPreviewState()) {
+        this.invalidateSnapshot()
+        this.emit()
+      }
+      return
+    }
+
+    this.preview = preview
+    try {
+      const targetVariant =
+        preview.variant ?? resolveVariant(preview.theme, this.lastVariantPref, this.lastSystemDark)
+      const compiled = this.compilePreviewCached(preview, targetVariant, this.scope)
+      void compiled
+      this.lastValidPreview = preview
+      this.previewError = null
+      this.previewRevision += 1
+      this.invalidateSnapshot()
+      this.emit()
+    } catch (error) {
+      const nextError = toPreviewError(error)
+      // The last good preview stays on screen while the same theme is being fixed, never the one of another theme
+      const droppedOther = this.lastValidPreview !== null && this.lastValidPreview.themeId !== preview.themeId
+      if (droppedOther) this.lastValidPreview = null
+      const changed = droppedOther || !previewErrorsEqual(this.previewError, nextError)
+      this.previewError = nextError
+      if (changed) {
+        this.previewRevision += 1
+        this.invalidateSnapshot()
+        this.emit()
+      }
+    }
+  }
+
+  getPreviewError(): ThemePreviewError | null {
+    return this.previewError
+  }
+
+  /**
    * Binds the confirmed user id. Switching to a different user discards any previous user's
-   * in-memory state and Stage 1 + Stage 2 localStorage caches before hydrating the new user's cache.
+   * in-memory state, draft preview, and Stage 1 + Stage 2 localStorage caches before hydrating the new user's cache.
    */
   setAuthenticatedUser(nextUserId: string | null): void {
     const normalized = typeof nextUserId === 'string' && nextUserId.length > 0 ? nextUserId : null
@@ -211,6 +351,7 @@ export class ThemeRuntimeStore {
       this.errorNotice = null
       this.compiledMemo.clear()
       this.dismissedErrorKeys.clear()
+      this.clearPreviewState()
     }
     // Stage 2 cache is read ONLY for the confirmed userId; mismatched userId clears both caches.
     this.hydratedCache = readCompiledCache(normalized)
@@ -244,6 +385,10 @@ export class ThemeRuntimeStore {
   syncFromServer(response: ActiveThemesResponse): boolean {
     if (response.revision < this.lastAppliedRevision) {
       return false
+    }
+    // Polling, focus and reconnects re-read `/active`; the same content must not re-render the app.
+    if (this.active && activePayloadSignature(this.active) === activePayloadSignature(response)) {
+      return true
     }
     this.lastAppliedRevision = response.revision
     this.active = response
@@ -280,7 +425,7 @@ export class ThemeRuntimeStore {
   }
 
   /**
-   * Clears all theme state and Stage 1/2 caches on logout or session invalidation.
+   * Clears all theme state, active preview, and Stage 1/2 caches on logout or session invalidation.
    */
   resetSession(): void {
     this.userId = null
@@ -292,6 +437,7 @@ export class ThemeRuntimeStore {
     this.lastPersistedCacheKey = null
     this.compiledMemo.clear()
     this.dismissedErrorKeys.clear()
+    this.clearPreviewState()
     clearAllThemeCaches()
     this.invalidateSnapshot()
     this.emit()
@@ -312,6 +458,9 @@ export class ThemeRuntimeStore {
     this.lastPersistedCacheKey = null
     this.compiledMemo.clear()
     this.dismissedErrorKeys.clear()
+    this.clearPreviewState()
+    this.lastVariantPref = 'dark'
+    this.lastSystemDark = true
     this.invalidateSnapshot()
     this.emit()
   }
@@ -346,11 +495,114 @@ export class ThemeRuntimeStore {
     return compiled
   }
 
+  private compilePreviewCached(
+    preview: ThemePreview,
+    variant: ThemeVariantName,
+    scope: ThemeScope,
+  ): CompiledTheme {
+    const cached = this.previewCompiledCache
+    if (
+      cached &&
+      cached.themeId === preview.themeId &&
+      cached.theme === preview.theme &&
+      cached.assets === preview.assets &&
+      cached.variant === variant &&
+      cached.scope === scope
+    ) {
+      return cached.compiled
+    }
+
+    const ref = `custom:${preview.themeId}`
+    const compiled = compileTheme(preview.theme, variant, scope, {
+      id: preview.themeId,
+      assets: preview.assets,
+      assetUrl: (name: string) => this.assetUrlResolver(ref, preview.themeId, name),
+      fixContrast: true,
+    })
+
+    this.previewCompiledCache = {
+      themeId: preview.themeId,
+      theme: preview.theme,
+      assets: preview.assets,
+      variant,
+      scope,
+      compiled,
+    }
+    return compiled
+  }
+
+  private getValidActiveThemeLayoutForScope(
+    active: ActiveThemesResponse,
+    targetScope: ThemeScope,
+    variantPref: ThemeVariantPreference,
+    systemDark: boolean,
+  ): ThemeLayout | undefined {
+    const ref = active.refs[targetScope]
+    if (!ref || (!ref.startsWith('custom:') && !ref.startsWith('preset:'))) {
+      return undefined
+    }
+    if (active.missing.includes(ref)) {
+      return undefined
+    }
+    const detail = active.themes[ref]
+    if (!detail) {
+      return undefined
+    }
+    try {
+      const variant = resolveVariant(detail.theme, variantPref, systemDark)
+      this.compileMemoized(ref, detail, variant, targetScope)
+      return detail.theme.layout
+    } catch {
+      return undefined
+    }
+  }
+
+  private resolveComposedLayout(
+    targetScope: ThemeScope,
+    variantPref: ThemeVariantPreference,
+    systemDark: boolean,
+    activePreview: ThemePreview | null,
+  ): ComposedThemeLayout {
+    const useThemeLayout = this.active ? this.active.use_theme_layout : true
+    if (!useThemeLayout) {
+      return EMPTY_COMPOSED_LAYOUT
+    }
+
+    const pickLayout = (sc: ThemeScope): ThemeLayout | undefined => {
+      if (activePreview && isScopeInPreview(activePreview, sc)) {
+        return activePreview.theme.layout
+      }
+      if (!this.active) {
+        return undefined
+      }
+      return this.getValidActiveThemeLayoutForScope(this.active, sc, variantPref, systemDark)
+    }
+
+    const general = pickLayout('general')
+    const currentScope = targetScope === 'general' ? undefined : pickLayout(targetScope)
+    const codeScope = pickLayout('code')
+
+    if (!general && !currentScope && !codeScope) {
+      return EMPTY_COMPOSED_LAYOUT
+    }
+
+    try {
+      return composeLayout({
+        enabled: true,
+        general,
+        currentScope,
+        codeScope,
+      })
+    } catch {
+      return EMPTY_COMPOSED_LAYOUT
+    }
+  }
+
   private persistCompiledCaches(prefs: BuiltinThemePrefs, systemDark: boolean): void {
     if (!this.userId || !this.active) return
 
     const variantPref = toVariantPreference(prefs.mode)
-    const persistKey = `${this.userId}|${this.active.revision}|${variantPref}|${systemDark ? '1' : '0'}|${JSON.stringify(this.active.refs)}`
+    const persistKey = `${this.userId}|${this.active.revision}|${this.active.use_theme_layout ? '1' : '0'}|${variantPref}|${systemDark ? '1' : '0'}|${JSON.stringify(this.active.refs)}`
     if (this.lastPersistedCacheKey === persistKey) return
     this.lastPersistedCacheKey = persistKey
 
@@ -366,8 +618,9 @@ export class ThemeRuntimeStore {
 
     for (const sc of ALL_SCOPES) {
       const ref = this.active.refs[sc] ?? this.active.refs.general ?? null
+      const composedLayout = this.resolveComposedLayout(sc, variantPref, systemDark, null)
       if (!ref) {
-        scopes[sc] = { kind: 'builtin', builtinRefMode: null }
+        scopes[sc] = { kind: 'builtin', builtinRefMode: null, layout: composedLayout }
         continue
       }
       if (ref.startsWith('builtin:')) {
@@ -377,16 +630,17 @@ export class ThemeRuntimeStore {
           builtinRefMode: VALID_BUILTIN_REF_MODES.has(rawMode)
             ? (rawMode as BuiltinThemePrefs['mode'])
             : null,
+          layout: composedLayout,
         }
         continue
       }
       if (!ref.startsWith('custom:') && !ref.startsWith('preset:')) {
-        scopes[sc] = { kind: 'builtin', builtinRefMode: null }
+        scopes[sc] = { kind: 'builtin', builtinRefMode: null, layout: composedLayout }
         continue
       }
       const detail = this.active.themes[ref]
       if (!detail || this.active.missing.includes(ref)) {
-        scopes[sc] = { kind: 'builtin', builtinRefMode: null }
+        scopes[sc] = { kind: 'builtin', builtinRefMode: null, layout: composedLayout }
         continue
       }
       try {
@@ -404,6 +658,7 @@ export class ThemeRuntimeStore {
           attributes: compiled.attributes,
           chrome: compiled.chrome,
           hasDualVariants: hasDualVariantsInDetail(detail),
+          layout: composedLayout,
         }
         if ((BOOT_SCOPES as readonly string[]).includes(sc)) {
           bootScopes[sc as BootScopeName] = {
@@ -413,17 +668,17 @@ export class ThemeRuntimeStore {
         }
       } catch {
         // Broken themes are never written as custom to Stage 1/2 cache; mark scope explicitly builtin
-        scopes[sc] = { kind: 'builtin', builtinRefMode: null }
+        scopes[sc] = { kind: 'builtin', builtinRefMode: null, layout: composedLayout }
       }
     }
 
     // Stage 1 boot cache stores ONLY `general` and `pulse` custom scopes (missing entry = do nothing on boot)
     writeBootCache(bootScopes)
 
-    // Stage 2 compiled cache persists all 4 scopes (including explicit `builtin` entries)
+    // Stage 2 compiled cache persists all 4 scopes (including explicit `builtin` entries and composed layout)
     if (hasAnyCompiledCustom) {
       writeCompiledCache({
-        v: 2,
+        v: COMPILED_CACHE_VERSION,
         compilerVersion: THEME_COMPILER_VERSION,
         userId: this.userId,
         revision: this.active.revision,
@@ -436,8 +691,9 @@ export class ThemeRuntimeStore {
   }
 
   /**
-   * Side-effect-free computation of the exact theme to apply to the DOM for the current scope,
-   * active server state (or Stage 2 cache / Stage 1 boot pending state), preferences, and safe mode.
+   * Side-effect-free computation of the exact theme and composed layout to apply to the DOM for the
+   * current scope, active server state (or draft preview / Stage 2 cache / Stage 1 boot pending state),
+   * preferences, and safe mode.
    *
    * Call `commitResolvedDisplay` outside render (e.g. in `useLayoutEffect`) to publish error notices
    * and persist Stage 1 + Stage 2 localStorage caches.
@@ -448,20 +704,54 @@ export class ThemeRuntimeStore {
     pathname: string | undefined = typeof window !== 'undefined' ? window.location?.pathname : '/',
   ): ResolvedDisplayTheme {
     const fallbackBuiltin = resolveBuiltinPrefMode(prefs.mode, systemDark)
+    const variantPref = toVariantPreference(prefs.mode)
+    this.lastVariantPref = variantPref
+    this.lastSystemDark = systemDark
 
+    // Safe mode always wins over active theme, preview, and layout
     if (this.getEffectiveSafeMode()) {
       return {
         kind: 'builtin',
         scope: this.scope,
         hasAnyCustomTheme: false,
         builtinMode: fallbackBuiltin,
+        layout: EMPTY_COMPOSED_LAYOUT,
         chrome: getBuiltinWindowChrome(fallbackBuiltin),
         errorNotice: null,
       }
     }
 
+    // Active draft preview (uses lastValidPreview when the latest edit failed compilation)
+    const activePreview = this.lastValidPreview
+    if (activePreview && isScopeInPreview(activePreview, this.scope)) {
+      try {
+        const variant =
+          activePreview.variant ?? resolveVariant(activePreview.theme, variantPref, systemDark)
+        const compiled = this.compilePreviewCached(activePreview, variant, this.scope)
+        const layout = this.resolveComposedLayout(this.scope, variantPref, systemDark, activePreview)
+        return {
+          kind: 'custom',
+          scope: this.scope,
+          hasAnyCustomTheme: true,
+          ref: `custom:${activePreview.themeId}`,
+          themeId: activePreview.themeId,
+          etag: `preview:${this.previewRevision}`,
+          colorScheme: compiled.colorScheme,
+          css: compiled.css,
+          attributes: compiled.attributes,
+          layout,
+          chrome: compiled.chrome,
+          hasDualVariants: hasDualVariantsInDocument(activePreview.theme),
+          compiled,
+          isPreview: true,
+        }
+      } catch {
+        // Fall through to normal active/builtin resolution if preview cannot compile for this variant
+      }
+    }
+
     // Before `/active` returns, use Stage 2 cache for the confirmed user if available (no fallback to general!)
-    if (!this.active && this.hydratedCache) {
+    if (!this.active && !activePreview && this.hydratedCache) {
       const cachedScope = this.hydratedCache.scopes[this.scope]
       if (cachedScope?.kind === 'custom') {
         return {
@@ -474,6 +764,7 @@ export class ThemeRuntimeStore {
           colorScheme: cachedScope.colorScheme,
           css: cachedScope.css,
           attributes: { ...cachedScope.attributes, 'data-theme-scope': this.scope },
+          layout: cachedScope.layout,
           chrome: cachedScope.chrome,
           hasDualVariants: cachedScope.hasDualVariants,
           compiled: null,
@@ -488,6 +779,7 @@ export class ThemeRuntimeStore {
           scope: this.scope,
           hasAnyCustomTheme: this.hydratedCache.hasAnyCustomTheme,
           builtinMode: mode,
+          layout: cachedScope.layout,
           chrome: getBuiltinWindowChrome(mode),
           errorNotice: null,
         }
@@ -496,7 +788,7 @@ export class ThemeRuntimeStore {
 
     // Stage 1 boot pending state: valid boot cache exists for this route and neither `/active`
     // nor confirmed Stage 2 cache has settled yet — keep the boot screen painted with zero flash.
-    if (!this.active && !this.bootSettled) {
+    if (!this.active && !activePreview && !this.bootSettled) {
       const bootEntry = readBootCacheEntry(pathname)
       if (bootEntry) {
         return {
@@ -510,18 +802,24 @@ export class ThemeRuntimeStore {
     }
 
     if (!this.active) {
+      const previewLayout = activePreview
+        ? this.resolveComposedLayout(this.scope, variantPref, systemDark, activePreview)
+        : EMPTY_COMPOSED_LAYOUT
       return {
         kind: 'builtin',
         scope: this.scope,
-        hasAnyCustomTheme: false,
+        hasAnyCustomTheme: activePreview !== null,
         builtinMode: fallbackBuiltin,
+        layout: previewLayout,
         chrome: getBuiltinWindowChrome(fallbackBuiltin),
         errorNotice: null,
+        ...(activePreview ? { isPreview: true } : {}),
       }
     }
 
-    const anyCustom = hasAnyCustomThemeRef(this.active)
+    const anyCustom = hasAnyCustomThemeRef(this.active) || activePreview !== null
     const ref = this.active.refs[this.scope] ?? this.active.refs.general ?? null
+    const composedLayout = this.resolveComposedLayout(this.scope, variantPref, systemDark, activePreview)
 
     if (!ref) {
       return {
@@ -529,8 +827,10 @@ export class ThemeRuntimeStore {
         scope: this.scope,
         hasAnyCustomTheme: anyCustom,
         builtinMode: fallbackBuiltin,
+        layout: composedLayout,
         chrome: getBuiltinWindowChrome(fallbackBuiltin),
         errorNotice: null,
+        ...(activePreview ? { isPreview: true } : {}),
       }
     }
 
@@ -544,8 +844,10 @@ export class ThemeRuntimeStore {
         scope: this.scope,
         hasAnyCustomTheme: anyCustom,
         builtinMode,
+        layout: composedLayout,
         chrome: getBuiltinWindowChrome(builtinMode),
         errorNotice: null,
+        ...(activePreview ? { isPreview: true } : {}),
       }
     }
 
@@ -555,6 +857,8 @@ export class ThemeRuntimeStore {
         scope: this.scope,
         hasAnyCustomTheme: anyCustom,
         builtinMode: fallbackBuiltin,
+        // A broken theme gives up only its own part: the sidebar and the header still follow the general theme
+        layout: composedLayout,
         chrome: getBuiltinWindowChrome(fallbackBuiltin),
         errorNotice: {
           key: `invalid:${ref}`,
@@ -572,6 +876,8 @@ export class ThemeRuntimeStore {
         scope: this.scope,
         hasAnyCustomTheme: anyCustom,
         builtinMode: fallbackBuiltin,
+        // A broken theme gives up only its own part: the sidebar and the header still follow the general theme
+        layout: composedLayout,
         chrome: getBuiltinWindowChrome(fallbackBuiltin),
         errorNotice: {
           key: `missing:${ref}`,
@@ -583,7 +889,7 @@ export class ThemeRuntimeStore {
     }
 
     try {
-      const variant = resolveVariant(detail.theme, toVariantPreference(prefs.mode), systemDark)
+      const variant = resolveVariant(detail.theme, variantPref, systemDark)
       const compiled = this.compileMemoized(ref, detail, variant, this.scope)
       return {
         kind: 'custom',
@@ -595,9 +901,11 @@ export class ThemeRuntimeStore {
         colorScheme: compiled.colorScheme,
         css: compiled.css,
         attributes: compiled.attributes,
+        layout: composedLayout,
         chrome: compiled.chrome,
         hasDualVariants: hasDualVariantsInDetail(detail),
         compiled,
+        ...(activePreview ? { isPreview: true } : {}),
       }
     } catch (error) {
       return {
@@ -605,6 +913,8 @@ export class ThemeRuntimeStore {
         scope: this.scope,
         hasAnyCustomTheme: anyCustom,
         builtinMode: fallbackBuiltin,
+        // A broken theme gives up only its own part: the sidebar and the header still follow the general theme
+        layout: composedLayout,
         chrome: getBuiltinWindowChrome(fallbackBuiltin),
         errorNotice: {
           key: `compile:${ref}:${detail.etag}`,
@@ -622,7 +932,7 @@ export class ThemeRuntimeStore {
   /**
    * Commits side effects of a resolved display state OUTSIDE render:
    * - Publishes or clears error notices and notifies subscribers.
-   * - Persists Stage 1 + Stage 2 caches on every active server path (including builtin screens).
+   * - Persists Stage 1 + Stage 2 caches on every active server path (never while preview is active).
    */
   commitResolvedDisplay(
     resolved: ResolvedDisplayTheme,
@@ -630,6 +940,11 @@ export class ThemeRuntimeStore {
     systemDark: boolean,
   ): void {
     if (resolved.kind === 'pending') return
+
+    // Draft preview never mutates server error notices or localStorage caches
+    if (this.lastValidPreview !== null || resolved.isPreview) {
+      return
+    }
 
     let noticeChanged = false
     const nextNotice = resolved.kind === 'builtin' ? (resolved.errorNotice ?? null) : null

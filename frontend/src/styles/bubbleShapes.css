@@ -1,1 +1,1424 @@
-/* Bubble shapes and tails (spec section 5). Every rule depends on `data-bubble-shape` of <html>. */
+/* Bubble shapes and tails (spec section 5).
+ * Without a custom theme or `data-bubble-shape`, zero rules match.
+ * All geometry lives on ::before / ::after behind content so nothing inside a bubble
+ * (code blocks, tables, images, menus, focus rings, [data-orin-protected]) is ever clipped. */
+
+/* ==========================================================================
+   1. Custom-theme readability helpers (gated on html[data-custom-theme])
+   ========================================================================== */
+
+/* Keep the user initial badge legible against any themed bubble background (solid, gradient, translucent). */
+html[data-custom-theme] .chat__thread .bubble--user > .chat__user-avatar {
+  color: var(--orin-part-bubble-user-color, var(--orin-text-primary));
+  background: transparent;
+  border-color: color-mix(in srgb, var(--orin-part-bubble-user-color, var(--orin-text-primary)) 45%, transparent);
+}
+
+/* Preserve themed text color inside full-width bar style user messages. */
+html[data-custom-theme][data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .chat__thread .bubble--user > p,
+html[data-custom-theme][data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .chat__thread .bubble--user > .chat-message__text-enter {
+  color: var(--orin-part-bubble-user-color, var(--orin-text-primary));
+}
+
+/* Give assistant bubbles breathing room whenever a custom theme defines a background or visible border. */
+@container (style(--orin-part-bubble-assistant-bg) and (not style(--orin-part-bubble-assistant-bg: transparent)) and (not style(--orin-part-bubble-assistant-bg: none))) or (style(--orin-part-bubble-assistant-border-width) and (not style(--orin-part-bubble-assistant-border-width: 0px)) and (not style(--orin-part-bubble-assistant-border-style: none))) {
+  html[data-custom-theme] .chat__thread .bubble--assistant {
+    padding: 14px 18px;
+  }
+}
+
+/* ==========================================================================
+   2. Shared shape scaffolding (strictly gated on html[data-bubble-shape])
+   ========================================================================== */
+
+/* User bubble base under any shape, disabled when user-message-style="bar" applies. */
+html[data-bubble-shape]:not([data-user-message-style="bar"]) .chat__thread .bubble--user,
+html[data-bubble-shape]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user {
+  --_b-bg: var(--orin-part-bubble-user-bg, var(--orin-surface-2));
+  --_b-bc: var(--orin-part-bubble-user-border-color, var(--orin-border-subtle));
+  --_b-bw: var(--orin-part-bubble-user-border-width, var(--orin-border-w, 1px));
+  --_b-bs: var(--orin-part-bubble-user-border-style, solid);
+  --_b-shadow: var(--orin-part-bubble-user-shadow, none);
+  --_b-r-raw: var(--orin-part-bubble-user-radius, 18px);
+  --_b-tail-h: 0px;
+
+  position: relative;
+  isolation: isolate;
+  min-width: 60px;
+  border: 0;
+  border-radius: 0;
+  border-image: none;
+  background: transparent;
+  box-shadow: none;
+  /* Whole pixels: a 2.5px stroke would blur the text and the protected cards inside by half a pixel */
+  padding: calc(11px + round(up, var(--_b-bw), 1px)) calc(16px + round(up, var(--_b-bw), 1px));
+  /* `.bubble--settled` uses content-visibility, which clips at the box: leave room for the tail and the shadow */
+  overflow-clip-margin: 40px;
+}
+
+/* Pulse user bubble defaults when theme leaves bubble-user vars unset. */
+html[data-bubble-shape] .chat--pulse-friendly .chat__thread .bubble--user {
+  --_b-bg: var(--orin-part-bubble-user-bg, var(--orin-accent-bg));
+  --_b-bc: var(--orin-part-bubble-user-border-color, var(--orin-accent-border));
+  --_b-shadow: var(--orin-part-bubble-user-shadow, var(--orin-glass-shadow-sm));
+}
+
+/* Assistant bubble gets shapes only when the theme defines bg, visible border, or visible shadow. */
+@container (style(--orin-part-bubble-assistant-bg) and (not style(--orin-part-bubble-assistant-bg: transparent)) and (not style(--orin-part-bubble-assistant-bg: none))) or (style(--orin-part-bubble-assistant-border-width) and (not style(--orin-part-bubble-assistant-border-width: 0px)) and (not style(--orin-part-bubble-assistant-border-style: none))) or (style(--orin-part-bubble-assistant-shadow) and (not style(--orin-part-bubble-assistant-shadow: none))) {
+  html[data-bubble-shape] .chat__thread .bubble--assistant {
+    --_b-bg: var(--orin-part-bubble-assistant-bg, transparent);
+    --_b-bc: var(--orin-part-bubble-assistant-border-color, var(--orin-border-subtle));
+    --_b-bw: var(--orin-part-bubble-assistant-border-width, 0px);
+    --_b-bs: var(--orin-part-bubble-assistant-border-style, solid);
+    --_b-shadow: var(--orin-part-bubble-assistant-shadow, none);
+    --_b-r-raw: var(--orin-part-bubble-assistant-radius, 14px);
+    --_b-tail-h: 0px;
+
+    position: relative;
+    isolation: isolate;
+    min-width: 60px;
+    border: 0;
+    border-radius: 0;
+    border-image: none;
+    background: transparent;
+    box-shadow: none;
+    padding: calc(14px + round(up, var(--_b-bw), 1px)) calc(18px + round(up, var(--_b-bw), 1px));
+    overflow-clip-margin: 40px;
+  }
+
+  /* Lift above sibling bubbles (but stay under sticky z=20 and footer z=20) when interactive menus open. */
+  html[data-bubble-shape] .chat__thread .bubble--assistant:where(:hover) {
+    z-index: 5;
+  }
+
+  html[data-bubble-shape] .chat__thread .bubble--assistant:where(
+    :focus-within,
+    :has([aria-haspopup][aria-expanded="true"]),
+    :has([data-menu-open="true"]),
+    :has([role="menu"]),
+    :has([role="listbox"])
+  ) {
+    z-index: 10;
+  }
+
+  html[data-bubble-shape] .chat__thread .bubble--assistant::before,
+  html[data-bubble-shape] .chat__thread .bubble--assistant::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 calc(-1 * var(--_b-tail-h)) 0;
+    pointer-events: none;
+    box-sizing: border-box;
+    transition:
+      background-color 160ms var(--orin-spring-snappy, ease),
+      border-color 160ms var(--orin-spring-snappy, ease);
+  }
+
+  html[data-bubble-shape] .chat__thread .bubble--assistant::before {
+    z-index: -2;
+  }
+
+  html[data-bubble-shape] .chat__thread .bubble--assistant::after {
+    z-index: -1;
+  }
+
+  html[data-bubble-shape][data-bubble-tail="true"] .chat__thread .bubble--assistant {
+    margin-bottom: 10px;
+  }
+}
+
+html[data-bubble-shape]:not([data-user-message-style="bar"]) .chat__thread .bubble--user:where(:hover),
+html[data-bubble-shape]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user:where(:hover) {
+  z-index: 5;
+}
+
+html[data-bubble-shape]:not([data-user-message-style="bar"]) .chat__thread .bubble--user:where(
+  :focus-within,
+  :has([aria-haspopup][aria-expanded="true"]),
+  :has([data-menu-open="true"]),
+  :has([role="menu"]),
+  :has([role="listbox"])
+),
+html[data-bubble-shape]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user:where(
+  :focus-within,
+  :has([aria-haspopup][aria-expanded="true"]),
+  :has([data-menu-open="true"]),
+  :has([role="menu"]),
+  :has([role="listbox"])
+) {
+  z-index: 10;
+}
+
+html[data-bubble-shape]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::before,
+html[data-bubble-shape]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::after,
+html[data-bubble-shape]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::before,
+html[data-bubble-shape]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 calc(-1 * var(--_b-tail-h)) 0;
+  pointer-events: none;
+  box-sizing: border-box;
+  transition:
+    background-color 160ms var(--orin-spring-snappy, ease),
+    border-color 160ms var(--orin-spring-snappy, ease);
+}
+
+html[data-bubble-shape]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::before,
+html[data-bubble-shape]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::before {
+  z-index: -2;
+}
+
+html[data-bubble-shape]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::after,
+html[data-bubble-shape]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::after {
+  z-index: -1;
+}
+
+html[data-bubble-shape][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user,
+html[data-bubble-shape][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user {
+  margin-bottom: 10px;
+}
+
+/* ==========================================================================
+   3. Shape 1: ROUNDED (generous pill-like corners + optional curved tail)
+   ========================================================================== */
+
+html[data-bubble-shape="rounded"]:not([data-bubble-tail="true"]):not([data-user-message-style="bar"]) .chat__thread .bubble--user::before,
+html[data-bubble-shape="rounded"]:not([data-bubble-tail="true"]):where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::before {
+  background: var(--_b-bg);
+  border: var(--_b-bw) var(--_b-bs) var(--_b-bc);
+  border-radius: clamp(20px, var(--_b-r-raw, 24px), 28px);
+  box-shadow: var(--_b-shadow);
+}
+
+html[data-bubble-shape="rounded"]:not([data-bubble-tail="true"]):not([data-user-message-style="bar"]) .chat__thread .bubble--user::after,
+html[data-bubble-shape="rounded"]:not([data-bubble-tail="true"]):where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::after {
+  content: none;
+}
+
+@container (style(--orin-part-bubble-assistant-bg) and (not style(--orin-part-bubble-assistant-bg: transparent)) and (not style(--orin-part-bubble-assistant-bg: none))) or (style(--orin-part-bubble-assistant-border-width) and (not style(--orin-part-bubble-assistant-border-width: 0px)) and (not style(--orin-part-bubble-assistant-border-style: none))) or (style(--orin-part-bubble-assistant-shadow) and (not style(--orin-part-bubble-assistant-shadow: none))) {
+  html[data-bubble-shape="rounded"]:not([data-bubble-tail="true"]) .chat__thread .bubble--assistant::before {
+    background: var(--_b-bg);
+    border: var(--_b-bw) var(--_b-bs) var(--_b-bc);
+    border-radius: clamp(20px, var(--_b-r-raw, 24px), 28px);
+    box-shadow: var(--_b-shadow);
+  }
+
+  html[data-bubble-shape="rounded"]:not([data-bubble-tail="true"]) .chat__thread .bubble--assistant::after {
+    content: none;
+  }
+}
+
+/* Rounded + tail (user: bottom-right; assistant: bottom-left).
+ * 5-segment quarter-circle arcs (<0.25px chord error) + exact perpendicular border inset. */
+html[data-bubble-shape="rounded"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user,
+html[data-bubble-shape="rounded"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user {
+  --_b-tail-h: 10px;
+  --_r: clamp(18px, var(--_b-r-raw, 22px), 22px);
+  --_rt: 14px;
+  --_w: clamp(0px, var(--_b-bw), 4px);
+  --_wh: calc(var(--_w) + min(var(--_w), 0.6px));
+  --_ri: max(0px, calc(var(--_r) - var(--_w)));
+  --_rti: max(0px, calc(var(--_rt) - var(--_w)));
+  --_rih: max(0px, calc(var(--_r) - var(--_wh)));
+  --_rtih: max(0px, calc(var(--_rt) - var(--_wh)));
+}
+
+html[data-bubble-shape="rounded"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::before,
+html[data-bubble-shape="rounded"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::before {
+  background: var(--_b-bc);
+  clip-path: polygon(
+    evenodd,
+    /* Outer contour clockwise */
+    var(--_r) 0,
+    calc(100% - var(--_r)) 0,
+    calc(100% - var(--_r) * 0.691) calc(var(--_r) * 0.0489),
+    calc(100% - var(--_r) * 0.4122) calc(var(--_r) * 0.191),
+    calc(100% - var(--_r) * 0.191) calc(var(--_r) * 0.4122),
+    calc(100% - var(--_r) * 0.0489) calc(var(--_r) * 0.691),
+    100% var(--_r),
+    100% calc(100% - 10px - var(--_rt)),
+    calc(100% - var(--_rt) * 0.0489) calc(100% - 10px - var(--_rt) * 0.691),
+    calc(100% - var(--_rt) * 0.191) calc(100% - 10px - var(--_rt) * 0.4122),
+    calc(100% - var(--_rt) * 0.4122) calc(100% - 10px - var(--_rt) * 0.191),
+    calc(100% - var(--_rt) * 0.691) calc(100% - 10px - var(--_rt) * 0.0489),
+    calc(100% - var(--_rt)) calc(100% - 10px),
+    calc(100% - 16px) calc(100% - 10px),
+    calc(100% - 12px) 100%,
+    calc(100% - 30px) calc(100% - 10px),
+    var(--_r) calc(100% - 10px),
+    calc(var(--_r) * 0.691) calc(100% - 10px - var(--_r) * 0.0489),
+    calc(var(--_r) * 0.4122) calc(100% - 10px - var(--_r) * 0.191),
+    calc(var(--_r) * 0.191) calc(100% - 10px - var(--_r) * 0.4122),
+    calc(var(--_r) * 0.0489) calc(100% - 10px - var(--_r) * 0.691),
+    0 calc(100% - 10px - var(--_r)),
+    0 var(--_r),
+    calc(var(--_r) * 0.0489) calc(var(--_r) * 0.691),
+    calc(var(--_r) * 0.191) calc(var(--_r) * 0.4122),
+    calc(var(--_r) * 0.4122) calc(var(--_r) * 0.191),
+    calc(var(--_r) * 0.691) calc(var(--_r) * 0.0489),
+    var(--_r) 0,
+    /* Inner hole contour (overlapped by 0.6px under ::after to avoid AA hairline) */
+    var(--_r) var(--_wh),
+    calc(var(--_r) - var(--_rih) * 0.309) calc(var(--_r) - var(--_rih) * 0.9511),
+    calc(var(--_r) - var(--_rih) * 0.5878) calc(var(--_r) - var(--_rih) * 0.809),
+    calc(var(--_r) - var(--_rih) * 0.809) calc(var(--_r) - var(--_rih) * 0.5878),
+    calc(var(--_r) - var(--_rih) * 0.9511) calc(var(--_r) - var(--_rih) * 0.309),
+    var(--_wh) var(--_r),
+    var(--_wh) calc(100% - 10px - var(--_r)),
+    calc(var(--_r) - var(--_rih) * 0.9511) calc(100% - 10px - var(--_r) + var(--_rih) * 0.309),
+    calc(var(--_r) - var(--_rih) * 0.809) calc(100% - 10px - var(--_r) + var(--_rih) * 0.5878),
+    calc(var(--_r) - var(--_rih) * 0.5878) calc(100% - 10px - var(--_r) + var(--_rih) * 0.809),
+    calc(var(--_r) - var(--_rih) * 0.309) calc(100% - 10px - var(--_r) + var(--_rih) * 0.9511),
+    var(--_r) calc(100% - 10px - var(--_wh)),
+    calc(100% - 30px + 0.259 * var(--_wh)) calc(100% - 10px - var(--_wh)),
+    calc(100% - 12px - 1.973 * var(--_wh)) calc(100% - 2.24 * var(--_wh)),
+    calc(100% - 16px - 1.477 * var(--_wh)) calc(100% - 10px - var(--_wh)),
+    calc(100% - var(--_rt)) calc(100% - 10px - var(--_wh)),
+    calc(100% - var(--_rt) + var(--_rtih) * 0.309) calc(100% - 10px - var(--_rt) + var(--_rtih) * 0.9511),
+    calc(100% - var(--_rt) + var(--_rtih) * 0.5878) calc(100% - 10px - var(--_rt) + var(--_rtih) * 0.809),
+    calc(100% - var(--_rt) + var(--_rtih) * 0.809) calc(100% - 10px - var(--_rt) + var(--_rtih) * 0.5878),
+    calc(100% - var(--_rt) + var(--_rtih) * 0.9511) calc(100% - 10px - var(--_rt) + var(--_rtih) * 0.309),
+    calc(100% - var(--_wh)) calc(100% - 10px - var(--_rt)),
+    calc(100% - var(--_wh)) var(--_r),
+    calc(100% - var(--_r) + var(--_rih) * 0.9511) calc(var(--_r) - var(--_rih) * 0.309),
+    calc(100% - var(--_r) + var(--_rih) * 0.809) calc(var(--_r) - var(--_rih) * 0.5878),
+    calc(100% - var(--_r) + var(--_rih) * 0.5878) calc(var(--_r) - var(--_rih) * 0.809),
+    calc(100% - var(--_r) + var(--_rih) * 0.309) calc(var(--_r) - var(--_rih) * 0.9511),
+    calc(100% - var(--_r)) var(--_wh),
+    var(--_r) var(--_wh)
+  );
+}
+
+html[data-bubble-shape="rounded"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::after,
+html[data-bubble-shape="rounded"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::after {
+  background: var(--_b-bg);
+  clip-path: polygon(
+    var(--_r) var(--_w),
+    calc(100% - var(--_r)) var(--_w),
+    calc(100% - var(--_r) + var(--_ri) * 0.309) calc(var(--_r) - var(--_ri) * 0.9511),
+    calc(100% - var(--_r) + var(--_ri) * 0.5878) calc(var(--_r) - var(--_ri) * 0.809),
+    calc(100% - var(--_r) + var(--_ri) * 0.809) calc(var(--_r) - var(--_ri) * 0.5878),
+    calc(100% - var(--_r) + var(--_ri) * 0.9511) calc(var(--_r) - var(--_ri) * 0.309),
+    calc(100% - var(--_w)) var(--_r),
+    calc(100% - var(--_w)) calc(100% - 10px - var(--_rt)),
+    calc(100% - var(--_rt) + var(--_rti) * 0.9511) calc(100% - 10px - var(--_rt) + var(--_rti) * 0.309),
+    calc(100% - var(--_rt) + var(--_rti) * 0.809) calc(100% - 10px - var(--_rt) + var(--_rti) * 0.5878),
+    calc(100% - var(--_rt) + var(--_rti) * 0.5878) calc(100% - 10px - var(--_rt) + var(--_rti) * 0.809),
+    calc(100% - var(--_rt) + var(--_rti) * 0.309) calc(100% - 10px - var(--_rt) + var(--_rti) * 0.9511),
+    calc(100% - var(--_rt)) calc(100% - 10px - var(--_w)),
+    calc(100% - 16px - 1.477 * var(--_w)) calc(100% - 10px - var(--_w)),
+    calc(100% - 12px - 1.973 * var(--_w)) calc(100% - 2.24 * var(--_w)),
+    calc(100% - 30px + 0.259 * var(--_w)) calc(100% - 10px - var(--_w)),
+    var(--_r) calc(100% - 10px - var(--_w)),
+    calc(var(--_r) - var(--_ri) * 0.309) calc(100% - 10px - var(--_r) + var(--_ri) * 0.9511),
+    calc(var(--_r) - var(--_ri) * 0.5878) calc(100% - 10px - var(--_r) + var(--_ri) * 0.809),
+    calc(var(--_r) - var(--_ri) * 0.809) calc(100% - 10px - var(--_r) + var(--_ri) * 0.5878),
+    calc(var(--_r) - var(--_ri) * 0.9511) calc(100% - 10px - var(--_r) + var(--_ri) * 0.309),
+    var(--_w) calc(100% - 10px - var(--_r)),
+    var(--_w) var(--_r),
+    calc(var(--_r) - var(--_ri) * 0.9511) calc(var(--_r) - var(--_ri) * 0.309),
+    calc(var(--_r) - var(--_ri) * 0.809) calc(var(--_r) - var(--_ri) * 0.5878),
+    calc(var(--_r) - var(--_ri) * 0.5878) calc(var(--_r) - var(--_ri) * 0.809),
+    calc(var(--_r) - var(--_ri) * 0.309) calc(var(--_r) - var(--_ri) * 0.9511)
+  );
+}
+
+@container (style(--orin-part-bubble-assistant-bg) and (not style(--orin-part-bubble-assistant-bg: transparent)) and (not style(--orin-part-bubble-assistant-bg: none))) or (style(--orin-part-bubble-assistant-border-width) and (not style(--orin-part-bubble-assistant-border-width: 0px)) and (not style(--orin-part-bubble-assistant-border-style: none))) or (style(--orin-part-bubble-assistant-shadow) and (not style(--orin-part-bubble-assistant-shadow: none))) {
+  html[data-bubble-shape="rounded"][data-bubble-tail="true"] .chat__thread .bubble--assistant {
+    --_b-tail-h: 10px;
+    --_r: clamp(18px, var(--_b-r-raw, 22px), 22px);
+    --_rt: 14px;
+    --_w: clamp(0px, var(--_b-bw), 4px);
+    --_wh: calc(var(--_w) + min(var(--_w), 0.6px));
+    --_ri: max(0px, calc(var(--_r) - var(--_w)));
+    --_rti: max(0px, calc(var(--_rt) - var(--_w)));
+    --_rih: max(0px, calc(var(--_r) - var(--_wh)));
+    --_rtih: max(0px, calc(var(--_rt) - var(--_wh)));
+  }
+
+  html[data-bubble-shape="rounded"][data-bubble-tail="true"] .chat__thread .bubble--assistant::before {
+    background: var(--_b-bc);
+    clip-path: polygon(
+      evenodd,
+      /* Outer contour clockwise (tail mirrored to bottom-left) */
+      var(--_r) 0,
+      calc(100% - var(--_r)) 0,
+      calc(100% - var(--_r) * 0.691) calc(var(--_r) * 0.0489),
+      calc(100% - var(--_r) * 0.4122) calc(var(--_r) * 0.191),
+      calc(100% - var(--_r) * 0.191) calc(var(--_r) * 0.4122),
+      calc(100% - var(--_r) * 0.0489) calc(var(--_r) * 0.691),
+      100% var(--_r),
+      100% calc(100% - 10px - var(--_r)),
+      calc(100% - var(--_r) * 0.0489) calc(100% - 10px - var(--_r) * 0.691),
+      calc(100% - var(--_r) * 0.191) calc(100% - 10px - var(--_r) * 0.4122),
+      calc(100% - var(--_r) * 0.4122) calc(100% - 10px - var(--_r) * 0.191),
+      calc(100% - var(--_r) * 0.691) calc(100% - 10px - var(--_r) * 0.0489),
+      calc(100% - var(--_r)) calc(100% - 10px),
+      30px calc(100% - 10px),
+      12px 100%,
+      16px calc(100% - 10px),
+      var(--_rt) calc(100% - 10px),
+      calc(var(--_rt) * 0.691) calc(100% - 10px - var(--_rt) * 0.0489),
+      calc(var(--_rt) * 0.4122) calc(100% - 10px - var(--_rt) * 0.191),
+      calc(var(--_rt) * 0.191) calc(100% - 10px - var(--_rt) * 0.4122),
+      calc(var(--_rt) * 0.0489) calc(100% - 10px - var(--_rt) * 0.691),
+      0 calc(100% - 10px - var(--_rt)),
+      0 var(--_r),
+      calc(var(--_r) * 0.0489) calc(var(--_r) * 0.691),
+      calc(var(--_r) * 0.191) calc(var(--_r) * 0.4122),
+      calc(var(--_r) * 0.4122) calc(var(--_r) * 0.191),
+      calc(var(--_r) * 0.691) calc(var(--_r) * 0.0489),
+      var(--_r) 0,
+      /* Inner hole contour */
+      var(--_r) var(--_wh),
+      calc(var(--_r) - var(--_rih) * 0.309) calc(var(--_r) - var(--_rih) * 0.9511),
+      calc(var(--_r) - var(--_rih) * 0.5878) calc(var(--_r) - var(--_rih) * 0.809),
+      calc(var(--_r) - var(--_rih) * 0.809) calc(var(--_r) - var(--_rih) * 0.5878),
+      calc(var(--_r) - var(--_rih) * 0.9511) calc(var(--_r) - var(--_rih) * 0.309),
+      var(--_wh) var(--_r),
+      var(--_wh) calc(100% - 10px - var(--_rt)),
+      calc(var(--_rt) - var(--_rtih) * 0.9511) calc(100% - 10px - var(--_rt) + var(--_rtih) * 0.309),
+      calc(var(--_rt) - var(--_rtih) * 0.809) calc(100% - 10px - var(--_rt) + var(--_rtih) * 0.5878),
+      calc(var(--_rt) - var(--_rtih) * 0.5878) calc(100% - 10px - var(--_rt) + var(--_rtih) * 0.809),
+      calc(var(--_rt) - var(--_rtih) * 0.309) calc(100% - 10px - var(--_rt) + var(--_rtih) * 0.9511),
+      var(--_rt) calc(100% - 10px - var(--_wh)),
+      calc(16px + 1.477 * var(--_wh)) calc(100% - 10px - var(--_wh)),
+      calc(12px + 1.973 * var(--_wh)) calc(100% - 2.24 * var(--_wh)),
+      calc(30px - 0.259 * var(--_wh)) calc(100% - 10px - var(--_wh)),
+      calc(100% - var(--_r)) calc(100% - 10px - var(--_wh)),
+      calc(100% - var(--_r) + var(--_rih) * 0.309) calc(100% - 10px - var(--_r) + var(--_rih) * 0.9511),
+      calc(100% - var(--_r) + var(--_rih) * 0.5878) calc(100% - 10px - var(--_r) + var(--_rih) * 0.809),
+      calc(100% - var(--_r) + var(--_rih) * 0.809) calc(100% - 10px - var(--_r) + var(--_rih) * 0.5878),
+      calc(100% - var(--_r) + var(--_rih) * 0.9511) calc(100% - 10px - var(--_r) + var(--_rih) * 0.309),
+      calc(100% - var(--_wh)) calc(100% - 10px - var(--_r)),
+      calc(100% - var(--_wh)) var(--_r),
+      calc(100% - var(--_r) + var(--_rih) * 0.9511) calc(var(--_r) - var(--_rih) * 0.309),
+      calc(100% - var(--_r) + var(--_rih) * 0.809) calc(var(--_r) - var(--_rih) * 0.5878),
+      calc(100% - var(--_r) + var(--_rih) * 0.5878) calc(var(--_r) - var(--_rih) * 0.809),
+      calc(100% - var(--_r) + var(--_rih) * 0.309) calc(var(--_r) - var(--_rih) * 0.9511),
+      calc(100% - var(--_r)) var(--_wh),
+      var(--_r) var(--_wh)
+    );
+  }
+
+  html[data-bubble-shape="rounded"][data-bubble-tail="true"] .chat__thread .bubble--assistant::after {
+    background: var(--_b-bg);
+    clip-path: polygon(
+      var(--_r) var(--_w),
+      calc(100% - var(--_r)) var(--_w),
+      calc(100% - var(--_r) + var(--_ri) * 0.309) calc(var(--_r) - var(--_ri) * 0.9511),
+      calc(100% - var(--_r) + var(--_ri) * 0.5878) calc(var(--_r) - var(--_ri) * 0.809),
+      calc(100% - var(--_r) + var(--_ri) * 0.809) calc(var(--_r) - var(--_ri) * 0.5878),
+      calc(100% - var(--_r) + var(--_ri) * 0.9511) calc(var(--_r) - var(--_ri) * 0.309),
+      calc(100% - var(--_w)) var(--_r),
+      calc(100% - var(--_w)) calc(100% - 10px - var(--_r)),
+      calc(100% - var(--_r) + var(--_ri) * 0.9511) calc(100% - 10px - var(--_r) + var(--_ri) * 0.309),
+      calc(100% - var(--_r) + var(--_ri) * 0.809) calc(100% - 10px - var(--_r) + var(--_ri) * 0.5878),
+      calc(100% - var(--_r) + var(--_ri) * 0.5878) calc(100% - 10px - var(--_r) + var(--_ri) * 0.809),
+      calc(100% - var(--_r) + var(--_ri) * 0.309) calc(100% - 10px - var(--_r) + var(--_ri) * 0.9511),
+      calc(100% - var(--_r)) calc(100% - 10px - var(--_w)),
+      calc(30px - 0.259 * var(--_w)) calc(100% - 10px - var(--_w)),
+      calc(12px + 1.973 * var(--_w)) calc(100% - 2.24 * var(--_w)),
+      calc(16px + 1.477 * var(--_w)) calc(100% - 10px - var(--_w)),
+      var(--_rt) calc(100% - 10px - var(--_w)),
+      calc(var(--_rt) - var(--_rti) * 0.309) calc(100% - 10px - var(--_rt) + var(--_rti) * 0.9511),
+      calc(var(--_rt) - var(--_rti) * 0.5878) calc(100% - 10px - var(--_rt) + var(--_rti) * 0.809),
+      calc(var(--_rt) - var(--_rti) * 0.809) calc(100% - 10px - var(--_rt) + var(--_rti) * 0.5878),
+      calc(var(--_rt) - var(--_rti) * 0.9511) calc(100% - 10px - var(--_rt) + var(--_rti) * 0.309),
+      var(--_w) calc(100% - 10px - var(--_rt)),
+      var(--_w) var(--_r),
+      calc(var(--_r) - var(--_ri) * 0.9511) calc(var(--_r) - var(--_ri) * 0.309),
+      calc(var(--_r) - var(--_ri) * 0.809) calc(var(--_r) - var(--_ri) * 0.5878),
+      calc(var(--_r) - var(--_ri) * 0.5878) calc(var(--_r) - var(--_ri) * 0.809),
+      calc(var(--_r) - var(--_ri) * 0.309) calc(var(--_r) - var(--_ri) * 0.9511)
+    );
+  }
+}
+
+/* ==========================================================================
+   4. Shape 2: SQUARE (crisp 90-degree corners + optional geometric tail)
+   ========================================================================== */
+
+html[data-bubble-shape="square"]:not([data-bubble-tail="true"]):not([data-user-message-style="bar"]) .chat__thread .bubble--user::before,
+html[data-bubble-shape="square"]:not([data-bubble-tail="true"]):where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::before {
+  background: var(--_b-bg);
+  border: var(--_b-bw) var(--_b-bs) var(--_b-bc);
+  border-radius: 0;
+  box-shadow: var(--_b-shadow);
+}
+
+html[data-bubble-shape="square"]:not([data-bubble-tail="true"]):not([data-user-message-style="bar"]) .chat__thread .bubble--user::after,
+html[data-bubble-shape="square"]:not([data-bubble-tail="true"]):where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::after {
+  content: none;
+}
+
+@container (style(--orin-part-bubble-assistant-bg) and (not style(--orin-part-bubble-assistant-bg: transparent)) and (not style(--orin-part-bubble-assistant-bg: none))) or (style(--orin-part-bubble-assistant-border-width) and (not style(--orin-part-bubble-assistant-border-width: 0px)) and (not style(--orin-part-bubble-assistant-border-style: none))) or (style(--orin-part-bubble-assistant-shadow) and (not style(--orin-part-bubble-assistant-shadow: none))) {
+  html[data-bubble-shape="square"]:not([data-bubble-tail="true"]) .chat__thread .bubble--assistant::before {
+    background: var(--_b-bg);
+    border: var(--_b-bw) var(--_b-bs) var(--_b-bc);
+    border-radius: 0;
+    box-shadow: var(--_b-shadow);
+  }
+
+  html[data-bubble-shape="square"]:not([data-bubble-tail="true"]) .chat__thread .bubble--assistant::after {
+    content: none;
+  }
+}
+
+html[data-bubble-shape="square"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user,
+html[data-bubble-shape="square"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user {
+  --_b-tail-h: 11px;
+  --_w: clamp(0px, var(--_b-bw), 4px);
+  --_wh: calc(var(--_w) + min(var(--_w), 0.6px));
+}
+
+html[data-bubble-shape="square"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::before,
+html[data-bubble-shape="square"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::before {
+  background: var(--_b-bc);
+  clip-path: polygon(
+    evenodd,
+    0 0,
+    100% 0,
+    100% calc(100% - 11px),
+    calc(100% - 14px) calc(100% - 11px),
+    calc(100% - 14px) 100%,
+    calc(100% - 25px) calc(100% - 11px),
+    0 calc(100% - 11px),
+    0 0,
+    var(--_wh) var(--_wh),
+    var(--_wh) calc(100% - 11px - var(--_wh)),
+    calc(100% - 25px + 0.4142 * var(--_wh)) calc(100% - 11px - var(--_wh)),
+    calc(100% - 14px - var(--_wh)) calc(100% - 2.4142 * var(--_wh)),
+    calc(100% - 14px - var(--_wh)) calc(100% - 11px - var(--_wh)),
+    calc(100% - var(--_wh)) calc(100% - 11px - var(--_wh)),
+    calc(100% - var(--_wh)) var(--_wh),
+    var(--_wh) var(--_wh)
+  );
+}
+
+html[data-bubble-shape="square"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::after,
+html[data-bubble-shape="square"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::after {
+  background: var(--_b-bg);
+  clip-path: polygon(
+    var(--_w) var(--_w),
+    calc(100% - var(--_w)) var(--_w),
+    calc(100% - var(--_w)) calc(100% - 11px - var(--_w)),
+    calc(100% - 14px - var(--_w)) calc(100% - 11px - var(--_w)),
+    calc(100% - 14px - var(--_w)) calc(100% - 2.4142 * var(--_w)),
+    calc(100% - 25px + 0.4142 * var(--_w)) calc(100% - 11px - var(--_w)),
+    var(--_w) calc(100% - 11px - var(--_w))
+  );
+}
+
+@container (style(--orin-part-bubble-assistant-bg) and (not style(--orin-part-bubble-assistant-bg: transparent)) and (not style(--orin-part-bubble-assistant-bg: none))) or (style(--orin-part-bubble-assistant-border-width) and (not style(--orin-part-bubble-assistant-border-width: 0px)) and (not style(--orin-part-bubble-assistant-border-style: none))) or (style(--orin-part-bubble-assistant-shadow) and (not style(--orin-part-bubble-assistant-shadow: none))) {
+  html[data-bubble-shape="square"][data-bubble-tail="true"] .chat__thread .bubble--assistant {
+    --_b-tail-h: 11px;
+    --_w: clamp(0px, var(--_b-bw), 4px);
+    --_wh: calc(var(--_w) + min(var(--_w), 0.6px));
+  }
+
+  html[data-bubble-shape="square"][data-bubble-tail="true"] .chat__thread .bubble--assistant::before {
+    background: var(--_b-bc);
+    clip-path: polygon(
+      evenodd,
+      0 0,
+      100% 0,
+      100% calc(100% - 11px),
+      25px calc(100% - 11px),
+      14px 100%,
+      14px calc(100% - 11px),
+      0 calc(100% - 11px),
+      0 0,
+      var(--_wh) var(--_wh),
+      var(--_wh) calc(100% - 11px - var(--_wh)),
+      calc(14px + var(--_wh)) calc(100% - 11px - var(--_wh)),
+      calc(14px + var(--_wh)) calc(100% - 2.4142 * var(--_wh)),
+      calc(25px - 0.4142 * var(--_wh)) calc(100% - 11px - var(--_wh)),
+      calc(100% - var(--_wh)) calc(100% - 11px - var(--_wh)),
+      calc(100% - var(--_wh)) var(--_wh),
+      var(--_wh) var(--_wh)
+    );
+  }
+
+  html[data-bubble-shape="square"][data-bubble-tail="true"] .chat__thread .bubble--assistant::after {
+    background: var(--_b-bg);
+    clip-path: polygon(
+      var(--_w) var(--_w),
+      calc(100% - var(--_w)) var(--_w),
+      calc(100% - var(--_w)) calc(100% - 11px - var(--_w)),
+      calc(25px - 0.4142 * var(--_w)) calc(100% - 11px - var(--_w)),
+      calc(14px + var(--_w)) calc(100% - 2.4142 * var(--_w)),
+      calc(14px + var(--_w)) calc(100% - 11px - var(--_w)),
+      var(--_w) calc(100% - 11px - var(--_w))
+    );
+  }
+}
+
+/* ==========================================================================
+   5. Shape 3: CUT (45-degree octagonal chamfered corners + optional chamfer tail)
+   ========================================================================== */
+
+html[data-bubble-shape="cut"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user,
+html[data-bubble-shape="cut"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user {
+  --_c: clamp(9px, var(--_b-r-raw, 12px), 13px);
+  --_w: clamp(0px, var(--_b-bw), 4px);
+  --_wh: calc(var(--_w) + min(var(--_w), 0.6px));
+  --_ci: calc(var(--_c) + 0.4142 * var(--_w));
+  --_cih: calc(var(--_c) + 0.4142 * var(--_wh));
+}
+
+html[data-bubble-shape="cut"]:not([data-bubble-tail="true"]):not([data-user-message-style="bar"]) .chat__thread .bubble--user::before,
+html[data-bubble-shape="cut"]:not([data-bubble-tail="true"]):where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::before {
+  background: var(--_b-bc);
+  clip-path: polygon(
+    evenodd,
+    var(--_c) 0,
+    calc(100% - var(--_c)) 0,
+    100% var(--_c),
+    100% calc(100% - var(--_c)),
+    calc(100% - var(--_c)) 100%,
+    var(--_c) 100%,
+    0 calc(100% - var(--_c)),
+    0 var(--_c),
+    var(--_c) 0,
+    var(--_cih) var(--_wh),
+    var(--_wh) var(--_cih),
+    var(--_wh) calc(100% - var(--_cih)),
+    var(--_cih) calc(100% - var(--_wh)),
+    calc(100% - var(--_cih)) calc(100% - var(--_wh)),
+    calc(100% - var(--_wh)) calc(100% - var(--_cih)),
+    calc(100% - var(--_wh)) var(--_cih),
+    calc(100% - var(--_cih)) var(--_wh),
+    var(--_cih) var(--_wh)
+  );
+}
+
+html[data-bubble-shape="cut"]:not([data-bubble-tail="true"]):not([data-user-message-style="bar"]) .chat__thread .bubble--user::after,
+html[data-bubble-shape="cut"]:not([data-bubble-tail="true"]):where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::after {
+  background: var(--_b-bg);
+  clip-path: polygon(
+    var(--_ci) var(--_w),
+    calc(100% - var(--_ci)) var(--_w),
+    calc(100% - var(--_w)) var(--_ci),
+    calc(100% - var(--_w)) calc(100% - var(--_ci)),
+    calc(100% - var(--_ci)) calc(100% - var(--_w)),
+    var(--_ci) calc(100% - var(--_w)),
+    var(--_w) calc(100% - var(--_ci)),
+    var(--_w) var(--_ci)
+  );
+}
+
+html[data-bubble-shape="cut"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user,
+html[data-bubble-shape="cut"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user {
+  --_b-tail-h: 11px;
+}
+
+html[data-bubble-shape="cut"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::before,
+html[data-bubble-shape="cut"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::before {
+  background: var(--_b-bc);
+  clip-path: polygon(
+    evenodd,
+    var(--_c) 0,
+    calc(100% - var(--_c)) 0,
+    100% var(--_c),
+    100% calc(100% - 11px - var(--_c)),
+    calc(100% - var(--_c)) calc(100% - 11px),
+    calc(100% - 16px) calc(100% - 11px),
+    calc(100% - 16px) 100%,
+    calc(100% - 27px) calc(100% - 11px),
+    var(--_c) calc(100% - 11px),
+    0 calc(100% - 11px - var(--_c)),
+    0 var(--_c),
+    var(--_c) 0,
+    var(--_cih) var(--_wh),
+    var(--_wh) var(--_cih),
+    var(--_wh) calc(100% - 11px - var(--_cih)),
+    var(--_cih) calc(100% - 11px - var(--_wh)),
+    calc(100% - 27px + 0.4142 * var(--_wh)) calc(100% - 11px - var(--_wh)),
+    calc(100% - 16px - var(--_wh)) calc(100% - 2.4142 * var(--_wh)),
+    calc(100% - 16px - var(--_wh)) calc(100% - 11px - var(--_wh)),
+    calc(100% - var(--_cih)) calc(100% - 11px - var(--_wh)),
+    calc(100% - var(--_wh)) calc(100% - 11px - var(--_cih)),
+    calc(100% - var(--_wh)) var(--_cih),
+    calc(100% - var(--_cih)) var(--_wh),
+    var(--_cih) var(--_wh)
+  );
+}
+
+html[data-bubble-shape="cut"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::after,
+html[data-bubble-shape="cut"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::after {
+  background: var(--_b-bg);
+  clip-path: polygon(
+    var(--_ci) var(--_w),
+    calc(100% - var(--_ci)) var(--_w),
+    calc(100% - var(--_w)) var(--_ci),
+    calc(100% - var(--_w)) calc(100% - 11px - var(--_ci)),
+    calc(100% - var(--_ci)) calc(100% - 11px - var(--_w)),
+    calc(100% - 16px - var(--_w)) calc(100% - 11px - var(--_w)),
+    calc(100% - 16px - var(--_w)) calc(100% - 2.4142 * var(--_w)),
+    calc(100% - 27px + 0.4142 * var(--_w)) calc(100% - 11px - var(--_w)),
+    var(--_ci) calc(100% - 11px - var(--_w)),
+    var(--_w) calc(100% - 11px - var(--_ci)),
+    var(--_w) var(--_ci)
+  );
+}
+
+@container (style(--orin-part-bubble-assistant-bg) and (not style(--orin-part-bubble-assistant-bg: transparent)) and (not style(--orin-part-bubble-assistant-bg: none))) or (style(--orin-part-bubble-assistant-border-width) and (not style(--orin-part-bubble-assistant-border-width: 0px)) and (not style(--orin-part-bubble-assistant-border-style: none))) or (style(--orin-part-bubble-assistant-shadow) and (not style(--orin-part-bubble-assistant-shadow: none))) {
+  html[data-bubble-shape="cut"] .chat__thread .bubble--assistant {
+    --_c: clamp(9px, var(--_b-r-raw, 12px), 13px);
+    --_w: clamp(0px, var(--_b-bw), 4px);
+    --_wh: calc(var(--_w) + min(var(--_w), 0.6px));
+    --_ci: calc(var(--_c) + 0.4142 * var(--_w));
+    --_cih: calc(var(--_c) + 0.4142 * var(--_wh));
+  }
+
+  html[data-bubble-shape="cut"]:not([data-bubble-tail="true"]) .chat__thread .bubble--assistant::before {
+    background: var(--_b-bc);
+    clip-path: polygon(
+      evenodd,
+      var(--_c) 0,
+      calc(100% - var(--_c)) 0,
+      100% var(--_c),
+      100% calc(100% - var(--_c)),
+      calc(100% - var(--_c)) 100%,
+      var(--_c) 100%,
+      0 calc(100% - var(--_c)),
+      0 var(--_c),
+      var(--_c) 0,
+      var(--_cih) var(--_wh),
+      var(--_wh) var(--_cih),
+      var(--_wh) calc(100% - var(--_cih)),
+      var(--_cih) calc(100% - var(--_wh)),
+      calc(100% - var(--_cih)) calc(100% - var(--_wh)),
+      calc(100% - var(--_wh)) calc(100% - var(--_cih)),
+      calc(100% - var(--_wh)) var(--_cih),
+      calc(100% - var(--_cih)) var(--_wh),
+      var(--_cih) var(--_wh)
+    );
+  }
+
+  html[data-bubble-shape="cut"]:not([data-bubble-tail="true"]) .chat__thread .bubble--assistant::after {
+    background: var(--_b-bg);
+    clip-path: polygon(
+      var(--_ci) var(--_w),
+      calc(100% - var(--_ci)) var(--_w),
+      calc(100% - var(--_w)) var(--_ci),
+      calc(100% - var(--_w)) calc(100% - var(--_ci)),
+      calc(100% - var(--_ci)) calc(100% - var(--_w)),
+      var(--_ci) calc(100% - var(--_w)),
+      var(--_w) calc(100% - var(--_ci)),
+      var(--_w) var(--_ci)
+    );
+  }
+
+  html[data-bubble-shape="cut"][data-bubble-tail="true"] .chat__thread .bubble--assistant {
+    --_b-tail-h: 11px;
+  }
+
+  html[data-bubble-shape="cut"][data-bubble-tail="true"] .chat__thread .bubble--assistant::before {
+    background: var(--_b-bc);
+    clip-path: polygon(
+      evenodd,
+      var(--_c) 0,
+      calc(100% - var(--_c)) 0,
+      100% var(--_c),
+      100% calc(100% - 11px - var(--_c)),
+      calc(100% - var(--_c)) calc(100% - 11px),
+      27px calc(100% - 11px),
+      16px 100%,
+      16px calc(100% - 11px),
+      var(--_c) calc(100% - 11px),
+      0 calc(100% - 11px - var(--_c)),
+      0 var(--_c),
+      var(--_c) 0,
+      var(--_cih) var(--_wh),
+      var(--_wh) var(--_cih),
+      var(--_wh) calc(100% - 11px - var(--_cih)),
+      var(--_cih) calc(100% - 11px - var(--_wh)),
+      calc(16px + var(--_wh)) calc(100% - 11px - var(--_wh)),
+      calc(16px + var(--_wh)) calc(100% - 2.4142 * var(--_wh)),
+      calc(27px - 0.4142 * var(--_wh)) calc(100% - 11px - var(--_wh)),
+      calc(100% - var(--_cih)) calc(100% - 11px - var(--_wh)),
+      calc(100% - var(--_wh)) calc(100% - 11px - var(--_cih)),
+      calc(100% - var(--_wh)) var(--_cih),
+      calc(100% - var(--_cih)) var(--_wh),
+      var(--_cih) var(--_wh)
+    );
+  }
+
+  html[data-bubble-shape="cut"][data-bubble-tail="true"] .chat__thread .bubble--assistant::after {
+    background: var(--_b-bg);
+    clip-path: polygon(
+      var(--_ci) var(--_w),
+      calc(100% - var(--_ci)) var(--_w),
+      calc(100% - var(--_w)) var(--_ci),
+      calc(100% - var(--_w)) calc(100% - 11px - var(--_ci)),
+      calc(100% - var(--_ci)) calc(100% - 11px - var(--_w)),
+      calc(27px - 0.4142 * var(--_w)) calc(100% - 11px - var(--_w)),
+      calc(16px + var(--_w)) calc(100% - 2.4142 * var(--_w)),
+      calc(16px + var(--_w)) calc(100% - 11px - var(--_w)),
+      var(--_ci) calc(100% - 11px - var(--_w)),
+      var(--_w) calc(100% - 11px - var(--_ci)),
+      var(--_w) var(--_ci)
+    );
+  }
+}
+
+/* ==========================================================================
+   6. Shape 4: MANGA (bold comic ink outline + sweeping triangular manga tail)
+   ========================================================================== */
+
+html[data-bubble-shape="manga"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user,
+html[data-bubble-shape="manga"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user {
+  --_b-bw: max(2.5px, var(--orin-part-bubble-user-border-width, max(2.5px, var(--orin-border-w, 2px))));
+  --_b-bc: var(--orin-part-bubble-user-border-color, var(--orin-part-bubble-user-color, var(--orin-text-primary)));
+}
+
+html[data-bubble-shape="manga"]:not([data-bubble-tail="true"]):not([data-user-message-style="bar"]) .chat__thread .bubble--user::before,
+html[data-bubble-shape="manga"]:not([data-bubble-tail="true"]):where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::before {
+  background: var(--_b-bg);
+  border: var(--_b-bw) var(--_b-bs) var(--_b-bc);
+  border-radius: clamp(14px, var(--_b-r-raw, 20px), 24px);
+  box-shadow: var(--_b-shadow);
+}
+
+html[data-bubble-shape="manga"]:not([data-bubble-tail="true"]):not([data-user-message-style="bar"]) .chat__thread .bubble--user::after,
+html[data-bubble-shape="manga"]:not([data-bubble-tail="true"]):where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::after {
+  content: none;
+}
+
+html[data-bubble-shape="manga"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user,
+html[data-bubble-shape="manga"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user {
+  --_b-tail-h: 14px;
+  --_r: clamp(14px, var(--_b-r-raw, 20px), 22px);
+  --_rt: 14px;
+  --_w: clamp(2.5px, var(--_b-bw), 4px);
+  --_wh: calc(var(--_w) + 0.6px);
+  --_ri: max(0px, calc(var(--_r) - var(--_w)));
+  --_rti: max(0px, calc(var(--_rt) - var(--_w)));
+  --_rih: max(0px, calc(var(--_r) - var(--_wh)));
+  --_rtih: max(0px, calc(var(--_rt) - var(--_wh)));
+  margin-bottom: 14px;
+}
+
+html[data-bubble-shape="manga"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::before,
+html[data-bubble-shape="manga"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::before {
+  background: var(--_b-bc);
+  clip-path: polygon(
+    evenodd,
+    /* Outer contour clockwise with sharp sweeping triangular manga tail */
+    var(--_r) 0,
+    calc(100% - var(--_r)) 0,
+    calc(100% - var(--_r) * 0.691) calc(var(--_r) * 0.0489),
+    calc(100% - var(--_r) * 0.4122) calc(var(--_r) * 0.191),
+    calc(100% - var(--_r) * 0.191) calc(var(--_r) * 0.4122),
+    calc(100% - var(--_r) * 0.0489) calc(var(--_r) * 0.691),
+    100% var(--_r),
+    100% calc(100% - 14px - var(--_rt)),
+    calc(100% - var(--_rt) * 0.0489) calc(100% - 14px - var(--_rt) * 0.691),
+    calc(100% - var(--_rt) * 0.191) calc(100% - 14px - var(--_rt) * 0.4122),
+    calc(100% - var(--_rt) * 0.4122) calc(100% - 14px - var(--_rt) * 0.191),
+    calc(100% - var(--_rt) * 0.691) calc(100% - 14px - var(--_rt) * 0.0489),
+    calc(100% - var(--_rt)) calc(100% - 14px),
+    calc(100% - 18px) calc(100% - 14px),
+    calc(100% - 10px) 100%,
+    calc(100% - 36px) calc(100% - 14px),
+    var(--_r) calc(100% - 14px),
+    calc(var(--_r) * 0.691) calc(100% - 14px - var(--_r) * 0.0489),
+    calc(var(--_r) * 0.4122) calc(100% - 14px - var(--_r) * 0.191),
+    calc(var(--_r) * 0.191) calc(100% - 14px - var(--_r) * 0.4122),
+    calc(var(--_r) * 0.0489) calc(100% - 14px - var(--_r) * 0.691),
+    0 calc(100% - 14px - var(--_r)),
+    0 var(--_r),
+    calc(var(--_r) * 0.0489) calc(var(--_r) * 0.691),
+    calc(var(--_r) * 0.191) calc(var(--_r) * 0.4122),
+    calc(var(--_r) * 0.4122) calc(var(--_r) * 0.191),
+    calc(var(--_r) * 0.691) calc(var(--_r) * 0.0489),
+    var(--_r) 0,
+    /* Inner hole contour */
+    var(--_r) var(--_wh),
+    calc(var(--_r) - var(--_rih) * 0.309) calc(var(--_r) - var(--_rih) * 0.9511),
+    calc(var(--_r) - var(--_rih) * 0.5878) calc(var(--_r) - var(--_rih) * 0.809),
+    calc(var(--_r) - var(--_rih) * 0.809) calc(var(--_r) - var(--_rih) * 0.5878),
+    calc(var(--_r) - var(--_rih) * 0.9511) calc(var(--_r) - var(--_rih) * 0.309),
+    var(--_wh) var(--_r),
+    var(--_wh) calc(100% - 14px - var(--_r)),
+    calc(var(--_r) - var(--_rih) * 0.9511) calc(100% - 14px - var(--_r) + var(--_rih) * 0.309),
+    calc(var(--_r) - var(--_rih) * 0.809) calc(100% - 14px - var(--_r) + var(--_rih) * 0.5878),
+    calc(var(--_r) - var(--_rih) * 0.5878) calc(100% - 14px - var(--_r) + var(--_rih) * 0.809),
+    calc(var(--_r) - var(--_rih) * 0.309) calc(100% - 14px - var(--_r) + var(--_rih) * 0.9511),
+    var(--_r) calc(100% - 14px - var(--_wh)),
+    calc(100% - 36px + 0.2521 * var(--_wh)) calc(100% - 14px - var(--_wh)),
+    calc(100% - 10px - 2.6011 * var(--_wh)) calc(100% - 2.5363 * var(--_wh)),
+    calc(100% - 18px - 1.7232 * var(--_wh)) calc(100% - 14px - var(--_wh)),
+    calc(100% - var(--_rt)) calc(100% - 14px - var(--_wh)),
+    calc(100% - var(--_rt) + var(--_rtih) * 0.309) calc(100% - 14px - var(--_rt) + var(--_rtih) * 0.9511),
+    calc(100% - var(--_rt) + var(--_rtih) * 0.5878) calc(100% - 14px - var(--_rt) + var(--_rtih) * 0.809),
+    calc(100% - var(--_rt) + var(--_rtih) * 0.809) calc(100% - 14px - var(--_rt) + var(--_rtih) * 0.5878),
+    calc(100% - var(--_rt) + var(--_rtih) * 0.9511) calc(100% - 14px - var(--_rt) + var(--_rtih) * 0.309),
+    calc(100% - var(--_wh)) calc(100% - 14px - var(--_rt)),
+    calc(100% - var(--_wh)) var(--_r),
+    calc(100% - var(--_r) + var(--_rih) * 0.9511) calc(var(--_r) - var(--_rih) * 0.309),
+    calc(100% - var(--_r) + var(--_rih) * 0.809) calc(var(--_r) - var(--_rih) * 0.5878),
+    calc(100% - var(--_r) + var(--_rih) * 0.5878) calc(var(--_r) - var(--_rih) * 0.809),
+    calc(100% - var(--_r) + var(--_rih) * 0.309) calc(var(--_r) - var(--_rih) * 0.9511),
+    calc(100% - var(--_r)) var(--_wh),
+    var(--_r) var(--_wh)
+  );
+}
+
+html[data-bubble-shape="manga"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::after,
+html[data-bubble-shape="manga"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::after {
+  background: var(--_b-bg);
+  clip-path: polygon(
+    var(--_r) var(--_w),
+    calc(100% - var(--_r)) var(--_w),
+    calc(100% - var(--_r) + var(--_ri) * 0.309) calc(var(--_r) - var(--_ri) * 0.9511),
+    calc(100% - var(--_r) + var(--_ri) * 0.5878) calc(var(--_r) - var(--_ri) * 0.809),
+    calc(100% - var(--_r) + var(--_ri) * 0.809) calc(var(--_r) - var(--_ri) * 0.5878),
+    calc(100% - var(--_r) + var(--_ri) * 0.9511) calc(var(--_r) - var(--_ri) * 0.309),
+    calc(100% - var(--_w)) var(--_r),
+    calc(100% - var(--_w)) calc(100% - 14px - var(--_rt)),
+    calc(100% - var(--_rt) + var(--_rti) * 0.9511) calc(100% - 14px - var(--_rt) + var(--_rti) * 0.309),
+    calc(100% - var(--_rt) + var(--_rti) * 0.809) calc(100% - 14px - var(--_rt) + var(--_rti) * 0.5878),
+    calc(100% - var(--_rt) + var(--_rti) * 0.5878) calc(100% - 14px - var(--_rt) + var(--_rti) * 0.809),
+    calc(100% - var(--_rt) + var(--_rti) * 0.309) calc(100% - 14px - var(--_rt) + var(--_rti) * 0.9511),
+    calc(100% - var(--_rt)) calc(100% - 14px - var(--_w)),
+    calc(100% - 18px - 1.7232 * var(--_w)) calc(100% - 14px - var(--_w)),
+    calc(100% - 10px - 2.6011 * var(--_w)) calc(100% - 2.5363 * var(--_w)),
+    calc(100% - 36px + 0.2521 * var(--_w)) calc(100% - 14px - var(--_w)),
+    var(--_r) calc(100% - 14px - var(--_w)),
+    calc(var(--_r) - var(--_ri) * 0.309) calc(100% - 14px - var(--_r) + var(--_ri) * 0.9511),
+    calc(var(--_r) - var(--_ri) * 0.5878) calc(100% - 14px - var(--_r) + var(--_ri) * 0.809),
+    calc(var(--_r) - var(--_ri) * 0.809) calc(100% - 14px - var(--_r) + var(--_ri) * 0.5878),
+    calc(var(--_r) - var(--_ri) * 0.9511) calc(100% - 14px - var(--_r) + var(--_ri) * 0.309),
+    var(--_w) calc(100% - 14px - var(--_r)),
+    var(--_w) var(--_r),
+    calc(var(--_r) - var(--_ri) * 0.9511) calc(var(--_r) - var(--_ri) * 0.309),
+    calc(var(--_r) - var(--_ri) * 0.809) calc(var(--_r) - var(--_ri) * 0.5878),
+    calc(var(--_r) - var(--_ri) * 0.5878) calc(var(--_r) - var(--_ri) * 0.809),
+    calc(var(--_r) - var(--_ri) * 0.309) calc(var(--_r) - var(--_ri) * 0.9511)
+  );
+}
+
+@container (style(--orin-part-bubble-assistant-bg) and (not style(--orin-part-bubble-assistant-bg: transparent)) and (not style(--orin-part-bubble-assistant-bg: none))) or (style(--orin-part-bubble-assistant-border-width) and (not style(--orin-part-bubble-assistant-border-width: 0px)) and (not style(--orin-part-bubble-assistant-border-style: none))) or (style(--orin-part-bubble-assistant-shadow) and (not style(--orin-part-bubble-assistant-shadow: none))) {
+  html[data-bubble-shape="manga"] .chat__thread .bubble--assistant {
+    --_b-bw: max(2.5px, var(--orin-part-bubble-assistant-border-width, max(2.5px, var(--orin-border-w, 2px))));
+    --_b-bc: var(--orin-part-bubble-assistant-border-color, var(--orin-part-bubble-assistant-color, var(--orin-text-primary)));
+  }
+
+  html[data-bubble-shape="manga"]:not([data-bubble-tail="true"]) .chat__thread .bubble--assistant::before {
+    background: var(--_b-bg);
+    border: var(--_b-bw) var(--_b-bs) var(--_b-bc);
+    border-radius: clamp(14px, var(--_b-r-raw, 20px), 24px);
+    box-shadow: var(--_b-shadow);
+  }
+
+  html[data-bubble-shape="manga"]:not([data-bubble-tail="true"]) .chat__thread .bubble--assistant::after {
+    content: none;
+  }
+
+  html[data-bubble-shape="manga"][data-bubble-tail="true"] .chat__thread .bubble--assistant {
+    --_b-tail-h: 14px;
+    --_r: clamp(14px, var(--_b-r-raw, 20px), 22px);
+    --_rt: 14px;
+    --_w: clamp(2.5px, var(--_b-bw), 4px);
+    --_wh: calc(var(--_w) + 0.6px);
+    --_ri: max(0px, calc(var(--_r) - var(--_w)));
+    --_rti: max(0px, calc(var(--_rt) - var(--_w)));
+    --_rih: max(0px, calc(var(--_r) - var(--_wh)));
+    --_rtih: max(0px, calc(var(--_rt) - var(--_wh)));
+    margin-bottom: 14px;
+  }
+
+  html[data-bubble-shape="manga"][data-bubble-tail="true"] .chat__thread .bubble--assistant::before {
+    background: var(--_b-bc);
+    clip-path: polygon(
+      evenodd,
+      var(--_r) 0,
+      calc(100% - var(--_r)) 0,
+      calc(100% - var(--_r) * 0.691) calc(var(--_r) * 0.0489),
+      calc(100% - var(--_r) * 0.4122) calc(var(--_r) * 0.191),
+      calc(100% - var(--_r) * 0.191) calc(var(--_r) * 0.4122),
+      calc(100% - var(--_r) * 0.0489) calc(var(--_r) * 0.691),
+      100% var(--_r),
+      100% calc(100% - 14px - var(--_r)),
+      calc(100% - var(--_r) * 0.0489) calc(100% - 14px - var(--_r) * 0.691),
+      calc(100% - var(--_r) * 0.191) calc(100% - 14px - var(--_r) * 0.4122),
+      calc(100% - var(--_r) * 0.4122) calc(100% - 14px - var(--_r) * 0.191),
+      calc(100% - var(--_r) * 0.691) calc(100% - 14px - var(--_r) * 0.0489),
+      calc(100% - var(--_r)) calc(100% - 14px),
+      36px calc(100% - 14px),
+      10px 100%,
+      18px calc(100% - 14px),
+      var(--_rt) calc(100% - 14px),
+      calc(var(--_rt) * 0.691) calc(100% - 14px - var(--_rt) * 0.0489),
+      calc(var(--_rt) * 0.4122) calc(100% - 14px - var(--_rt) * 0.191),
+      calc(var(--_rt) * 0.191) calc(100% - 14px - var(--_rt) * 0.4122),
+      calc(var(--_rt) * 0.0489) calc(100% - 14px - var(--_rt) * 0.691),
+      0 calc(100% - 14px - var(--_rt)),
+      0 var(--_r),
+      calc(var(--_r) * 0.0489) calc(var(--_r) * 0.691),
+      calc(var(--_r) * 0.191) calc(var(--_r) * 0.4122),
+      calc(var(--_r) * 0.4122) calc(var(--_r) * 0.191),
+      calc(var(--_r) * 0.691) calc(var(--_r) * 0.0489),
+      var(--_r) 0,
+      /* Inner hole contour */
+      var(--_r) var(--_wh),
+      calc(var(--_r) - var(--_rih) * 0.309) calc(var(--_r) - var(--_rih) * 0.9511),
+      calc(var(--_r) - var(--_rih) * 0.5878) calc(var(--_r) - var(--_rih) * 0.809),
+      calc(var(--_r) - var(--_rih) * 0.809) calc(var(--_r) - var(--_rih) * 0.5878),
+      calc(var(--_r) - var(--_rih) * 0.9511) calc(var(--_r) - var(--_rih) * 0.309),
+      var(--_wh) var(--_r),
+      var(--_wh) calc(100% - 14px - var(--_rt)),
+      calc(var(--_rt) - var(--_rtih) * 0.9511) calc(100% - 14px - var(--_rt) + var(--_rtih) * 0.309),
+      calc(var(--_rt) - var(--_rtih) * 0.809) calc(100% - 14px - var(--_rt) + var(--_rtih) * 0.5878),
+      calc(var(--_rt) - var(--_rtih) * 0.5878) calc(100% - 14px - var(--_rt) + var(--_rtih) * 0.809),
+      calc(var(--_rt) - var(--_rtih) * 0.309) calc(100% - 14px - var(--_rt) + var(--_rtih) * 0.9511),
+      var(--_rt) calc(100% - 14px - var(--_wh)),
+      calc(18px + 1.7232 * var(--_wh)) calc(100% - 14px - var(--_wh)),
+      calc(10px + 2.6011 * var(--_wh)) calc(100% - 2.5363 * var(--_wh)),
+      calc(36px - 0.2521 * var(--_wh)) calc(100% - 14px - var(--_wh)),
+      calc(100% - var(--_r)) calc(100% - 14px - var(--_wh)),
+      calc(100% - var(--_r) + var(--_rih) * 0.309) calc(100% - 14px - var(--_r) + var(--_rih) * 0.9511),
+      calc(100% - var(--_r) + var(--_rih) * 0.5878) calc(100% - 14px - var(--_r) + var(--_rih) * 0.809),
+      calc(100% - var(--_r) + var(--_rih) * 0.809) calc(100% - 14px - var(--_r) + var(--_rih) * 0.5878),
+      calc(100% - var(--_r) + var(--_rih) * 0.9511) calc(100% - 14px - var(--_r) + var(--_rih) * 0.309),
+      calc(100% - var(--_wh)) calc(100% - 14px - var(--_r)),
+      calc(100% - var(--_wh)) var(--_r),
+      calc(100% - var(--_r) + var(--_rih) * 0.9511) calc(var(--_r) - var(--_rih) * 0.309),
+      calc(100% - var(--_r) + var(--_rih) * 0.809) calc(var(--_r) - var(--_rih) * 0.5878),
+      calc(100% - var(--_r) + var(--_rih) * 0.5878) calc(var(--_r) - var(--_rih) * 0.809),
+      calc(100% - var(--_r) + var(--_rih) * 0.309) calc(var(--_r) - var(--_rih) * 0.9511),
+      calc(100% - var(--_r)) var(--_wh),
+      var(--_r) var(--_wh)
+    );
+  }
+
+  html[data-bubble-shape="manga"][data-bubble-tail="true"] .chat__thread .bubble--assistant::after {
+    background: var(--_b-bg);
+    clip-path: polygon(
+      var(--_r) var(--_w),
+      calc(100% - var(--_r)) var(--_w),
+      calc(100% - var(--_r) + var(--_ri) * 0.309) calc(var(--_r) - var(--_ri) * 0.9511),
+      calc(100% - var(--_r) + var(--_ri) * 0.5878) calc(var(--_r) - var(--_ri) * 0.809),
+      calc(100% - var(--_r) + var(--_ri) * 0.809) calc(var(--_r) - var(--_ri) * 0.5878),
+      calc(100% - var(--_r) + var(--_ri) * 0.9511) calc(var(--_r) - var(--_ri) * 0.309),
+      calc(100% - var(--_w)) var(--_r),
+      calc(100% - var(--_w)) calc(100% - 14px - var(--_r)),
+      calc(100% - var(--_r) + var(--_ri) * 0.9511) calc(100% - 14px - var(--_r) + var(--_ri) * 0.309),
+      calc(100% - var(--_r) + var(--_ri) * 0.809) calc(100% - 14px - var(--_r) + var(--_ri) * 0.5878),
+      calc(100% - var(--_r) + var(--_ri) * 0.5878) calc(100% - 14px - var(--_r) + var(--_ri) * 0.809),
+      calc(100% - var(--_r) + var(--_ri) * 0.309) calc(100% - 14px - var(--_r) + var(--_ri) * 0.9511),
+      calc(100% - var(--_r)) calc(100% - 14px - var(--_w)),
+      calc(36px - 0.2521 * var(--_w)) calc(100% - 14px - var(--_w)),
+      calc(10px + 2.6011 * var(--_w)) calc(100% - 2.5363 * var(--_w)),
+      calc(18px + 1.7232 * var(--_w)) calc(100% - 14px - var(--_w)),
+      var(--_rt) calc(100% - 14px - var(--_w)),
+      calc(var(--_rt) - var(--_rti) * 0.309) calc(100% - 14px - var(--_rt) + var(--_rti) * 0.9511),
+      calc(var(--_rt) - var(--_rti) * 0.5878) calc(100% - 14px - var(--_rt) + var(--_rti) * 0.809),
+      calc(var(--_rt) - var(--_rti) * 0.809) calc(100% - 14px - var(--_rt) + var(--_rti) * 0.5878),
+      calc(var(--_rt) - var(--_rti) * 0.9511) calc(100% - 14px - var(--_rt) + var(--_rti) * 0.309),
+      var(--_w) calc(100% - 14px - var(--_rt)),
+      var(--_w) var(--_r),
+      calc(var(--_r) - var(--_ri) * 0.9511) calc(var(--_r) - var(--_ri) * 0.309),
+      calc(var(--_r) - var(--_ri) * 0.809) calc(var(--_r) - var(--_ri) * 0.5878),
+      calc(var(--_r) - var(--_ri) * 0.5878) calc(var(--_r) - var(--_ri) * 0.809),
+      calc(var(--_r) - var(--_ri) * 0.309) calc(var(--_r) - var(--_ri) * 0.9511)
+    );
+  }
+}
+
+/* ==========================================================================
+   7. Shape 5: PIXEL (regular 4px stepped corners + optional stepped pixel tail)
+   ========================================================================== */
+
+html[data-bubble-shape="pixel"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user,
+html[data-bubble-shape="pixel"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user {
+  --_b-bw: clamp(2px, var(--orin-part-bubble-user-border-width, max(2px, var(--orin-border-w, 2px))), 4px);
+  --_b-bc: var(--orin-part-bubble-user-border-color, var(--orin-part-bubble-user-color, var(--orin-border-strong)));
+  --_w: var(--_b-bw);
+}
+
+html[data-bubble-shape="pixel"]:not([data-bubble-tail="true"]):not([data-user-message-style="bar"]) .chat__thread .bubble--user::before,
+html[data-bubble-shape="pixel"]:not([data-bubble-tail="true"]):where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::before {
+  background: var(--_b-bc);
+  clip-path: polygon(
+    evenodd,
+    /* Outer 2-step 4px pixel stairs */
+    8px 0,
+    calc(100% - 8px) 0,
+    calc(100% - 8px) 4px,
+    calc(100% - 4px) 4px,
+    calc(100% - 4px) 8px,
+    100% 8px,
+    100% calc(100% - 8px),
+    calc(100% - 4px) calc(100% - 8px),
+    calc(100% - 4px) calc(100% - 4px),
+    calc(100% - 8px) calc(100% - 4px),
+    calc(100% - 8px) 100%,
+    8px 100%,
+    8px calc(100% - 4px),
+    4px calc(100% - 4px),
+    4px calc(100% - 8px),
+    0 calc(100% - 8px),
+    0 8px,
+    4px 8px,
+    4px 4px,
+    8px 4px,
+    8px 0,
+    /* Inner hole matching exact axis-aligned step inset (zero diagonal AA seam) */
+    calc(8px + var(--_w)) var(--_w),
+    calc(8px + var(--_w)) calc(4px + var(--_w)),
+    calc(4px + var(--_w)) calc(4px + var(--_w)),
+    calc(4px + var(--_w)) calc(8px + var(--_w)),
+    var(--_w) calc(8px + var(--_w)),
+    var(--_w) calc(100% - 8px - var(--_w)),
+    calc(4px + var(--_w)) calc(100% - 8px - var(--_w)),
+    calc(4px + var(--_w)) calc(100% - 4px - var(--_w)),
+    calc(8px + var(--_w)) calc(100% - 4px - var(--_w)),
+    calc(8px + var(--_w)) calc(100% - var(--_w)),
+    calc(100% - 8px - var(--_w)) calc(100% - var(--_w)),
+    calc(100% - 8px - var(--_w)) calc(100% - 4px - var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(100% - 4px - var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(100% - 8px - var(--_w)),
+    calc(100% - var(--_w)) calc(100% - 8px - var(--_w)),
+    calc(100% - var(--_w)) calc(8px + var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(8px + var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(4px + var(--_w)),
+    calc(100% - 8px - var(--_w)) calc(4px + var(--_w)),
+    calc(100% - 8px - var(--_w)) var(--_w),
+    calc(8px + var(--_w)) var(--_w)
+  );
+}
+
+html[data-bubble-shape="pixel"]:not([data-bubble-tail="true"]):not([data-user-message-style="bar"]) .chat__thread .bubble--user::after,
+html[data-bubble-shape="pixel"]:not([data-bubble-tail="true"]):where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::after {
+  background: var(--_b-bg);
+  clip-path: polygon(
+    calc(8px + var(--_w)) var(--_w),
+    calc(100% - 8px - var(--_w)) var(--_w),
+    calc(100% - 8px - var(--_w)) calc(4px + var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(4px + var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(8px + var(--_w)),
+    calc(100% - var(--_w)) calc(8px + var(--_w)),
+    calc(100% - var(--_w)) calc(100% - 8px - var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(100% - 8px - var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(100% - 4px - var(--_w)),
+    calc(100% - 8px - var(--_w)) calc(100% - 4px - var(--_w)),
+    calc(100% - 8px - var(--_w)) calc(100% - var(--_w)),
+    calc(8px + var(--_w)) calc(100% - var(--_w)),
+    calc(8px + var(--_w)) calc(100% - 4px - var(--_w)),
+    calc(4px + var(--_w)) calc(100% - 4px - var(--_w)),
+    calc(4px + var(--_w)) calc(100% - 8px - var(--_w)),
+    var(--_w) calc(100% - 8px - var(--_w)),
+    var(--_w) calc(8px + var(--_w)),
+    calc(4px + var(--_w)) calc(8px + var(--_w)),
+    calc(4px + var(--_w)) calc(4px + var(--_w)),
+    calc(8px + var(--_w)) calc(4px + var(--_w))
+  );
+}
+
+html[data-bubble-shape="pixel"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user,
+html[data-bubble-shape="pixel"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user {
+  --_b-tail-h: 12px;
+  margin-bottom: 12px;
+}
+
+html[data-bubble-shape="pixel"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::before,
+html[data-bubble-shape="pixel"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::before {
+  background: var(--_b-bc);
+  clip-path: polygon(
+    evenodd,
+    /* Outer 2-step corners + 3-step 4px pixel tail */
+    8px 0,
+    calc(100% - 8px) 0,
+    calc(100% - 8px) 4px,
+    calc(100% - 4px) 4px,
+    calc(100% - 4px) 8px,
+    100% 8px,
+    100% calc(100% - 20px),
+    calc(100% - 4px) calc(100% - 20px),
+    calc(100% - 4px) calc(100% - 16px),
+    calc(100% - 8px) calc(100% - 16px),
+    calc(100% - 8px) calc(100% - 12px),
+    calc(100% - 14px) calc(100% - 12px),
+    calc(100% - 14px) 100%,
+    calc(100% - 18px) 100%,
+    calc(100% - 18px) calc(100% - 4px),
+    calc(100% - 22px) calc(100% - 4px),
+    calc(100% - 22px) calc(100% - 8px),
+    calc(100% - 26px) calc(100% - 8px),
+    calc(100% - 26px) calc(100% - 12px),
+    8px calc(100% - 12px),
+    8px calc(100% - 16px),
+    4px calc(100% - 16px),
+    4px calc(100% - 20px),
+    0 calc(100% - 20px),
+    0 8px,
+    4px 8px,
+    4px 4px,
+    8px 4px,
+    8px 0,
+    /* Inner hole */
+    calc(8px + var(--_w)) var(--_w),
+    calc(8px + var(--_w)) calc(4px + var(--_w)),
+    calc(4px + var(--_w)) calc(4px + var(--_w)),
+    calc(4px + var(--_w)) calc(8px + var(--_w)),
+    var(--_w) calc(8px + var(--_w)),
+    var(--_w) calc(100% - 20px - var(--_w)),
+    calc(4px + var(--_w)) calc(100% - 20px - var(--_w)),
+    calc(4px + var(--_w)) calc(100% - 16px - var(--_w)),
+    calc(8px + var(--_w)) calc(100% - 16px - var(--_w)),
+    calc(8px + var(--_w)) calc(100% - 12px - var(--_w)),
+    calc(100% - 26px + var(--_w)) calc(100% - 12px - var(--_w)),
+    calc(100% - 26px + var(--_w)) calc(100% - 8px - var(--_w)),
+    calc(100% - 22px + var(--_w)) calc(100% - 8px - var(--_w)),
+    calc(100% - 22px + var(--_w)) calc(100% - 4px - var(--_w)),
+    calc(100% - 14px - var(--_w)) calc(100% - 4px - var(--_w)),
+    calc(100% - 14px - var(--_w)) calc(100% - 12px - var(--_w)),
+    calc(100% - 8px - var(--_w)) calc(100% - 12px - var(--_w)),
+    calc(100% - 8px - var(--_w)) calc(100% - 16px - var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(100% - 16px - var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(100% - 20px - var(--_w)),
+    calc(100% - var(--_w)) calc(100% - 20px - var(--_w)),
+    calc(100% - var(--_w)) calc(8px + var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(8px + var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(4px + var(--_w)),
+    calc(100% - 8px - var(--_w)) calc(4px + var(--_w)),
+    calc(100% - 8px - var(--_w)) var(--_w),
+    calc(8px + var(--_w)) var(--_w)
+  );
+}
+
+html[data-bubble-shape="pixel"][data-bubble-tail="true"]:not([data-user-message-style="bar"]) .chat__thread .bubble--user::after,
+html[data-bubble-shape="pixel"][data-bubble-tail="true"]:where([data-user-message-style="bar"]) .chat:where(.conversation-pane--panel, .chat--pulse-friendly) .chat__thread .bubble--user::after {
+  background: var(--_b-bg);
+  clip-path: polygon(
+    calc(8px + var(--_w)) var(--_w),
+    calc(100% - 8px - var(--_w)) var(--_w),
+    calc(100% - 8px - var(--_w)) calc(4px + var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(4px + var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(8px + var(--_w)),
+    calc(100% - var(--_w)) calc(8px + var(--_w)),
+    calc(100% - var(--_w)) calc(100% - 20px - var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(100% - 20px - var(--_w)),
+    calc(100% - 4px - var(--_w)) calc(100% - 16px - var(--_w)),
+    calc(100% - 8px - var(--_w)) calc(100% - 16px - var(--_w)),
+    calc(100% - 8px - var(--_w)) calc(100% - 12px - var(--_w)),
+    calc(100% - 14px - var(--_w)) calc(100% - 12px - var(--_w)),
+    calc(100% - 14px - var(--_w)) calc(100% - 4px - var(--_w)),
+    calc(100% - 22px + var(--_w)) calc(100% - 4px - var(--_w)),
+    calc(100% - 22px + var(--_w)) calc(100% - 8px - var(--_w)),
+    calc(100% - 26px + var(--_w)) calc(100% - 8px - var(--_w)),
+    calc(100% - 26px + var(--_w)) calc(100% - 12px - var(--_w)),
+    calc(8px + var(--_w)) calc(100% - 12px - var(--_w)),
+    calc(8px + var(--_w)) calc(100% - 16px - var(--_w)),
+    calc(4px + var(--_w)) calc(100% - 16px - var(--_w)),
+    calc(4px + var(--_w)) calc(100% - 20px - var(--_w)),
+    var(--_w) calc(100% - 20px - var(--_w)),
+    var(--_w) calc(8px + var(--_w)),
+    calc(4px + var(--_w)) calc(8px + var(--_w)),
+    calc(4px + var(--_w)) calc(4px + var(--_w)),
+    calc(8px + var(--_w)) calc(4px + var(--_w))
+  );
+}
+
+@container (style(--orin-part-bubble-assistant-bg) and (not style(--orin-part-bubble-assistant-bg: transparent)) and (not style(--orin-part-bubble-assistant-bg: none))) or (style(--orin-part-bubble-assistant-border-width) and (not style(--orin-part-bubble-assistant-border-width: 0px)) and (not style(--orin-part-bubble-assistant-border-style: none))) or (style(--orin-part-bubble-assistant-shadow) and (not style(--orin-part-bubble-assistant-shadow: none))) {
+  html[data-bubble-shape="pixel"] .chat__thread .bubble--assistant {
+    --_b-bw: clamp(2px, var(--orin-part-bubble-assistant-border-width, max(2px, var(--orin-border-w, 2px))), 4px);
+    --_b-bc: var(--orin-part-bubble-assistant-border-color, var(--orin-part-bubble-assistant-color, var(--orin-border-strong)));
+    --_w: var(--_b-bw);
+  }
+
+  html[data-bubble-shape="pixel"]:not([data-bubble-tail="true"]) .chat__thread .bubble--assistant::before {
+    background: var(--_b-bc);
+    clip-path: polygon(
+      evenodd,
+      8px 0,
+      calc(100% - 8px) 0,
+      calc(100% - 8px) 4px,
+      calc(100% - 4px) 4px,
+      calc(100% - 4px) 8px,
+      100% 8px,
+      100% calc(100% - 8px),
+      calc(100% - 4px) calc(100% - 8px),
+      calc(100% - 4px) calc(100% - 4px),
+      calc(100% - 8px) calc(100% - 4px),
+      calc(100% - 8px) 100%,
+      8px 100%,
+      8px calc(100% - 4px),
+      4px calc(100% - 4px),
+      4px calc(100% - 8px),
+      0 calc(100% - 8px),
+      0 8px,
+      4px 8px,
+      4px 4px,
+      8px 4px,
+      8px 0,
+      calc(8px + var(--_w)) var(--_w),
+      calc(8px + var(--_w)) calc(4px + var(--_w)),
+      calc(4px + var(--_w)) calc(4px + var(--_w)),
+      calc(4px + var(--_w)) calc(8px + var(--_w)),
+      var(--_w) calc(8px + var(--_w)),
+      var(--_w) calc(100% - 8px - var(--_w)),
+      calc(4px + var(--_w)) calc(100% - 8px - var(--_w)),
+      calc(4px + var(--_w)) calc(100% - 4px - var(--_w)),
+      calc(8px + var(--_w)) calc(100% - 4px - var(--_w)),
+      calc(8px + var(--_w)) calc(100% - var(--_w)),
+      calc(100% - 8px - var(--_w)) calc(100% - var(--_w)),
+      calc(100% - 8px - var(--_w)) calc(100% - 4px - var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(100% - 4px - var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(100% - 8px - var(--_w)),
+      calc(100% - var(--_w)) calc(100% - 8px - var(--_w)),
+      calc(100% - var(--_w)) calc(8px + var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(8px + var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(4px + var(--_w)),
+      calc(100% - 8px - var(--_w)) calc(4px + var(--_w)),
+      calc(100% - 8px - var(--_w)) var(--_w),
+      calc(8px + var(--_w)) var(--_w)
+    );
+  }
+
+  html[data-bubble-shape="pixel"]:not([data-bubble-tail="true"]) .chat__thread .bubble--assistant::after {
+    background: var(--_b-bg);
+    clip-path: polygon(
+      calc(8px + var(--_w)) var(--_w),
+      calc(100% - 8px - var(--_w)) var(--_w),
+      calc(100% - 8px - var(--_w)) calc(4px + var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(4px + var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(8px + var(--_w)),
+      calc(100% - var(--_w)) calc(8px + var(--_w)),
+      calc(100% - var(--_w)) calc(100% - 8px - var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(100% - 8px - var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(100% - 4px - var(--_w)),
+      calc(100% - 8px - var(--_w)) calc(100% - 4px - var(--_w)),
+      calc(100% - 8px - var(--_w)) calc(100% - var(--_w)),
+      calc(8px + var(--_w)) calc(100% - var(--_w)),
+      calc(8px + var(--_w)) calc(100% - 4px - var(--_w)),
+      calc(4px + var(--_w)) calc(100% - 4px - var(--_w)),
+      calc(4px + var(--_w)) calc(100% - 8px - var(--_w)),
+      var(--_w) calc(100% - 8px - var(--_w)),
+      var(--_w) calc(8px + var(--_w)),
+      calc(4px + var(--_w)) calc(8px + var(--_w)),
+      calc(4px + var(--_w)) calc(4px + var(--_w)),
+      calc(8px + var(--_w)) calc(4px + var(--_w))
+    );
+  }
+
+  html[data-bubble-shape="pixel"][data-bubble-tail="true"] .chat__thread .bubble--assistant {
+    --_b-tail-h: 12px;
+    margin-bottom: 12px;
+  }
+
+  html[data-bubble-shape="pixel"][data-bubble-tail="true"] .chat__thread .bubble--assistant::before {
+    background: var(--_b-bc);
+    clip-path: polygon(
+      evenodd,
+      8px 0,
+      calc(100% - 8px) 0,
+      calc(100% - 8px) 4px,
+      calc(100% - 4px) 4px,
+      calc(100% - 4px) 8px,
+      100% 8px,
+      100% calc(100% - 20px),
+      calc(100% - 4px) calc(100% - 20px),
+      calc(100% - 4px) calc(100% - 16px),
+      calc(100% - 8px) calc(100% - 16px),
+      calc(100% - 8px) calc(100% - 12px),
+      26px calc(100% - 12px),
+      26px calc(100% - 8px),
+      22px calc(100% - 8px),
+      22px calc(100% - 4px),
+      18px calc(100% - 4px),
+      18px 100%,
+      14px 100%,
+      14px calc(100% - 12px),
+      8px calc(100% - 12px),
+      8px calc(100% - 16px),
+      4px calc(100% - 16px),
+      4px calc(100% - 20px),
+      0 calc(100% - 20px),
+      0 8px,
+      4px 8px,
+      4px 4px,
+      8px 4px,
+      8px 0,
+      /* Inner hole */
+      calc(8px + var(--_w)) var(--_w),
+      calc(8px + var(--_w)) calc(4px + var(--_w)),
+      calc(4px + var(--_w)) calc(4px + var(--_w)),
+      calc(4px + var(--_w)) calc(8px + var(--_w)),
+      var(--_w) calc(8px + var(--_w)),
+      var(--_w) calc(100% - 20px - var(--_w)),
+      calc(4px + var(--_w)) calc(100% - 20px - var(--_w)),
+      calc(4px + var(--_w)) calc(100% - 16px - var(--_w)),
+      calc(8px + var(--_w)) calc(100% - 16px - var(--_w)),
+      calc(8px + var(--_w)) calc(100% - 12px - var(--_w)),
+      calc(14px + var(--_w)) calc(100% - 12px - var(--_w)),
+      calc(14px + var(--_w)) calc(100% - 4px - var(--_w)),
+      calc(22px - var(--_w)) calc(100% - 4px - var(--_w)),
+      calc(22px - var(--_w)) calc(100% - 8px - var(--_w)),
+      calc(26px - var(--_w)) calc(100% - 8px - var(--_w)),
+      calc(26px - var(--_w)) calc(100% - 12px - var(--_w)),
+      calc(100% - 8px - var(--_w)) calc(100% - 12px - var(--_w)),
+      calc(100% - 8px - var(--_w)) calc(100% - 16px - var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(100% - 16px - var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(100% - 20px - var(--_w)),
+      calc(100% - var(--_w)) calc(100% - 20px - var(--_w)),
+      calc(100% - var(--_w)) calc(8px + var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(8px + var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(4px + var(--_w)),
+      calc(100% - 8px - var(--_w)) calc(4px + var(--_w)),
+      calc(100% - 8px - var(--_w)) var(--_w),
+      calc(8px + var(--_w)) var(--_w)
+    );
+  }
+
+  html[data-bubble-shape="pixel"][data-bubble-tail="true"] .chat__thread .bubble--assistant::after {
+    background: var(--_b-bg);
+    clip-path: polygon(
+      calc(8px + var(--_w)) var(--_w),
+      calc(100% - 8px - var(--_w)) var(--_w),
+      calc(100% - 8px - var(--_w)) calc(4px + var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(4px + var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(8px + var(--_w)),
+      calc(100% - var(--_w)) calc(8px + var(--_w)),
+      calc(100% - var(--_w)) calc(100% - 20px - var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(100% - 20px - var(--_w)),
+      calc(100% - 4px - var(--_w)) calc(100% - 16px - var(--_w)),
+      calc(100% - 8px - var(--_w)) calc(100% - 16px - var(--_w)),
+      calc(100% - 8px - var(--_w)) calc(100% - 12px - var(--_w)),
+      calc(26px - var(--_w)) calc(100% - 12px - var(--_w)),
+      calc(26px - var(--_w)) calc(100% - 8px - var(--_w)),
+      calc(22px - var(--_w)) calc(100% - 8px - var(--_w)),
+      calc(22px - var(--_w)) calc(100% - 4px - var(--_w)),
+      calc(14px + var(--_w)) calc(100% - 4px - var(--_w)),
+      calc(14px + var(--_w)) calc(100% - 12px - var(--_w)),
+      calc(8px + var(--_w)) calc(100% - 12px - var(--_w)),
+      calc(8px + var(--_w)) calc(100% - 16px - var(--_w)),
+      calc(4px + var(--_w)) calc(100% - 16px - var(--_w)),
+      calc(4px + var(--_w)) calc(100% - 20px - var(--_w)),
+      var(--_w) calc(100% - 20px - var(--_w)),
+      var(--_w) calc(8px + var(--_w)),
+      calc(4px + var(--_w)) calc(8px + var(--_w)),
+      calc(4px + var(--_w)) calc(4px + var(--_w)),
+      calc(8px + var(--_w)) calc(4px + var(--_w))
+    );
+  }
+}
+
+/* ==========================================================================
+   8. Reduced motion guard
+   ========================================================================== */
+
+html[data-bubble-shape][data-reduce-motion="true"] .chat__thread .bubble::before,
+html[data-bubble-shape][data-reduce-motion="true"] .chat__thread .bubble::after {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-bubble-shape] .chat__thread .bubble::before,
+  html[data-bubble-shape] .chat__thread .bubble::after {
+    transition: none;
+  }
+}

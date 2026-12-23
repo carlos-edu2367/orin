@@ -2,6 +2,7 @@ export { getBuiltinWindowChrome, type BuiltinResolvedTheme } from './builtinChro
 export {
   BOOT_CACHE_KEY,
   COMPILED_CACHE_KEY,
+  COMPILED_CACHE_VERSION,
   MAX_CACHED_SCOPE_CSS_BYTES,
   clearAllThemeCaches,
   clearBootCache,
@@ -16,13 +17,16 @@ export {
   type CachedCompiledBuiltinScope,
   type CachedCompiledCustomScope,
   type CachedCompiledScope,
+  type CachedCompiledScopeInput,
   type ThemeBootCache,
   type ThemeBootEntry,
   type ThemeCompiledCache,
+  type ThemeCompiledCacheInput,
 } from './cache'
 export {
   CUSTOM_THEME_STYLE_ID,
   MANAGED_CUSTOM_ATTRS,
+  MANAGED_LAYOUT_ATTRS,
   applyBootInlineStyles,
   applyThemeToDom,
   clearBootInlineStyles,
@@ -61,6 +65,7 @@ export {
   resetThemeRuntimeForTests,
   themeRuntimeStore,
   type ThemeAssetUrlResolver,
+  type ThemePreviewError,
   type ThemeRuntimeSnapshot,
   type ThemeRuntimeStoreOptions,
 } from './store'

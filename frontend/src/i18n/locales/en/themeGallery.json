@@ -1,3 +1,127 @@
 {
-  "title": "Themes"
+  "title": "Themes",
+  "groups": {
+    "builtinTitle": "Built-in",
+    "builtinDescription": "Default visual modes and accents included with Orin.",
+    "builtinUseDefault": "Use built-in look",
+    "examplesTitle": "Examples",
+    "examplesDescription": "Starter themes ready to apply or copy into your collection.",
+    "mineTitle": "My themes",
+    "mineDescription": "Create, edit, export, or import .orintheme packages.",
+    "count": "{{count}} of {{limit}}"
+  },
+  "scopes": {
+    "general": "General",
+    "chat": "Chat",
+    "code": "Code",
+    "pulse": "Pulse"
+  },
+  "modesPanel": {
+    "title": "Theme by mode",
+    "description": "Pick a general theme and optional overrides for Chat, Code, and Pulse.",
+    "builtinOption": "Current built-in look",
+    "inheritOption": "Inherit general",
+    "unavailableOption": "Unavailable theme",
+    "scopeLabel": "Theme for {{scope}}",
+    "useLayoutLabel": "Use theme layout",
+    "useLayoutDescription": "Allow the active theme to adjust sidebar, header, density, and composer placement."
+  },
+  "badges": {
+    "inUse": "In use",
+    "inUseModes": "In use: {{modes}}",
+    "cssPending": "CSS pending",
+    "draft": "Draft",
+    "dualVariant": "Dark and light"
+  },
+  "actions": {
+    "createNew": "New theme",
+    "creating": "Creating...",
+    "import": "Import",
+    "importing": "Importing...",
+    "apply": "Apply",
+    "applied": "In use",
+    "edit": "Edit",
+    "more": "More actions for {{name}}",
+    "useInScope": "Use in {{scope}}",
+    "inheritScope": "Inherit general in {{scope}}",
+    "duplicate": "Duplicate",
+    "rename": "Rename",
+    "export": "Export .orintheme",
+    "delete": "Delete",
+    "retry": "Try again",
+    "cancel": "Cancel",
+    "save": "Save",
+    "dismiss": "Dismiss"
+  },
+  "create": {
+    "defaultName": "My theme"
+  },
+  "empty": {
+    "title": "No custom themes yet",
+    "description": "Create a theme starting from your current look or drop a .orintheme file here."
+  },
+  "loading": "Loading themes...",
+  "dropzone": {
+    "hint": "Drop a .orintheme package here to import",
+    "active": "Release to import this theme package"
+  },
+  "card": {
+    "byAuthor": "By {{author}}",
+    "lockedMessage": "In use right now. Try again in a moment.",
+    "corruptedMessage": "This theme file is damaged and can only be deleted."
+  },
+  "safeMode": {
+    "title": "Safe mode is on",
+    "description": "Custom themes are paused while safe mode is active. Turn off safe mode to display applied themes.",
+    "blockedApply": "Safe mode is on: custom themes are paused and will not display until safe mode is turned off."
+  },
+  "limit": {
+    "reached": "You reached the limit of {{limit}} themes. Delete an unused theme before creating or importing another."
+  },
+  "errors": {
+    "loadFailed": "Could not load your themes. Check the connection and try again.",
+    "conflict": "This theme changed in another window. The list was refreshed.",
+    "actionFailed": "Could not complete that action. Try again.",
+    "exportFailed": "Could not export this theme. Try again.",
+    "deleteFailed": "Could not delete this theme. Try again.",
+    "renameInvalid": "Enter a valid name with up to 60 characters."
+  },
+  "import": {
+    "progress": "Importing theme package...",
+    "pendingCssTitle": "Custom CSS is disabled until approved",
+    "pendingCssDescription": "\"{{name}}\" was imported with custom CSS. The CSS stays off until you review and approve it.",
+    "problemsHeading": "Details reported by the server:",
+    "errors": {
+      "theme_payload_too_large": "The theme package is too large to import.",
+      "theme_package_invalid": "The theme package is invalid or incomplete.",
+      "theme_invalid": "The theme failed validation.",
+      "theme_limit_exceeded": "You reached the limit of {{limit}} themes.",
+      "theme_locked": "Theme storage is currently in use. Try again.",
+      "generic": "Could not import this theme package."
+    }
+  },
+  "dialogs": {
+    "deleteTitle": "Delete theme?",
+    "deleteMessage": "\"{{name}}\" will be permanently removed from your themes.",
+    "deleteInUseWarning": "This theme is currently in use in: {{modes}}. Those modes will fall back to the default or general theme.",
+    "deleteConfirm": "Delete theme",
+    "deleting": "Deleting...",
+    "renameTitle": "Rename theme",
+    "renameLabel": "Theme name",
+    "renaming": "Saving..."
+  },
+  "live": {
+    "appliedGeneral": "Applied \"{{name}}\" as the general theme.",
+    "appliedScope": "Applied \"{{name}}\" to {{scope}}.",
+    "inheritedScope": "{{scope}} now inherits the general theme.",
+    "builtinGeneral": "Switched the general theme back to the built-in look.",
+    "layoutEnabled": "Theme layout enabled.",
+    "layoutDisabled": "Theme layout disabled.",
+    "created": "Created \"{{name}}\".",
+    "duplicated": "Created copy \"{{name}}\".",
+    "renamed": "Renamed theme to \"{{name}}\".",
+    "exported": "Exported \"{{name}}\".",
+    "deleted": "Deleted \"{{name}}\".",
+    "imported": "Imported \"{{name}}\"."
+  }
 }

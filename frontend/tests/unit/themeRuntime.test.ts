@@ -123,6 +123,33 @@ describe('ThemeRuntimeStore & DOM applier', () => {
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(lightChrome.background)
   })
 
+  it('não reaplica o tema quando /active volta igual, e reaplica quando algo muda', () => {
+    const store = createThemeRuntimeStore()
+    store.setAuthenticatedUser('user-1')
+    const payload = (etag: string, extra: Partial<ActiveThemesResponse> = {}) =>
+      makeActiveResponse({
+        refs: { general: 'custom:cyber', chat: null, code: null, pulse: null },
+        themes: { 'custom:cyber': makeDetail('cyber', makeThemeDoc(), etag) },
+        ...extra,
+      })
+    store.syncFromServer(payload('etag_1'))
+    const listener = vi.fn()
+    store.subscribe(listener)
+    const before = store.getSnapshot()
+
+    expect(store.syncFromServer(payload('etag_1'))).toBe(true)
+    expect(listener).not.toHaveBeenCalled()
+    expect(store.getSnapshot()).toBe(before)
+
+    // Same revision with another ETag: the file changed and the database write failed
+    store.syncFromServer(payload('etag_2'))
+    expect(listener).toHaveBeenCalledTimes(1)
+    store.syncFromServer(payload('etag_2', { use_theme_layout: false }))
+    expect(listener).toHaveBeenCalledTimes(2)
+    store.syncFromServer(payload('etag_2', { use_theme_layout: false, themes: {}, missing: ['custom:cyber'] }))
+    expect(listener).toHaveBeenCalledTimes(3)
+  })
+
   it('aplica folha única depois de todos os CSS (mantendo-a no fim se novo CSS entrar depois), atributos, store protegido e chrome', () => {
     const setWindowTheme = vi.fn(async () => true)
     window.orinDesktop = { onUpdateAvailable: () => () => {}, setWindowTheme }
@@ -362,33 +389,34 @@ describe('ThemeRuntimeStore & DOM applier', () => {
     expect(localStorage.getItem(COMPILED_CACHE_KEY)).toBeNull()
     expect(localStorage.getItem(BOOT_CACHE_KEY)).toBeNull()
 
-    // Quando /active volta sem tema, descarta caches
-    store.setAuthenticatedUser('user-a')
-    store.syncFromServer(
+    // Quando /active volta sem tema, descarta caches (user-a reabre o app)
+    const reopened = createThemeRuntimeStore()
+    reopened.setAuthenticatedUser('user-a')
+    reopened.syncFromServer(
       makeActiveResponse({
         revision: 1,
         refs: { general: 'custom:a', chat: null, code: null, pulse: null },
         themes: { 'custom:a': makeDetail('a', doc, 'etag_a') },
       }),
     )
-    const d2 = store.resolveForDisplay(prefs, true)
-    store.commitResolvedDisplay(d2, prefs, true)
+    const d2 = reopened.resolveForDisplay(prefs, true)
+    reopened.commitResolvedDisplay(d2, prefs, true)
     expect(localStorage.getItem(COMPILED_CACHE_KEY)).not.toBeNull()
-    store.syncFromServer(makeActiveResponse({ revision: 2 }))
+    reopened.syncFromServer(makeActiveResponse({ revision: 2 }))
     expect(localStorage.getItem(COMPILED_CACHE_KEY)).toBeNull()
     expect(localStorage.getItem(BOOT_CACHE_KEY)).toBeNull()
 
     // Logout limpa sessão e caches
-    store.syncFromServer(
+    reopened.syncFromServer(
       makeActiveResponse({
         revision: 3,
         refs: { general: 'custom:a', chat: null, code: null, pulse: null },
         themes: { 'custom:a': makeDetail('a', doc, 'etag_a') },
       }),
     )
-    const d3 = store.resolveForDisplay(prefs, true)
-    store.commitResolvedDisplay(d3, prefs, true)
-    store.resetSession()
+    const d3 = reopened.resolveForDisplay(prefs, true)
+    reopened.commitResolvedDisplay(d3, prefs, true)
+    reopened.resetSession()
     expect(localStorage.getItem(COMPILED_CACHE_KEY)).toBeNull()
     expect(localStorage.getItem(BOOT_CACHE_KEY)).toBeNull()
     clearAllThemeCaches()

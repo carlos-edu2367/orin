@@ -30,13 +30,13 @@
 
 @media (min-width: 901px) {
   .chat .live-stage {
-    left: 264px;
+    left: var(--orin-sidebar-width, 264px);
     border-left: var(--orin-border-w) solid var(--orin-border-subtle);
   }
 
   .chat:has([data-rail-collapsed="true"]) .live-stage,
   .workspace-shell[data-rail-collapsed="true"] .live-stage {
-    left: 64px;
+    left: var(--orin-sidebar-width, 64px);
   }
 }
 

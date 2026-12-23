@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { compileTheme } from '../../src/features/themes/engine'
+import { EMPTY_COMPOSED_LAYOUT } from '../../src/features/themes/engine/layout'
 import type { ThemeDocument } from '../../src/features/themes/engine/types'
 import {
   applyThemeToDom,
@@ -34,6 +35,7 @@ function customDisplay(): ResolvedDisplayTheme {
     css: compiled.css,
     attributes: compiled.attributes,
     chrome: compiled.chrome,
+    layout: EMPTY_COMPOSED_LAYOUT,
     hasDualVariants: false,
     compiled,
   }
@@ -52,6 +54,7 @@ describe('terminal colors of the active theme', () => {
         scope: 'general',
         hasAnyCustomTheme: true,
         builtinMode: 'dark',
+        layout: EMPTY_COMPOSED_LAYOUT,
         chrome: { background: '#0b0a14', symbol: '#ffffff' },
       },
       PREFS,

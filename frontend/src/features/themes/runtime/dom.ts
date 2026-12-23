@@ -1,5 +1,6 @@
 import { resetCustomThemeState, setCustomThemeState } from '../customThemeStore'
 import type { CompiledChrome, CompiledTheme, ThemeScope, ThemeVariantName } from '../engine'
+import { LAYOUT_ATTR_NAMES, type ComposedThemeLayout } from '../engine/layout'
 import { getBuiltinWindowChrome, type BuiltinResolvedTheme } from './builtinChrome'
 import type { ThemeBootEntry } from './cache'
 import { setActiveThemeTerminal } from './terminal'
@@ -12,6 +13,8 @@ export const MANAGED_CUSTOM_ATTRS = [
   'data-bubble-shape',
   'data-bubble-tail',
 ] as const
+
+export const MANAGED_LAYOUT_ATTRS = LAYOUT_ATTR_NAMES
 
 export type BuiltinThemePrefs = {
   readonly mode: 'dark' | 'carbon' | 'midnight' | 'forest' | 'light' | 'system'
@@ -49,17 +52,21 @@ export type ResolvedDisplayTheme =
       readonly colorScheme: ThemeVariantName
       readonly css: string
       readonly attributes: Readonly<Record<string, string>>
+      readonly layout: ComposedThemeLayout
       readonly chrome: CompiledChrome
       readonly hasDualVariants: boolean
       readonly compiled: CompiledTheme | null
+      readonly isPreview?: boolean
     }
   | {
       readonly kind: 'builtin'
       readonly scope: ThemeScope
       readonly hasAnyCustomTheme: boolean
       readonly builtinMode: BuiltinResolvedTheme
+      readonly layout: ComposedThemeLayout
       readonly chrome: CompiledChrome
       readonly errorNotice?: ThemeErrorNotice | null
+      readonly isPreview?: boolean
     }
 
 let lastSentChromeKey: string | null = null
@@ -109,6 +116,19 @@ function ensureHeadObserver(doc: Document): void {
     }
   })
   headObserver.observe(doc.head, { childList: true })
+}
+
+function syncLayoutAttributes(root: HTMLElement, layout: ComposedThemeLayout): void {
+  for (const attr of MANAGED_LAYOUT_ATTRS) {
+    const value = layout.attributes[attr]
+    if (typeof value === 'string' && value.length > 0) {
+      if (root.getAttribute(attr) !== value) {
+        root.setAttribute(attr, value)
+      }
+    } else if (root.hasAttribute(attr)) {
+      root.removeAttribute(attr)
+    }
+  }
 }
 
 export function applyBootInlineStyles(
@@ -161,6 +181,9 @@ export function applyThemeToDom(
 
   const root = doc.documentElement
   clearBootInlineStyles(root)
+
+  // Layout attributes depend on the composed layout (not on data-custom-theme of the current scope).
+  syncLayoutAttributes(root, resolved.layout)
 
   if (resolved.kind === 'custom') {
     const head = doc.head
@@ -232,7 +255,7 @@ export function applyThemeToDom(
 }
 
 /**
- * Strips all custom theme artifacts immediately without depending on React.
+ * Strips all custom theme artifacts (including `data-layout-*`) immediately without depending on React.
  * Used by safe mode (`Ctrl+Alt+Shift+0` / `?theme=safe`) even if React has crashed.
  */
 export function stripCustomThemeFromDom(
@@ -246,6 +269,9 @@ export function stripCustomThemeFromDom(
   const styleEl = doc.getElementById(CUSTOM_THEME_STYLE_ID)
   if (styleEl) styleEl.remove()
   for (const attr of MANAGED_CUSTOM_ATTRS) {
+    root.removeAttribute(attr)
+  }
+  for (const attr of MANAGED_LAYOUT_ATTRS) {
     root.removeAttribute(attr)
   }
   root.setAttribute('data-theme', fallbackBuiltin)

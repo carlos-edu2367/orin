@@ -146,6 +146,15 @@ function applyBasePreferenceAttributes(
   }
 }
 
+function mapComposerWidthToChatWidth(
+  composerWidth: 'narrow' | 'wide' | 'full' | null | undefined,
+): ChatWidth | null {
+  if (composerWidth === 'narrow') return 'compact'
+  if (composerWidth === 'wide') return 'wide'
+  if (composerWidth === 'full') return 'full'
+  return null
+}
+
 export function applyThemeAttributes(
   mode: ThemeMode,
   accent: ThemeAccent,
@@ -159,7 +168,9 @@ export function applyThemeAttributes(
   const display = themeRuntimeStore.resolveForDisplay(prefs, systemDark)
   applyThemeToDom(display, prefs)
   themeRuntimeStore.commitResolvedDisplay(display, prefs, systemDark)
-  applyChatComfortAttributes()
+  const themeChatWidth =
+    display.kind !== 'pending' ? mapComposerWidthToChatWidth(display.layout.composerWidth) : null
+  applyChatComfortAttributes(themeChatWidth ? { chatWidth: themeChatWidth } : undefined)
   if (display.kind === 'custom') return display.colorScheme
   if (display.kind === 'pending') return display.bootVariant
   return display.builtinMode
@@ -217,6 +228,9 @@ export type ThemeContextValue = {
   activeScope: ThemeScope
   customThemeActive: boolean
   safeMode: boolean
+  themeSidebarInitial: 'open' | 'collapsed' | null
+  /** The theme in use sets the conversation width, so the saved choice waits. */
+  themeSetsChatWidth: boolean
   setMode: (next: ThemeMode) => void
   setAccent: (next: ThemeAccent) => void
   setAmbient: (next: ThemeAmbient) => void
@@ -289,6 +303,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         ? resolvedDisplay.bootVariant
         : resolvedDisplay.builtinMode
 
+  const themeSidebarInitial =
+    resolvedDisplay.kind === 'pending' ? null : resolvedDisplay.layout.sidebarInitial
+  const themeChatWidthOverride =
+    resolvedDisplay.kind === 'pending'
+      ? null
+      : mapComposerWidthToChatWidth(resolvedDisplay.layout.composerWidth)
+  const effectiveChatWidth: ChatWidth = themeChatWidthOverride ?? chatWidth
+
   // Apply all theme attributes, custom stylesheet, protected store state, theme-color meta, and
   // Desktop window chrome in a single synchronous layout pass (Spec Section 4 / Wave 2D).
   // Commit error notices and Stage 1/2 cache writes outside render.
@@ -297,7 +319,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     applyThemeToDom(resolvedDisplay, builtinPrefs)
     themeRuntimeStore.commitResolvedDisplay(resolvedDisplay, builtinPrefs, systemTheme === 'dark')
     applyChatComfortAttributes({
-      chatWidth,
+      chatWidth: effectiveChatWidth,
       chatFontSize,
       chatToolContrast,
       userMessageStyle,
@@ -312,7 +334,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     builtinPrefs,
     systemTheme,
     resolvedDisplay,
-    chatWidth,
+    effectiveChatWidth,
     chatFontSize,
     chatToolContrast,
     userMessageStyle,
@@ -406,39 +428,37 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     writeStorage(GLASS_KEY, validNext)
   }, [])
 
-  const setChatWidth = useCallback((next: ChatWidth) => {
-    const validNext = VALID_CHAT_WIDTHS.includes(next) ? next : DEFAULT_CHAT_WIDTH
-    setChatWidthState(validNext)
-    writeStorage(CHAT_WIDTH_KEY, validNext)
-    applyChatComfortAttributes({ chatWidth: validNext })
-  }, [])
+  const setChatWidth = useCallback(
+    (next: ChatWidth) => {
+      const validNext = VALID_CHAT_WIDTHS.includes(next) ? next : DEFAULT_CHAT_WIDTH
+      setChatWidthState(validNext)
+      writeStorage(CHAT_WIDTH_KEY, validNext)
+    },
+    [],
+  )
 
   const setChatFontSize = useCallback((next: ChatFontSize) => {
     const validNext = VALID_CHAT_FONT_SIZES.includes(next) ? next : DEFAULT_CHAT_FONT_SIZE
     setChatFontSizeState(validNext)
     writeStorage(CHAT_FONT_KEY, validNext)
-    applyChatComfortAttributes({ chatFontSize: validNext })
   }, [])
 
   const setChatToolContrast = useCallback((next: ChatToolContrast) => {
     const validNext = VALID_CHAT_TOOL_CONTRASTS.includes(next) ? next : DEFAULT_CHAT_TOOL_CONTRAST
     setChatToolContrastState(validNext)
     writeStorage(CHAT_CONTRAST_KEY, validNext)
-    applyChatComfortAttributes({ chatToolContrast: validNext })
   }, [])
 
   const setUserMessageStyle = useCallback((next: UserMessageStyle) => {
     const validNext = VALID_USER_MESSAGE_STYLES.includes(next) ? next : DEFAULT_USER_MESSAGE_STYLE
     setUserMessageStyleState(validNext)
     writeStorage(USER_MESSAGE_STYLE_KEY, validNext)
-    applyChatComfortAttributes({ userMessageStyle: validNext })
   }, [])
 
   const setTodoBarPlacement = useCallback((next: TodoBarPlacement) => {
     const validNext = VALID_TODO_BAR_PLACEMENTS.includes(next) ? next : 'agent-map'
     setTodoBarPlacementState(validNext)
     writeStorage(TODO_BAR_PLACEMENT_KEY, validNext)
-    applyChatComfortAttributes({ todoBarPlacement: validNext })
   }, [])
 
   const setShowEffortBoost = useCallback((next: boolean) => {
@@ -501,6 +521,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       activeScope: runtimeSnapshot.scope,
       customThemeActive: resolvedDisplay.kind === 'custom',
       safeMode: runtimeSnapshot.safeMode,
+      themeSidebarInitial,
+      themeSetsChatWidth: themeChatWidthOverride !== null,
       setMode,
       setAccent,
       setAmbient,
@@ -532,6 +554,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       runtimeSnapshot.scope,
       runtimeSnapshot.safeMode,
       resolvedDisplay.kind,
+      themeSidebarInitial,
+      themeChatWidthOverride,
       setMode,
       setAccent,
       setAmbient,
@@ -571,6 +595,8 @@ export function useTheme(): ThemeContextValue {
       activeScope: 'general',
       customThemeActive: false,
       safeMode: isSafeModeActive(),
+      themeSidebarInitial: null,
+      themeSetsChatWidth: false,
       setMode: () => {},
       setAccent: () => {},
       setAmbient: () => {},
