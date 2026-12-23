@@ -16,7 +16,7 @@ Também dá para pedir no chat: "faz um tema com essa imagem". O Orin cria a pro
 
 ### Se um tema atrapalhar
 
-Aperte `Ctrl+Alt+Shift+0` ou abra o app com `?theme=safe`. O modo seguro desliga os temas na hora, e um aviso no app oferece reativar, editar ou voltar ao visual padrão.
+Aperte `Ctrl+Alt+Shift+0` ou abra o app com `?theme=safe`. O modo seguro desliga os temas na hora, e um aviso no app oferece reativar, editar o seu tema ou voltar ao visual padrão.
 
 ## O que um tema não pode mudar
 

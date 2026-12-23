@@ -579,6 +579,8 @@ html[data-shell-lock] .canvas-pinned-bar {
   --orin-font-sans: 'Plus Jakarta Sans', 'Inter', 'Geist', -apple-system, BlinkMacSystemFont, sans-serif;
   --orin-font-mono: 'JetBrains Mono', 'Geist Mono', monospace;
   --mono: 'JetBrains Mono', 'Geist Mono', monospace;
+  /* `body` already resolved its font from the scope's theme; text here must be set in the general one. */
+  font-family: var(--orin-font-sans);
   --orin-border-w: 1px;
   --orin-part-sidebar-border-width: var(--orin-shell-part-sidebar-border-width);
   --orin-part-sidebar-border-style: var(--orin-shell-part-sidebar-border-style);

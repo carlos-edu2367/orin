@@ -824,10 +824,17 @@ try {
           if (sideHeader) out.sideHeader = box(sideHeader)
           const header = document.querySelector('header.canvas-header')
           if (header) out.header = box(header)
+          // Boxes hide a font change, which moves the text inside them and resizes the header buttons
+          if (sidebar) out.sidebarFont = getComputedStyle(sidebar).fontFamily
+          if (header) out.headerFont = getComputedStyle(header).fontFamily
           for (const el of document.querySelectorAll('.workspace-navigation a, .workspace-navigation button')) {
             const text = (el.textContent ?? '').trim()
             if (['Nova conversa', 'Início', 'Pipelines', 'Biblioteca', 'Configurações'].includes(text) && el.getBoundingClientRect().width > 0) {
               out[text] ??= box(el)
+              const range = document.createRange()
+              range.selectNodeContents(el)
+              const rect = range.getBoundingClientRect()
+              out[`${text} (texto)`] ??= [rect.x, rect.width].map((n) => n.toFixed(1)).join(',')
             }
           }
           return out

@@ -3,6 +3,7 @@ import type { ApiClient } from '../../api/client'
 import { updateActiveThemes, type ActiveThemesResponse } from '../../api/themes'
 import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { useI18n, type TranslateFn } from '../../i18n'
+import { openThemeEditor } from './editor/contract'
 import { deactivateSafeMode, hideSafeModeBanner } from './runtime/safeMode'
 import { themeRuntimeStore, type ThemeErrorNotice } from './runtime/store'
 
@@ -44,7 +45,7 @@ function buildResetRefsForError(
  *
  * Rendered inside `.app-banner-stack` at the top-right alongside `UpdateBanner` so both
  * stack cleanly without overlapping each other or covering the composer/send button.
- * The "Edit" button stays hidden until Wave 3 introduces the theme editor.
+ * "Edit" opens the editor on the person's theme and keeps safe mode on: the app stays usable while the theme is fixed.
  */
 export function ThemeSafeModeBanner({
   client,
@@ -62,6 +63,12 @@ export function ThemeSafeModeBanner({
 
   const isSafeMode = snapshot.safeMode
   const errorNotice = !isSafeMode ? snapshot.errorNotice : null
+  const refs = snapshot.active?.refs
+  const editableRef = isSafeMode
+    ? (refs?.[snapshot.scope] ?? refs?.general)
+    : (errorNotice?.code === 'missing' ? null : errorNotice?.ref)
+  // Examples are read-only and a missing theme has nothing to open
+  const editableThemeId = editableRef?.startsWith('custom:') ? editableRef.slice('custom:'.length) : null
 
   const handleResetToDefault = useCallback(async () => {
     if (!client || resetting) return
@@ -123,6 +130,16 @@ export function ThemeSafeModeBanner({
             }}
           >
             {t('common.themeSafeMode.reactivate')}
+          </button>
+        )}
+        {client && canResetOnServer && editableThemeId && (
+          <button
+            type="button"
+            className="button button--quiet"
+            data-testid="theme-safe-mode-edit"
+            onClick={() => openThemeEditor(editableThemeId)}
+          >
+            {t('themeGallery.actions.edit')}
           </button>
         )}
         {client && canResetOnServer && (

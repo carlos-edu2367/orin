@@ -111,6 +111,8 @@ function ServerSessionGate({ children, client: providedClient }: { children: Rea
   const signOut = useCallback(async () => {
     try { await logout(client) } catch { /* the session may already be gone */ }
     setSessionCsrf(undefined)
+    // Before the login screen renders, so it never shows the theme of who left
+    themeRuntimeStore.setAuthenticatedUser(null)
     setState({ status: 'anonymous' })
   }, [client])
 

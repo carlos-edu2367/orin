@@ -17,6 +17,7 @@ import { ThemeProvider } from '../../src/app/ThemeContext'
 import { SessionContext, type SessionContextValue } from '../../src/app/useSession'
 import { BOOT_PENDING_MAX_MS, ThemeScopeBridge, ThemeSessionGuard } from '../../src/features/themes/ThemeScopeBridge'
 import { ThemeSafeModeBanner } from '../../src/features/themes/ThemeSafeModeBanner'
+import { closeThemeEditor, themeEditorOpenStore } from '../../src/features/themes/editor/contract'
 import * as themeEngine from '../../src/features/themes/engine'
 import type { ThemeDocument } from '../../src/features/themes/engine'
 import {
@@ -201,6 +202,33 @@ describe('Red Team Round 2 fixes', () => {
 
     expect(screen.getByTestId('theme-safe-mode-banner')).toBeInTheDocument()
     expect(isSafeModeActive()).toBe(true)
+  })
+
+  it.each([
+    ['custom:thm_general', 'thm_general'],
+    ['preset:manga', null],
+  ])('safe mode offers to edit the active theme only when the person owns it (%s)', (general, themeId) => {
+    initSafeMode()
+    activateSafeMode()
+    themeRuntimeStore.syncFromServer({
+      revision: 1, use_theme_layout: true, themes: {}, missing: [],
+      refs: { general, chat: null, code: null, pulse: null },
+    })
+    render(
+      <I18nProvider initialLocale="pt-BR">
+        <ThemeSafeModeBanner client={new ApiClient({ baseUrl: 'http://127.0.0.1:8000' })} />
+      </I18nProvider>,
+    )
+
+    const edit = screen.queryByTestId('theme-safe-mode-edit')
+    if (themeId === null) {
+      expect(edit).not.toBeInTheDocument()
+      return
+    }
+    fireEvent.click(edit!)
+    expect(themeEditorOpenStore.getSnapshot()?.themeId).toBe(themeId)
+    expect(isSafeModeActive()).toBe(true)
+    closeThemeEditor()
   })
 
   it('Minor 2 (retry): keeps boot pending during transient 503 theme_locked retries until last attempt or success', async () => {
