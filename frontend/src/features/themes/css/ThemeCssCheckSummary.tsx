@@ -1,6 +1,7 @@
 import type { ThemeCssCheckResponse } from '../../../api/themes'
 import { useI18n, type TranslationKey } from '../../../i18n'
 import type { ThemePartName } from '../engine/types'
+import { revealHiddenChars } from './visibleControls'
 
 const PART_LABEL_KEYS: Readonly<Record<ThemePartName, TranslationKey>> = {
   app: 'themeCss.parts.app',
@@ -90,7 +91,7 @@ export function ThemeCssCheckSummary({
                     {t('themeCss.summary.lineLabel', { line: String(item.line) })}
                   </span>
                   {item.snippet && (
-                    <code className="theme-css__removed-snippet">{item.snippet}</code>
+                    <code className="theme-css__removed-snippet">{revealHiddenChars(item.snippet)}</code>
                   )}
                 </div>
                 <span className="theme-css__removed-reason">{item.reason}</span>

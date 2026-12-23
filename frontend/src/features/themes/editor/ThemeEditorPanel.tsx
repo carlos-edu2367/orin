@@ -208,7 +208,7 @@ export function ThemeEditorPanel({
   const tabRefs = useRef<Partial<Record<ThemeEditorTab, HTMLButtonElement | null>>>({})
   const mountedRef = useRef(true)
   const pendingCssHashRef = useRef<string | null>(null)
-  const dismissedCssHashRef = useRef<string | null>(null)
+  const dismissedCssHashesRef = useRef(new Set<string>())
 
   useEffect(() => {
     mountedRef.current = true
@@ -220,7 +220,7 @@ export function ThemeEditorPanel({
   // Reset per-open dismissed CSS approval hash when switching theme
   useEffect(() => {
     pendingCssHashRef.current = null
-    dismissedCssHashRef.current = null
+    dismissedCssHashesRef.current = new Set()
   }, [themeId])
 
   // M5: Collapse panel whenever an app modal or protected dialog opens outside the editor
@@ -415,7 +415,7 @@ export function ThemeEditorPanel({
       const detail = await getTheme(client, themeId)
       if (detail.css === 'pending') {
         const hashKey = detail.css_sha256 ?? '__pending__'
-        if (dismissedCssHashRef.current === hashKey) {
+        if (dismissedCssHashesRef.current.has(hashKey)) {
           return { pending: true, openedDialog: false }
         }
         pendingCssHashRef.current = hashKey
@@ -425,7 +425,6 @@ export function ThemeEditorPanel({
         return { pending: true, openedDialog: true }
       }
       pendingCssHashRef.current = null
-      dismissedCssHashRef.current = null
       return { pending: false, openedDialog: false }
     } catch {
       return { pending: false, openedDialog: false }
@@ -480,7 +479,7 @@ export function ThemeEditorPanel({
         if (appliedDetail?.css === 'pending') {
           cssPending = true
           const hashKey = appliedDetail.css_sha256 ?? '__pending__'
-          if (dismissedCssHashRef.current !== hashKey) {
+          if (!dismissedCssHashesRef.current.has(hashKey)) {
             pendingCssHashRef.current = hashKey
             if (mountedRef.current) {
               setCssApprovalOpenThemeId(themeId)
@@ -488,7 +487,6 @@ export function ThemeEditorPanel({
           }
         } else if (appliedDetail) {
           pendingCssHashRef.current = null
-          dismissedCssHashRef.current = null
         }
       }
       if (mountedRef.current) {
@@ -982,7 +980,12 @@ export function ThemeEditorPanel({
                   />
                 )}
                 {activeTab === 'css' && (
-                  <ThemeCssTab store={store} snapshot={snapshot} client={client} />
+                  <ThemeCssTab
+                    store={store}
+                    snapshot={snapshot}
+                    client={client}
+                    onReviewDismissed={(cssSha256) => dismissedCssHashesRef.current.add(cssSha256)}
+                  />
                 )}
               </div>
 
@@ -1147,14 +1150,13 @@ export function ThemeEditorPanel({
           themeName={snapshot.theme?.name ?? themeId}
           onClose={() => {
             if (pendingCssHashRef.current !== null) {
-              dismissedCssHashRef.current = pendingCssHashRef.current
+              dismissedCssHashesRef.current.add(pendingCssHashRef.current)
               pendingCssHashRef.current = null
             }
             setCssApprovalOpenThemeId(null)
           }}
           onApproved={() => {
             pendingCssHashRef.current = null
-            dismissedCssHashRef.current = null
             setCssApprovalOpenThemeId(null)
             setLiveMessage(t('themeEditor.status.publishedSuccess'))
           }}

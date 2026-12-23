@@ -15,6 +15,7 @@ import { isKeyboardCaptureEvent } from '../../keybindings/keyboardCapture'
 import { notifyThemeListChanged } from '../editor/contract'
 import { themeRuntimeStore } from '../runtime/store'
 import { computeCssSha256Hex } from './sha256'
+import { revealHiddenChars } from './visibleControls'
 import { ThemeCssCheckSummary } from './ThemeCssCheckSummary'
 import { ThemeCssPreviewFrame } from './ThemeCssPreviewFrame'
 import './themeCss.css'
@@ -323,7 +324,7 @@ export function ThemeCssApprovalDialog({
                     {t('themeCss.approval.originalCssTitle')}
                   </h5>
                   <pre className="theme-css-approval__source" data-testid="theme-css-approval-source">
-                    <code>{displayedSource}</code>
+                    <code>{revealHiddenChars(displayedSource)}</code>
                   </pre>
                 </div>
               )}

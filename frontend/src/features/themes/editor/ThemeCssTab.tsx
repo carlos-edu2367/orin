@@ -23,6 +23,8 @@ export interface ThemeCssTabProps {
   readonly snapshot: ThemeDraftSnapshot
   readonly client?: ApiClient
   readonly checkDebounceMs?: number
+  /** The person closed the review without approving, so saving the same CSS must not ask again. */
+  readonly onReviewDismissed?: (cssSha256: string) => void
 }
 
 function utf8ByteLength(text: string): number {
@@ -41,6 +43,7 @@ export function ThemeCssTab({
   snapshot,
   client: providedClient,
   checkDebounceMs = DEFAULT_CSS_CHECK_DEBOUNCE_MS,
+  onReviewDismissed,
 }: ThemeCssTabProps) {
   const { t } = useI18n()
   const textareaId = useId()
@@ -295,7 +298,10 @@ export function ThemeCssTab({
           themeId={snapshot.themeId}
           themeName={themeName}
           returnFocusTo={approvalTrigger}
-          onClose={() => setApprovalOpen(false)}
+          onClose={() => {
+            if (serverDetail?.css_sha256) onReviewDismissed?.(serverDetail.css_sha256)
+            setApprovalOpen(false)
+          }}
           onApproved={(approved) => {
             setServerDetail(approved)
             setApprovalOpen(false)

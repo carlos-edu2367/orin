@@ -499,6 +499,15 @@ describe('Spec Section 9.3: Save/Apply/Save-and-Close never auto-approve CSS', (
     fireEvent.click(screen.getByTestId('theme-editor-save'))
     await screen.findByTestId('theme-css-approval-dialog')
     expect(server.approveCalls).toHaveLength(0)
+
+    // Going back to the CSS dismissed first asks nothing again: every dismissed hash is remembered
+    fireEvent.click(screen.getByTestId('theme-css-approval-cancel'))
+    fireEvent.change(textarea, { target: { value: EDITED_CSS } })
+    fireEvent.click(screen.getByTestId('theme-editor-save'))
+    await waitFor(() => {
+      expect(screen.getByTestId('theme-editor-save')).toBeDisabled()
+    })
+    expect(screen.queryByTestId('theme-css-approval-dialog')).not.toBeInTheDocument()
   })
 
   it('does not open approval dialog when CSS was already approved and only non-CSS properties changed', async () => {
