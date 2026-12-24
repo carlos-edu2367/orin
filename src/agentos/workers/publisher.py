@@ -529,6 +529,9 @@ def run_worker_loop(
 
 
 def main() -> None:
+    from agentos.process_priority import follow_low_priority_setting
+
+    follow_low_priority_setting()
     run_worker_loop(threading.Event(), engine=None, install_signals=True, configure_logging=True)
 
 

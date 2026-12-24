@@ -481,6 +481,7 @@ from . import keys_effort_quota as _keys_effort_quota  # noqa: E402, F401
 from . import keys_maintenance as _keys_maintenance  # noqa: E402, F401
 from . import keys_memory as _keys_memory  # noqa: E402, F401
 from . import keys_messages as _keys_messages  # noqa: E402, F401
+from . import keys_performance as _keys_performance  # noqa: E402, F401
 from . import keys_permissions as _keys_permissions  # noqa: E402, F401
 from . import keys_pipelines as _keys_pipelines  # noqa: E402, F401
 from . import keys_schedules as _keys_schedules  # noqa: E402, F401

@@ -59,7 +59,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     title: 'Sistema',
     items: [
       { id: 'workspace', label: 'Workspace', path: '/settings/workspace', lede: 'Onde os arquivos de cada conversa são gravados.' },
-      { id: 'background', label: 'Segundo plano', path: '/settings/background', lede: 'Iniciar com o computador e o que acontece ao fechar a janela.' },
+      { id: 'background', label: 'Segundo plano', path: '/settings/background', lede: 'Iniciar com o computador, prioridade dos agentes e o que acontece ao fechar a janela.' },
       { id: 'browser', label: 'Navegador', path: '/settings/browser', lede: 'O Chromium que o agente usa para abrir páginas. É um download opcional.' },
       { id: 'schedules', label: 'Agendamentos', path: '/settings/schedules', lede: 'Conversas que começam sozinhas em um horário.', badge: 'schedules' },
       { id: 'devices-access', label: 'Dispositivos e chaves', path: '/settings/devices-access', lede: 'Pareie o aplicativo mobile via QR Code, revogue dispositivos conectados e gere API Keys (PAT).', requires: 'server_session' },

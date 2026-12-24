@@ -203,6 +203,11 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
       'tray',
       'iniciar com o computador',
       'system tray',
+      'baixa prioridade',
+      'low priority',
+      'desempenho',
+      'performance',
+      'cpu',
     ],
   },
   {

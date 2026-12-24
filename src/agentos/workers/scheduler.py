@@ -638,6 +638,9 @@ def run_scheduler_loop(
 def main() -> None:
     import threading
 
+    from agentos.process_priority import follow_low_priority_setting
+
+    follow_low_priority_setting()
     run_scheduler_loop(threading.Event(), engine=None, configure_logging=True)
 
 
