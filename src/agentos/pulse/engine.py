@@ -65,6 +65,7 @@ from .model_route import (
     ProviderCircuitBreaker,
     PulseModelRoute,
     invoke_pulse_single_shot,
+    invoke_pulse_with_fallback,
     resolve_pulse_model_route,
 )
 from .models import (
@@ -92,6 +93,12 @@ from .pending_reconciler import (
     reconcile_pending_initiatives,
 )
 from .proactive_delivery import deliver_proactive_chat_message, format_proactive_message_text
+from .proactive_history import (
+    SentProactiveMessage,
+    load_proactive_history,
+    render_sent_messages,
+    select_related_messages,
+)
 from .soul_sync import PulseSoulSync
 from .store import (
     PulseStore,
@@ -106,6 +113,7 @@ from .task_events import (
     build_task_finished_proposals,
     has_pending_task_finished_events,
 )
+from .task_report_writer import ModelInvoker, write_task_report
 
 _LOGGER = logging.getLogger("agentos.pulse.engine")
 
@@ -881,7 +889,8 @@ def _build_reflection_system_prompt(*, effective_language: str, deep: bool) -> s
             "- Default to silence: return {\"schema_version\": 1, \"no_reply\": true, \"ideas\": [], \"feed_items\": [], \"objective_checks\": [], \"suggested_objectives\": []} unless there is genuinely NEW, non-obvious, actionable value right now.",
             "- Anchor Rule (mandatory): every item in `ideas` MUST include an `anchor` pointing to an existing active objective (`{\"kind\": \"objective\", \"id\": \"obj_...\", \"label\": \"...\"}`) OR a real interest/project from the User Dossier (`{\"kind\": \"interest\", \"id\": \"...\", \"label\": \"...\"}`). Unanchored proposals or forged IDs are automatically discarded.",
             "- Never suggest work already running in Currently Active Sessions or just handled in Recent Conversations.",
-            "- Never repeat topics listed under Recently Sent Proactive Messages or Suppressed / Rejected Topics (DO NOT SUGGEST).",
+            "- Never suggest topics listed under Suppressed / Rejected Topics (DO NOT SUGGEST), and never resend what is listed under Recently Sent Proactive Messages.",
+            "- Proactive Messages You Already Sent (rules): read that section before writing. Never send the same information or ask the same question again. Return to a subject only when something new happened since, and then continue the conversation from what you said and what the user answered, instead of starting over.",
             f"- Return at most {max_proposals_hint} highest-signal proposal(s) in `ideas`, ranked best first.",
             "- `feed_items` is strictly optional: return `[]` unless there is a genuine new external discovery, milestone shift, or non-obvious synthesis the user does not already know.",
             "- Keep `summary_markdown` concise (<= 400 chars) to stay compact and never truncate JSON.",
@@ -995,6 +1004,7 @@ def build_reflection_prompt(
     objective_check_results: Sequence[ObjectiveCheckResult] = (),
     suppressed_topics: Sequence[tuple[str, float]] = (),
     rejected_titles: Sequence[str] = (),
+    sent_messages: Sequence[SentProactiveMessage] = (),
 ) -> str:
     """Build a neutral-English reflection prompt with ``<LanguagePolicy>``, rich context, and nonce-framed tainted data."""
     policy_block = build_language_policy_block(
@@ -1140,6 +1150,12 @@ def build_reflection_prompt(
                         f"- [{prev.get('state', '')}/{prev.get('kind', '')}] {safe_prev_title}"
                     )
             lines.append("")
+
+    if sent_messages:
+        lines.append("## Proactive Messages You Already Sent (oldest first — continue from them, never restart)")
+        # A cycle with tainted input already marks every proposal as tainted, so the full texts are safe there.
+        lines.extend(render_sent_messages(sent_messages, include_untrusted_text=batch.tainted))
+        lines.append("")
 
     if suppressed_topics or rejected_titles:
         suppressed_lines: list[str] = []
@@ -1356,6 +1372,13 @@ def _build_deterministic_system_proposals(
                     + (f" (pausada automaticamente: {paused})" if paused else "")
                     + conv_link
                 )
+                proactive_msg = (
+                    f"A rotina **{display_title}** não está conseguindo rodar: já são {failures} falha(s)"
+                    + (" e ela ficou pausada" if paused else "")
+                    + "."
+                    + (f" O erro foi `{err}`." if err else "")
+                    + f" Quer que eu veja o que aconteceu?{conv_link}"
+                )
                 why_now = "Falha detectada em execução agendada em segundo plano."
             else:
                 title = f"Scheduled task failed ({failures}x): {display_title}"[:120]
@@ -1365,13 +1388,20 @@ def _build_deterministic_system_proposals(
                     + (f" (auto-paused: {paused})" if paused else "")
                     + conv_link
                 )
+                proactive_msg = (
+                    f"**{display_title}** is not managing to run: {failures} failure(s) so far"
+                    + (", and it is now paused" if paused else "")
+                    + "."
+                    + (f" The error was `{err}`." if err else "")
+                    + f" Want me to look into it?{conv_link}"
+                )
                 why_now = "Background scheduled task failure detected."
             proposals.append(
                 ReflectionProposal(
                     kind="blocked_followup",
                     title=title,
                     summary_markdown=summary,
-                    proactive_message=summary,
+                    proactive_message=proactive_msg,
                     why_now=why_now,
                     urgency="immediate" if failures >= 3 or bool(paused) else "normal",
                     topic_tags=("schedule", "failure"),
@@ -1530,6 +1560,7 @@ class PulseEngine:
         goal_extractor_runner: GoalExtractorRunner | None = None,
         circuit_breaker: ProviderCircuitBreaker | None = None,
         enforce_anchor: bool = True,
+        task_report_invoker: ModelInvoker | None = None,
     ) -> None:
         resolved_profile_files = (
             InstanceCapabilities.for_mode(current_mode()).profile_files
@@ -1559,6 +1590,10 @@ class PulseEngine:
         self._goal_extractor_runner = goal_extractor_runner
         self._circuit_breaker = circuit_breaker or PULSE_PROVIDER_CIRCUIT_BREAKER
         self._enforce_anchor = bool(enforce_anchor)
+        # Like the goal miner: a custom reflection runner means no real model unless one is given for this too.
+        self._task_report_invoker = task_report_invoker or (
+            invoke_pulse_with_fallback if reflection_runner is None else None
+        )
 
     def _owned_project_ids(self, user_id: str) -> frozenset[str]:
         with self._engine.connect() as conn:
@@ -2177,7 +2212,7 @@ class PulseEngine:
                 deferred_cursors_committed = True
 
             def _run_goal_miner(gm_lang: str) -> tuple[int, int]:
-                if task_reports_only or not (
+                if pulse.status == "quota_limited" or not (
                     self._goal_miner_enabled
                     and int(pulse.autonomy_level) > 0
                     and (self._goal_extractor_runner is not None or self._reflection_runner is None)
@@ -2434,11 +2469,37 @@ class PulseEngine:
                     objectives_by_id[oid] = self._store.get_objective(user_id, oid)
                 active_objectives = [o for o in objectives_by_id.values() if o.status == "active"]
 
+            sent_history = load_proactive_history(self._engine, pulse, now=utc_now)
+            report_tokens = 0
+
+            def _compose_task_report(items: Sequence[Mapping[str, Any]]) -> str | None:
+                nonlocal pulse, report_tokens
+                _renew_lease()
+                written = write_task_report(
+                    self._engine,
+                    pulse,
+                    items,
+                    history=sent_history,
+                    effective_language=effective_language,
+                    invoke=self._task_report_invoker,
+                    circuit_breaker=self._circuit_breaker,
+                    now=utc_now,
+                )
+                if written.tokens > 0:
+                    report_tokens += written.tokens
+                    try:
+                        pulse = self._store.record_tokens_spent(user_id, pulse.pulse_id, written.tokens, now=utc_now)
+                    except Exception:
+                        # The message is written and paid for: a locked database must not hold it back.
+                        _LOGGER.warning("Could not record report tokens of pulse=%s", pulse.pulse_id, exc_info=True)
+                return written.text
+
             task_finished_proposals = build_task_finished_proposals(
                 batch,
-                engine=None if task_reports_only else self._engine,  # no engine: excerpt instead of LLM summary
                 pulse=pulse,
                 effective_language=effective_language,
+                # Out of tokens: the Zero-LLM template still reports.
+                composer=None if (task_reports_only or self._task_report_invoker is None) else _compose_task_report,
                 now=utc_now,
             )
             covered_sched_ids: set[str] = set()
@@ -2534,7 +2595,15 @@ class PulseEngine:
                 )
                 reflection_was_busy = True
 
-            if needs_llm_reflection:
+            # The report above may have used the last tokens of the day: what was observed waits for the next budget.
+            budget_gone = report_tokens > 0 and pulse.status == "quota_limited"
+            if needs_llm_reflection and budget_gone:
+                _preserve_deferred_reflection_state(
+                    busy_count=int(retry_state.get("consecutive_busy") or 0),
+                    first_busy_dt=_parse_utc_iso(retry_state.get("first_busy_at")) or utc_now,
+                    provider_name=str(retry_state.get("provider") or ""),
+                )
+            elif needs_llm_reflection:
                 if user_dossier is None:
                     user_dossier = build_user_dossier(
                         self._engine,
@@ -2542,6 +2611,15 @@ class PulseEngine:
                         pulse,
                         topic_weights=topic_weights,
                     )
+                related_sent = select_related_messages(
+                    sent_history,
+                    ref_ids=[
+                        str(d.metadata.get("objective_id")) for d in batch.deltas if (d.metadata or {}).get("objective_id")
+                    ],
+                    topic_text=" ".join(d.summary for d in batch.deltas),
+                    limit=8,
+                    fill_with_recent=True,
+                )
                 failed_providers: list[str] = []
                 max_attempts = 3
                 skip_reason: str | None = None
@@ -2605,6 +2683,7 @@ class PulseEngine:
                         objective_check_results=tuple(verified_check_results.values()),
                         suppressed_topics=suppressed_topics,
                         rejected_titles=rejected_titles,
+                        sent_messages=related_sent,
                     )
 
                     # Stage 2: Reflect — executed with ZERO open SQLite transactions; renew lease first.
@@ -2769,7 +2848,7 @@ class PulseEngine:
                             status=pulse.status,
                             delta_count=batch.delta_count,
                             llm_called=False,
-                            tokens_spent=goal_mining_tokens,
+                            tokens_spent=goal_mining_tokens + report_tokens,
                             skipped_reason=skip_reason,
                             tainted=batch.tainted,
                         )
@@ -2825,6 +2904,7 @@ class PulseEngine:
                         route=route,
                         suppressed_topics=tuple(tag for tag, _w in suppressed_topics),
                         recent_initiatives=context_snapshot.recent_initiatives,
+                        sent_messages=sent_history[-8:],
                         now=utc_now,
                     )
                 except Exception:
@@ -3030,7 +3110,8 @@ class PulseEngine:
             initiatives_created: list[str] = []
 
             # Stage 3a: External objective checks requiring active investigation (P1-3).
-            for oid, check_res in verified_check_results.items():
+            # Without budget it waits together with the postponed reflection, which already keeps these results.
+            for oid, check_res in ({} if budget_gone else verified_check_results).items():
                 if check_res.status in ("needs_execution", "partial") and check_res.unverified_external_sources:
                     target_obj = objectives_by_id.get(oid)
                     if target_obj is not None:
@@ -3638,7 +3719,7 @@ class PulseEngine:
                 llm_called=llm_called,
                 initiatives_created=tuple(initiatives_created),
                 objectives_suggested=tuple(objectives_suggested),
-                tokens_spent=total_tokens + goal_mining_tokens,
+                tokens_spent=total_tokens + goal_mining_tokens + report_tokens,
                 skipped_reason=None,
                 tainted=batch.tainted,
             )

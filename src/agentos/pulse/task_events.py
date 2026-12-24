@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
@@ -23,7 +23,6 @@ from agentos.persistence.postgres.schema import (
 from agentos.redaction import redact_text
 
 from .decision import is_in_quiet_hours
-from .model_route import PULSE_PROVIDER_CIRCUIT_BREAKER, invoke_pulse_with_fallback
 from .models import (
     DecisionScores,
     ObservationBatch,
@@ -55,7 +54,8 @@ _CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _WS_RE = re.compile(r"\s+")
 
-TaskSummarizer = Callable[..., str | None]
+# Returns the message for these finished items, or None to use the Zero-LLM template.
+TaskReportComposer = Callable[[Sequence[Mapping[str, Any]]], str | None]
 
 
 def _utcnow(now: datetime | None = None) -> datetime:
@@ -199,70 +199,6 @@ def extract_final_sentences(text: str | None, *, min_sentences: int = 2, max_sen
     if len(joined) <= max_chars:
         return joined
     return joined[: max(1, max_chars - 1)].rstrip() + "…"
-
-
-def summarize_task_outcome(
-    text: str | None,
-    *,
-    title: str,
-    status: str,
-    engine: Engine | None = None,
-    pulse: PulseInstance | None = None,
-    effective_language: str = "pt-BR",
-    summarizer: TaskSummarizer | None = None,
-) -> str:
-    """Return a concise 2-4 sentence summary; uses unified Pulse model only when long/messy."""
-    raw = str(text or "").strip()
-    if not raw:
-        return ""
-    extracted = extract_final_sentences(raw, min_sentences=2, max_sentences=4, max_chars=420)
-    # If the final excerpt is already clean and reasonably concise, avoid unnecessary LLM calls.
-    if extracted and len(raw) <= 800 and len(extracted) <= 420:
-        return extracted
-
-    is_pt = str(effective_language or "pt-BR").strip().lower().startswith("pt")
-    sys_prompt = (
-        "Resuma o resultado da tarefa abaixo em 2 a 4 frases curtas e diretas em português (pt-BR), "
-        "sem markdown pesado, sem listas longas e sem inventar dados."
-        if is_pt
-        else "Summarize the task outcome below in 2 to 4 short, direct sentences without heavy markdown or invented facts."
-    )
-    usr_prompt = f"Task: {title[:120]}\nStatus: {status}\nOutput tail:\n{raw[-3000:]}"
-
-    if summarizer is not None:
-        try:
-            custom = summarizer(
-                pulse=pulse,
-                system_prompt=sys_prompt,
-                user_prompt=usr_prompt,
-                title=title,
-                status=status,
-            )
-            if custom and str(custom).strip():
-                return _WS_RE.sub(" ", str(custom)).strip()[:480]
-        except Exception:
-            pass
-    elif engine is not None and pulse is not None:
-        try:
-            shot = invoke_pulse_with_fallback(
-                engine,
-                user_id=pulse.user_id,
-                pulse=pulse,
-                system_prompt=sys_prompt,
-                user_prompt=usr_prompt,
-                task_tier="pulse_reflect",
-                max_output_tokens=220,
-                timeout_seconds=25.0,
-                turn_id_prefix="pulse-task-summary",
-                max_attempts=2,
-                circuit_breaker=PULSE_PROVIDER_CIRCUIT_BREAKER,
-            )
-            if shot.skipped_reason is None and shot.text.strip():
-                return _WS_RE.sub(" ", shot.text).strip()[:480]
-        except Exception:
-            _LOGGER.debug("Task outcome LLM summary failed; falling back to deterministic excerpt", exc_info=True)
-
-    return extracted
 
 
 def emit_pulse_task_finished(
@@ -934,16 +870,67 @@ class TaskFinishedCollector:
         }
 
 
+def _status_label(status: str, *, is_pt: bool) -> str:
+    if status == "budget_exceeded":
+        return "limite atingido" if is_pt else "budget exceeded"
+    if status in _FAILURE_STATUSES:
+        return "falhou" if is_pt else "failed"
+    if status in {"paused", "reconciliation_required"}:
+        return "pausada / reconciliação" if is_pt else "paused / reconciliation"
+    if status in _WAITING_USER_STATUSES:
+        return "esperando sua resposta" if is_pt else "waiting for reply"
+    if status in _SUCCESS_STATUSES:
+        return "concluída" if is_pt else "completed"
+    return f"status {status}" if is_pt else status
+
+
+def _problems_first(items: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return sorted(items, key=lambda i: str(i.get("status") or "succeeded").strip().lower() in _SUCCESS_STATUSES)
+
+
+def _hidden_problems(ordered: Sequence[Mapping[str, Any]], *, is_pt: bool) -> str:
+    """What to say about the failures and questions that did not fit in the message."""
+    hidden = sum(str(i.get("status") or "succeeded").strip().lower() not in _SUCCESS_STATUSES for i in ordered[6:])
+    if not hidden:
+        return ""
+    return f"e mais {hidden} com problema" if is_pt else f"and {hidden} more with a problem"
+
+
+def _report_footer(items: Sequence[Mapping[str, Any]], *, is_pt: bool) -> str:
+    """Links to the conversations plus the real status of what did not go well, whatever the composed text says."""
+    parts: list[str] = []
+    ordered = _problems_first(items)
+    for item in ordered[:6]:
+        status = str(item.get("status") or "succeeded").strip().lower()
+        label = "" if status in _SUCCESS_STATUSES else _status_label(status, is_pt=is_pt)
+        if _is_auto_paused_failure(item):
+            label = "agenda pausada após falhas seguidas" if is_pt else "schedule paused after repeated failures"
+        conv_id = str(item.get("conversation_id") or "").strip()
+        name = "Abrir conversa" if is_pt else "Open conversation"
+        if len(items) > 1:
+            name = re.sub(r"[\[\]()*_`]", "", str(item.get("title") or name))[:48].strip() or name
+        if conv_id:
+            parts.append(f"[{name}](/chats/{conv_id})" + (f" ({label})" if label else ""))
+        elif label:
+            parts.append(f"{name} ({label})" if len(items) > 1 else label.capitalize())
+    if hidden := _hidden_problems(ordered, is_pt=is_pt):
+        parts.append(hidden)
+    return " · ".join(parts)
+
+
 def build_task_finished_proposals(
     batch: ObservationBatch,
     *,
-    engine: Engine | None = None,
     pulse: PulseInstance | None = None,
     effective_language: str = "pt-BR",
-    summarizer: TaskSummarizer | None = None,
+    composer: TaskReportComposer | None = None,
     now: datetime | None = None,
 ) -> list[ReflectionProposal]:
-    """Convert coalesced ``task_finished_group`` deltas into deterministic proposals."""
+    """Convert coalesced ``task_finished_group`` deltas into proposals.
+
+    ``composer`` writes the message; without it, or when it returns nothing, the Zero-LLM template is used. Status,
+    urgency, links and anchor never depend on the composed text.
+    """
     is_pt = str(effective_language or "pt-BR").strip().lower().startswith("pt")
     in_quiet_now = bool(pulse is not None and is_in_quiet_hours(pulse.quiet_hours, _utcnow(now)))
     proposals: list[ReflectionProposal] = []
@@ -1055,15 +1042,7 @@ def build_task_finished_proposals(
             status = str(first.get("status") or "succeeded").strip().lower()
             err = str(first.get("error_redacted") or "").strip()
             raw_text = str(first.get("result_tail") or first.get("result_excerpt") or "").strip()
-            body_summary = summarize_task_outcome(
-                raw_text,
-                title=primary_title,
-                status=status,
-                engine=engine,
-                pulse=pulse,
-                effective_language=effective_language,
-                summarizer=summarizer,
-            )
+            body_summary = extract_final_sentences(raw_text)
             conv_id = str(first.get("conversation_id") or "").strip()
             link_line = (
                 f"\n[Abrir conversa](/chats/{conv_id})" if conv_id else ""
@@ -1092,9 +1071,9 @@ def build_task_finished_proposals(
                     )
                     detail = err or body_summary or ("Erro desconhecido." if is_pt else "Unknown error.")
                 proactive_msg = (
-                    f"**{primary_title}** falhou{paused_note}. {detail}{link_line}"
+                    f"Tive um problema: **{primary_title}** falhou{paused_note}. {detail}{link_line}"
                     if is_pt
-                    else f"**{primary_title}** failed{paused_note}. {detail}{link_line}"
+                    else f"I hit a problem: **{primary_title}** failed{paused_note}. {detail}{link_line}"
                 )
             elif status in _WAITING_USER_STATUSES:
                 is_paused_block = status in {"paused", "reconciliation_required"}
@@ -1107,9 +1086,9 @@ def build_task_finished_proposals(
                     detail = err or body_summary
                     extra = f" {detail}" if detail else ""
                     proactive_msg = (
-                        f"**{primary_title}** foi pausada e está bloqueada aguardando sua ação/reconciliação.{extra}{link_line}"
+                        f"Preciso de você para seguir: **{primary_title}** foi pausada e está bloqueada aguardando sua ação/reconciliação.{extra}{link_line}"
                         if is_pt
-                        else f"**{primary_title}** is paused and blocked awaiting your action/reconciliation.{extra}{link_line}"
+                        else f"I need you to move on: **{primary_title}** is paused and blocked awaiting your action/reconciliation.{extra}{link_line}"
                     )
                 else:
                     title = (
@@ -1119,9 +1098,9 @@ def build_task_finished_proposals(
                     )
                     extra = f" {body_summary}" if body_summary else ""
                     proactive_msg = (
-                        f"**{primary_title}** está esperando sua resposta.{extra}{link_line}"
+                        f"Preciso de você: **{primary_title}** está esperando sua resposta.{extra}{link_line}"
                         if is_pt
-                        else f"**{primary_title}** is waiting for your reply.{extra}{link_line}"
+                        else f"I need you here: **{primary_title}** is waiting for your reply.{extra}{link_line}"
                     )
             elif status in _SUCCESS_STATUSES:
                 title = (
@@ -1129,14 +1108,17 @@ def build_task_finished_proposals(
                     if is_pt
                     else f"Finished: {primary_title}"[:120]
                 )
-                outcome_line = body_summary or (
-                    "A execução foi concluída com sucesso." if is_pt else "The run completed successfully."
-                )
-                proactive_msg = (
-                    f"**{primary_title}** terminou. {outcome_line}{link_line}"
-                    if is_pt
-                    else f"**{primary_title}** finished. {outcome_line}{link_line}"
-                )
+                if body_summary:
+                    lead = f"Acabei de olhar **{primary_title}**." if is_pt else f"I just went through **{primary_title}**."
+                    proactive_msg = f"{lead} {body_summary}{link_line}"
+                else:
+                    proactive_msg = (
+                        f"Vi que **{primary_title}** rodou até o fim, mas não deixou nenhum resumo do resultado. "
+                        f"Vale conferir na conversa.{link_line}"
+                        if is_pt
+                        else f"I saw that **{primary_title}** ran to the end, but it left no summary of the result. "
+                        f"It is worth a look in the conversation.{link_line}"
+                    )
             else:
                 title = (
                     f"Atualização: {primary_title}"[:120]
@@ -1162,7 +1144,7 @@ def build_task_finished_proposals(
                         else f"{count} tarefas concluídas"
                     )
                 )
-                header = f"Resumo das últimas {count} tarefas:"
+                header = f"Acabei de olhar {count} tarefas suas. O que saiu de cada uma:"
             else:
                 title = (
                     f"{count} tasks finished (with failures)"
@@ -1173,9 +1155,10 @@ def build_task_finished_proposals(
                         else f"{count} tasks finished"
                     )
                 )
-                header = f"Summary of the last {count} tasks:"
+                header = f"I just went through {count} of your tasks. Here is what came out of each:"
             bullet_lines: list[str] = [header]
-            for item in items[:6]:
+            ordered_items = _problems_first(items)
+            for item in ordered_items[:6]:
                 ititle = str(item.get("title") or "Tarefa")[:80]
                 istatus = str(item.get("status") or "succeeded").lower()
                 cid = str(item.get("conversation_id") or "").strip()
@@ -1187,36 +1170,17 @@ def build_task_finished_proposals(
                     max_chars=180,
                 )
                 snippet = err if (istatus in _FAILURE_STATUSES or istatus in {"paused", "reconciliation_required"}) and err else excerpt
-                if is_pt:
-                    if istatus == "budget_exceeded":
-                        status_tag = "limite atingido"
-                    elif istatus in _FAILURE_STATUSES:
-                        status_tag = "falhou"
-                    elif istatus in {"paused", "reconciliation_required"}:
-                        status_tag = "pausada / reconciliação"
-                    elif istatus in _WAITING_USER_STATUSES:
-                        status_tag = "esperando sua resposta"
-                    elif istatus in _SUCCESS_STATUSES:
-                        status_tag = "concluída"
-                    else:
-                        status_tag = f"status {istatus}"
-                else:
-                    if istatus == "budget_exceeded":
-                        status_tag = "budget exceeded"
-                    elif istatus in _FAILURE_STATUSES:
-                        status_tag = "failed"
-                    elif istatus in {"paused", "reconciliation_required"}:
-                        status_tag = "paused / reconciliation"
-                    elif istatus in _WAITING_USER_STATUSES:
-                        status_tag = "waiting for reply"
-                    elif istatus in _SUCCESS_STATUSES:
-                        status_tag = "completed"
-                    else:
-                        status_tag = istatus
+                status_tag = _status_label(istatus, is_pt=is_pt)
                 conv_link = f" ([ver](/chats/{cid}))" if cid else ""
                 line = f"- **{ititle}** ({status_tag}): {snippet}{conv_link}" if snippet else f"- **{ititle}** ({status_tag}){conv_link}"
                 bullet_lines.append(line)
+            if hidden_note := _hidden_problems(ordered_items, is_pt=is_pt):
+                bullet_lines.append(f"- {hidden_note}")
             proactive_msg = "\n".join(bullet_lines)
+
+        composed = composer(items) if composer is not None else None
+        if composed:
+            proactive_msg = f"{composed}\n\n{_report_footer(items, is_pt=is_pt)}".strip()
 
         if suppressed_count > 0:
             titles_hint = f" ({', '.join(suppressed_titles[:3])})" if suppressed_titles else ""
@@ -1295,11 +1259,10 @@ __all__ = [
     "TASK_FINISHED_COLLECTOR_NAME",
     "TASK_REPORT_PULSE_STATUSES",
     "TaskFinishedCollector",
-    "TaskSummarizer",
+    "TaskReportComposer",
     "build_task_finished_proposals",
     "emit_pulse_task_finished",
     "extract_final_sentences",
     "has_any_pending_pulse_task_events",
     "has_pending_task_finished_events",
-    "summarize_task_outcome",
 ]

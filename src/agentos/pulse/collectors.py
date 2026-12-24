@@ -19,9 +19,10 @@ import stat
 import subprocess
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import not_, or_, select
 from sqlalchemy.engine import Engine
 
+from agentos.conversations.internal_messages import PULSE_DISPATCH_KEY_PREFIX
 from agentos.installation import orin_paths
 from agentos.permissions.taint import is_untrusted_tool_name
 from agentos.persistence.postgres.schema import (
@@ -353,6 +354,8 @@ class ConversationsCollector:
                     conversation_turns.c.id > last_turn_row_id,
                     conversation_turns.c.state.in_(("completed", "failed", "cancelled", "interrupted")),
                     conversation_turns.c.initiator_kind != "pulse",
+                    # An approved suggestion runs as the person's, but its own card already reports the end.
+                    not_(conversation_turns.c.idempotency_key.startswith(PULSE_DISPATCH_KEY_PREFIX, autoescape=True)),
                 )
                 .order_by(conversation_turns.c.id.asc())
                 .limit(50)
@@ -1775,6 +1778,10 @@ def build_recent_context_snapshot(
             .where(
                 conversation_turns.c.user_id == pulse.user_id,
                 conversation_turns.c.initiator_kind != "pulse",
+                or_(
+                    conversation_turns.c.state == "waiting_user",
+                    not_(conversation_turns.c.idempotency_key.startswith(PULSE_DISPATCH_KEY_PREFIX, autoescape=True)),
+                ),
                 conversation_turns.c.state.in_(("waiting_user", "failed", "interrupted")),
                 conversation_turns.c.updated_at >= _db_cutoff(fail_cutoff),
             )

@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useInRouterContext } from 'react-router-dom'
 import { createBrowserApiClient } from '../../../api/client'
-import { listPulses, updatePulse, type PulseInstance } from '../../../api/pulses'
+import {
+  PULSE_SESSION_PERMISSION_MODES,
+  listPulses,
+  parseSessionPermissionMode,
+  updatePulse,
+  type PulseInstance,
+} from '../../../api/pulses'
 import { usePulseLive } from '../../pulse/PulseLiveContext'
 import {
   DEFAULT_ORB_PRESET,
@@ -371,6 +377,32 @@ export function PulseVoiceHub({
               </button>
             )
           })}
+        </div>
+
+        <div className="unified-hub__group">
+          <label className="unified-hub__label" htmlFor="pulse-session-mode">
+            {t('pulse.sessionMode.label')}
+          </label>
+          <p className="unified-hub__hint">{t('pulse.sessionMode.description')}</p>
+          <select
+            id="pulse-session-mode"
+            className="unified-hub__select"
+            data-testid="pulse-session-mode"
+            value={primaryPulse?.session_permission_mode ?? ''}
+            disabled={saving || !primaryPulse}
+            onChange={(event) =>
+              void persistPulse({
+                session_permission_mode: parseSessionPermissionMode(event.target.value),
+              })
+            }
+          >
+            <option value="">{t('pulse.sessionMode.automatic')}</option>
+            {PULSE_SESSION_PERMISSION_MODES.map((mode) => (
+              <option key={mode} value={mode}>
+                {t(`pulse.sessionMode.${mode}` as TranslationKey)}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="unified-hub__group">

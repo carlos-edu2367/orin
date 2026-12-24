@@ -1907,6 +1907,7 @@ pulse_instances = Table(
     Column("last_reflected_at", DateTime(timezone=True), nullable=True),
     Column("last_deep_reflected_at", DateTime(timezone=True), nullable=True),
     Column("last_cycle_json", Text, nullable=True),
+    Column("session_permission_mode", String(32), nullable=True),
     UniqueConstraint("user_id", "slug", name="uq_pulse_instances_user_slug"),
     CheckConstraint(
         "status IN ('active', 'paused', 'sleeping', 'quota_limited')",

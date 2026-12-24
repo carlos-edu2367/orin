@@ -205,6 +205,7 @@ class PulseInstance:
     last_reflected_at: datetime | None = None
     last_deep_reflected_at: datetime | None = None
     last_cycle: dict[str, Any] | None = None
+    session_permission_mode: str | None = None
     pending_initiatives_count: int = 0
     awaiting_user_initiatives_count: int = 0
     active_objectives_count: int = 0
@@ -223,6 +224,7 @@ class PulseInstance:
             "role_summary": self.role_summary,
             "status": self.status,
             "autonomy_level": self.autonomy_level,
+            "session_permission_mode": self.session_permission_mode,
             "mascot_family": self.mascot_family,
             "mascot_preset": self.mascot_preset,
             "mascot_config": dict(self.mascot_config),

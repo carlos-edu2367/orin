@@ -160,6 +160,15 @@
     "avatarLabel": "{{name}} — {{state}}",
     "defaultName": "Pulse"
   },
+  "sessionMode": {
+    "label": "Modo das sessões que você manda o Pulse rodar",
+    "description": "Vale quando você aprova uma sugestão pelo botão ou responde no chat do Pulse. \"Sem restrições\" não pede confirmação, nem para push, deploy ou exclusão; ao responder no chat, o chat do Pulse também precisa estar nesse modo. O que o Pulse inicia sozinho e as sugestões do botão feitas com conteúdo de fora continuam limitados.",
+    "automatic": "Automático (limitado, sem alterar nada)",
+    "full_autonomy": "Sem restrições",
+    "accept_edits": "Aceitar edições",
+    "ask_permissions": "Pedir permissão",
+    "plan_mode": "Modo plano"
+  },
   "autonomy": {
     "label": "Quão proativo o Pulse deve ser?",
     "description": "Defina quando o Pulse faz acompanhamento, prepara rascunhos ou espera você chamar.",

@@ -121,9 +121,9 @@ def test_migration_0082_migrates_friend_personas_watches_and_enforces_constraint
         assert NEW_TABLES <= set(insp.get_table_names())
 
         # Columns added by later migrations (0086_pulse_muse_experience and
-        # 0090_pulse_proactive_goals_and_cycle) are not present at 0084.
+        # 0090_pulse_proactive_goals_and_cycle, 0093_pulse_session_permission_mode) are not present at 0084.
         post_0084_columns: dict[str, set[str]] = {
-            "pulse_instances": {"feed_instructions", "feed_instructions_dismissed", "last_cycle_json"},
+            "pulse_instances": {"feed_instructions", "feed_instructions_dismissed", "last_cycle_json", "session_permission_mode"},
             "pulse_objectives": {
                 "category",
                 "cadence_minutes",

@@ -20,7 +20,7 @@ PREV_REVISION = "0091_cli_provider_accounts"
 TARGET_REVISION = "0092_user_themes"
 
 
-def test_alembic_single_head_is_0092_user_themes() -> None:
+def test_0092_user_themes_follows_0091_on_a_single_head_chain() -> None:
     cfg = Config()
     migrations_dir = (
         Path(__file__).resolve().parents[3]
@@ -33,7 +33,7 @@ def test_alembic_single_head_is_0092_user_themes() -> None:
     cfg.set_main_option("script_location", str(migrations_dir))
     script = ScriptDirectory.from_config(cfg)
 
-    assert script.get_heads() == [TARGET_REVISION]
+    assert len(script.get_heads()) == 1
     rev = script.get_revision(TARGET_REVISION)
     assert rev is not None
     assert rev.down_revision == PREV_REVISION
@@ -43,8 +43,8 @@ def test_0092_upgrade_empty_db_idempotent_downgrade_and_reupgrade(tmp_path: Path
     db_path = tmp_path / "themes_0092.db"
     engine = create_engine(f"sqlite+pysqlite:///{db_path.as_posix()}")
     try:
-        # 1. Upgrade from empty database to head
-        upgrade(engine, "head")
+        # 1. Upgrade from empty database to 0092
+        upgrade(engine, TARGET_REVISION)
 
         with engine.connect() as conn:
             assert (
@@ -110,7 +110,7 @@ def test_0092_upgrade_empty_db_idempotent_downgrade_and_reupgrade(tmp_path: Path
             assert row["pulse_ref"] is None
 
         # 2. Repeated upgrade is a safe no-op
-        upgrade(engine, "head")
+        upgrade(engine, TARGET_REVISION)
 
         # 3. Downgrade removes only the two theme tables
         downgrade(engine, PREV_REVISION)
@@ -127,7 +127,7 @@ def test_0092_upgrade_empty_db_idempotent_downgrade_and_reupgrade(tmp_path: Path
 
         # 4. Idempotent upgrade when tables already exist before Alembic runs 0092
         metadata.create_all(engine, tables=[user_theme_state, user_theme_css_approvals])
-        upgrade(engine, "head")
+        upgrade(engine, TARGET_REVISION)
         with engine.connect() as conn:
             assert (
                 conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
@@ -136,7 +136,7 @@ def test_0092_upgrade_empty_db_idempotent_downgrade_and_reupgrade(tmp_path: Path
 
         # 5. Clean downgrade and re-upgrade from 0091
         downgrade(engine, PREV_REVISION)
-        upgrade(engine, "head")
+        upgrade(engine, TARGET_REVISION)
         insp_final = inspect(engine)
         assert {"user_theme_state", "user_theme_css_approvals"} <= set(
             insp_final.get_table_names()

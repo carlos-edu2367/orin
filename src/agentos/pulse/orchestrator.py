@@ -15,6 +15,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
+from agentos.conversations.internal_messages import PULSE_DISPATCH_KEY_PREFIX
 from agentos.installation import orin_paths
 from agentos.permissions.taint import frame_untrusted_content
 from agentos.persistence.postgres.schema import (
@@ -36,6 +37,7 @@ from .models import (
     PulseTaintBlockedError,
     PulseValidationError,
 )
+from .session_mode import approved_session_is_the_persons, approved_session_mode
 from .store import PulseStore
 
 if TYPE_CHECKING:
@@ -160,7 +162,10 @@ class PulseOrchestrator:
         approved_by_human: bool,
         effective_autonomy: int | None = None,
     ) -> tuple[tuple[str, ...], str, str, str | None]:
-        """Return ``(agents_involved, conversation_mode, permission_mode, worktree_branch)``."""
+        """Return ``(agents_involved, conversation_mode, permission_mode, worktree_branch)``.
+
+        What the person approved runs in the mode they set for this Pulse (``session_mode.py``); what the Pulse
+        starts by itself keeps the restricted mode of its kind."""
         autonomy = (
             int(pulse.autonomy_level)
             if effective_autonomy is None
@@ -170,6 +175,14 @@ class PulseOrchestrator:
             raise PulseValidationError(
                 "Reactive autonomy (level 0) initiatives require explicit human approval"
             )
+
+        def session_mode(automatic: str) -> str:
+            if not approved_by_human:
+                return automatic
+            return approved_session_mode(
+                pulse.session_permission_mode, automatic=automatic, tainted=initiative.tainted
+            )
+
         if initiative.kind == "code_preparation":
             if autonomy < 3 and not approved_by_human:
                 raise PulseValidationError(
@@ -178,12 +191,12 @@ class PulseOrchestrator:
             branch = initiative.worktree_branch or build_pulse_worktree_branch(initiative.title)
             if not branch.startswith("pulse/"):
                 branch = build_pulse_worktree_branch(branch)
-            return ("codex",), "code", "ask_permissions", branch
+            return ("codex",), "code", session_mode("ask_permissions"), branch
 
         if initiative.kind in {"discovery", "investigation"}:
-            return ("explorer",), "chat", "plan_mode", None
+            return ("explorer",), "chat", session_mode("plan_mode"), None
 
-        return ("claude",), "chat", "plan_mode", None
+        return ("claude",), "chat", session_mode("plan_mode"), None
 
     def _resolve_model(
         self,
@@ -238,7 +251,9 @@ class PulseOrchestrator:
         if worktree_branch:
             lines.append(
                 f"Isolated Worktree Branch: {worktree_branch} "
-                "(do not modify the user's active branch; never push or open PR automatically)."
+                "(do not modify the user's active branch; never push or open PR automatically). "
+                "The worktree does not exist yet: before editing, create it with `git worktree add` on this branch and "
+                "change files only inside it."
             )
         lines.append(
             "Background Pulse task rules: You are running in an unattended background Pulse task. "
@@ -300,7 +315,7 @@ class PulseOrchestrator:
         deterministic_key = (
             str(idempotency_key).strip()[:255]
             if idempotency_key and str(idempotency_key).strip()
-            else f"pulse-init:{initiative.initiative_id}"
+            else f"{PULSE_DISPATCH_KEY_PREFIX}{initiative.initiative_id}"
         )
 
         created = self._chat_store.create(
@@ -312,7 +327,13 @@ class PulseOrchestrator:
             project_id=initiative.project_id,
             code_mode=conv_mode,
             permission_mode=perm_mode,
-            initiator_kind="pulse",
+            initiator_kind=(
+                "person"
+                if approved_by_human
+                and deterministic_key.startswith(PULSE_DISPATCH_KEY_PREFIX)
+                and approved_session_is_the_persons(pulse.session_permission_mode, tainted=initiative.tainted)
+                else "pulse"
+            ),
             initial_turn_tainted=bool(initiative.tainted),
         )
         conv_id = str(

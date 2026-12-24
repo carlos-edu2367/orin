@@ -13,6 +13,7 @@ import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import type { ApiClient } from '../../api/client'
 import { listProjects, type Project } from '../../api/projects'
 import {
+  PULSE_SESSION_PERMISSION_MODES,
   PULSE_TRAIT_BOUNDS,
   deletePulse,
   deletePulseMemory,
@@ -20,6 +21,7 @@ import {
   getPulseSoul,
   listPulseMemories,
   listPulseObjectives,
+  parseSessionPermissionMode,
   syncPulseSoul,
   updatePulse,
   updatePulseSoul,
@@ -28,6 +30,7 @@ import {
   type PulseMascotFamily,
   type PulseMemoryEntry,
   type PulseObjective,
+  type PulseSessionPermissionMode,
   type PulseTraitKey,
   type UpdatePulseInput,
 } from '../../api/pulses'
@@ -575,6 +578,10 @@ function PulseStudioSheet({
   const [draftStyleNotes, setDraftStyleNotes] = useState<string[]>(pulse.style_notes ?? [])
   const [newNoteText, setNewNoteText] = useState<string>('')
   const [draftAutonomy, setDraftAutonomy] = useState<number>(pulse.autonomy_level)
+  // undefined = not touched here, so saving another field never writes back an older mode.
+  const [draftSessionMode, setDraftSessionMode] = useState<
+    PulseSessionPermissionMode | null | undefined
+  >(undefined)
   const [draftDailyBudget, setDraftDailyBudget] = useState<number>(pulse.daily_token_budget)
   const [draftQuietEnabled, setDraftQuietEnabled] = useState<boolean>(initialQuiet.enabled)
   const [draftQuietStart, setDraftQuietStart] = useState<string>(initialQuiet.start)
@@ -749,6 +756,7 @@ function PulseStudioSheet({
     setDraftTraits(normalizeTraits(updated.traits))
     setDraftStyleNotes(updated.style_notes ?? [])
     setDraftAutonomy(updated.autonomy_level)
+    setDraftSessionMode(undefined)
     setDraftDailyBudget(updated.daily_token_budget)
     setDraftQuietEnabled(quiet.enabled)
     setDraftQuietStart(quiet.start)
@@ -870,6 +878,7 @@ function PulseStudioSheet({
       traits: normalizeTraits(draftTraits),
       style_notes: draftStyleNotes,
       autonomy_level: draftAutonomy,
+      ...(draftSessionMode === undefined ? {} : { session_permission_mode: draftSessionMode }),
       daily_token_budget: Math.max(10_000, Math.round(draftDailyBudget)),
       quiet_hours: {
         enabled: draftQuietEnabled,
@@ -2067,6 +2076,32 @@ function PulseStudioSheet({
                       )
                     })}
                   </div>
+                </div>
+
+                <div className="pulse-studio__field">
+                  <label className="pulse-studio__label" htmlFor="pulse-studio-session-mode">
+                    {t('pulse.sessionMode.label')}
+                  </label>
+                  <p className="pulse-studio__hint">{t('pulse.sessionMode.description')}</p>
+                  <select
+                    id="pulse-studio-session-mode"
+                    className="pulse-studio__select"
+                    data-testid="pulse-studio-session-mode"
+                    value={
+                      (draftSessionMode === undefined ? pulse.session_permission_mode : draftSessionMode) ?? ''
+                    }
+                    onChange={(event) => {
+                      setDraftSessionMode(parseSessionPermissionMode(event.target.value))
+                      setSaveFeedback({ kind: 'idle' })
+                    }}
+                  >
+                    <option value="">{t('pulse.sessionMode.automatic')}</option>
+                    {PULSE_SESSION_PERMISSION_MODES.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {t(`pulse.sessionMode.${mode}` as TranslationKey)}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="pulse-studio__field">

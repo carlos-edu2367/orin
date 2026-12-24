@@ -90,6 +90,7 @@ class UpdatePulseRequest(BaseModel):
     role_summary: str | None = Field(default=None, max_length=280)
     status: str | None = Field(default=None, max_length=24)
     autonomy_level: int | None = Field(default=None, ge=0, le=4)
+    session_permission_mode: Literal["full_autonomy", "accept_edits", "ask_permissions", "plan_mode"] | None = None
     mascot_family: str | None = Field(default=None, max_length=24)
     mascot_preset: str | None = Field(default=None, max_length=48)
     mascot_config: dict[str, Any] | None = None
@@ -1069,6 +1070,18 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
                     purpose="pulse.autonomy.elevate",
                 )
             store = _pulse_store_for(services)
+            if (
+                "session_permission_mode" in fields_set
+                and payload.session_permission_mode
+                != store.get_pulse(principal.user_id, pulse_id).session_permission_mode
+            ):
+                # The same credential that may set a conversation's permission mode.
+                services.security.authorize(
+                    principal,
+                    action="conversation.send",
+                    resource_id=pulse_id,
+                    purpose="conversation.permission_mode",
+                )
             soul_sync = _soul_sync_for(services)
 
             kwargs: dict[str, Any] = {}
@@ -1079,6 +1092,7 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
                 "role_summary",
                 "status",
                 "autonomy_level",
+                "session_permission_mode",
                 "mascot_family",
                 "mascot_preset",
                 "mascot_config",

@@ -160,6 +160,15 @@
     "avatarLabel": "{{name}} — {{state}}",
     "defaultName": "Pulse"
   },
+  "sessionMode": {
+    "label": "Mode for the sessions you tell Pulse to run",
+    "description": "Applies when you approve a suggestion with the button or reply in the Pulse chat. \"No restrictions\" never asks for confirmation, not even for push, deploy or deletion; when you reply in the chat, the Pulse chat must also be in that mode. What Pulse starts by itself, and button suggestions built from outside content, stay limited.",
+    "automatic": "Automatic (limited, changes nothing)",
+    "full_autonomy": "No restrictions",
+    "accept_edits": "Accept edits",
+    "ask_permissions": "Ask permissions",
+    "plan_mode": "Plan mode"
+  },
   "autonomy": {
     "label": "How proactive should Pulse be?",
     "description": "Control when Pulse checks in, prepares drafts, or waits for you to ask.",

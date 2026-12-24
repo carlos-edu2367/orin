@@ -74,6 +74,19 @@ export type PulseInitiativeState =
 
 export type PulseInitiativeUrgency = 'immediate' | 'normal' | 'digest'
 
+export const PULSE_SESSION_PERMISSION_MODES = [
+  'full_autonomy',
+  'accept_edits',
+  'ask_permissions',
+  'plan_mode',
+] as const
+
+export type PulseSessionPermissionMode = (typeof PULSE_SESSION_PERMISSION_MODES)[number]
+
+export function parseSessionPermissionMode(value: unknown): PulseSessionPermissionMode | null {
+  return PULSE_SESSION_PERMISSION_MODES.find((mode) => mode === value) ?? null
+}
+
 export type PulseInstance = {
   pulse_id: string
   user_id: string
@@ -90,6 +103,8 @@ export type PulseInstance = {
   role_summary: string | null
   status: PulseStatus
   autonomy_level: number
+  /** Mode of the sessions the person tells this Pulse to run; null = automatic. Absent on older servers. */
+  session_permission_mode?: PulseSessionPermissionMode | null
   mascot_family: PulseMascotFamily
   mascot_preset: string
   mascot_config: Record<string, unknown>
@@ -291,6 +306,7 @@ export type UpdatePulseInput = {
   role_summary?: string | null
   status?: PulseStatus
   autonomy_level?: number
+  session_permission_mode?: PulseSessionPermissionMode | null
   mascot_family?: PulseMascotFamily
   mascot_preset?: string
   mascot_config?: Record<string, unknown>
@@ -620,6 +636,7 @@ export function parsePulseInstance(value: unknown): PulseInstance {
     role_summary: asNullableString(data.role_summary),
     status: parseStatus(data.status),
     autonomy_level: asNumber(data.autonomy_level, 2),
+    session_permission_mode: parseSessionPermissionMode(data.session_permission_mode),
     mascot_family: resolvedMascot.family,
     mascot_preset: resolvedMascot.preset,
     mascot_config: rawConfig,

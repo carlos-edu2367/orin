@@ -53,6 +53,7 @@ from .models import (
     VALID_PULSE_EVENT_TYPES,
     VALID_PULSE_STATUSES,
 )
+from .session_mode import SESSION_PERMISSION_MODES, clean_session_permission_mode
 from .persona import (
     DEFAULT_DISPLAY_NAME,
     DEFAULT_MOOD,
@@ -397,6 +398,7 @@ class PulseStore:
             role_summary=str(row["role_summary"]) if row.get("role_summary") else None,
             status=str(row.get("status") or "active"),
             autonomy_level=int(row.get("autonomy_level") if row.get("autonomy_level") is not None else 2),
+            session_permission_mode=clean_session_permission_mode(row.get("session_permission_mode")),
             mascot_family=str(row.get("mascot_family") or "orb"),
             mascot_preset=str(row.get("mascot_preset") or "aura"),
             mascot_config=mascot_config,
@@ -1014,6 +1016,7 @@ class PulseStore:
         role_summary: str | None = _UNSET,
         status: str = _UNSET,
         autonomy_level: int = _UNSET,
+        session_permission_mode: str | None = _UNSET,
         mascot_family: str = _UNSET,
         mascot_preset: str = _UNSET,
         mascot_config: Mapping[str, Any] = _UNSET,
@@ -1094,6 +1097,14 @@ class PulseStore:
                 if not (0 <= level <= 4):
                     raise PulseValidationError("autonomy_level must be between 0 and 4")
                 values["autonomy_level"] = level
+
+            if session_permission_mode is not _UNSET:
+                clean_mode = clean_session_permission_mode(session_permission_mode)
+                if session_permission_mode is not None and clean_mode is None:
+                    raise PulseValidationError(
+                        f"session_permission_mode must be null or one of {sorted(SESSION_PERMISSION_MODES)}"
+                    )
+                values["session_permission_mode"] = clean_mode
 
             if mascot_family is not _UNSET:
                 clean_family = str(mascot_family).strip().lower()

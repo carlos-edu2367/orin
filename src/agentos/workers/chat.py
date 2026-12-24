@@ -199,6 +199,16 @@ def _retry_limits(turn: Mapping[str, object]) -> dict[str, object]:
     return {"max_provider_retries": 1, "retry_base_delay_seconds": 0.0}
 
 
+def _is_pulse_dispatch(turn: Mapping[str, object]) -> bool:
+    """A turn that runs a Pulse suggestion: started by the Pulse, or approved by the person and run as theirs."""
+    from agentos.conversations.internal_messages import PULSE_DISPATCH_KEY_PREFIX
+
+    return (
+        str(turn.get("initiator_kind") or "").strip().lower() == "pulse"
+        or str(turn.get("idempotency_key") or "").startswith(PULSE_DISPATCH_KEY_PREFIX)
+    )
+
+
 class _RuntimeStore:
     """Worker-scoped view that keeps the chat store outside the runtime API.
 
@@ -641,7 +651,8 @@ class ChatWorker:
             kwargs["segments"] = effective_segments
         self.store.finish(turn, **kwargs)
         # P1-3: Close out Pulse-orchestrated turns (including external objective check runs).
-        if str(turn.get("initiator_kind") or "").strip().lower() == "pulse" and turn.get("conversation_id") and turn.get("user_id"):
+        # A question to the person is not the end: the turn that answers it closes the suggestion.
+        if code != "WAITING_USER" and (_is_pulse_dispatch(turn) or self._suggestion_state(turn) == "running"):
             try:
                 from agentos.pulse.orchestrator import PulseOrchestrator
                 from agentos.pulse.store import PulseStore
@@ -662,6 +673,33 @@ class ChatWorker:
                     turn.get("conversation_id"),
                     exc_info=True,
                 )
+
+    def _suggestion_state(self, turn: Mapping[str, object]) -> str | None:
+        """The state of the Pulse suggestion this session runs, when the person is the one writing in it; else None."""
+        if not turn.get("conversation_id") or not turn.get("user_id"):
+            return None
+        if turn.get("scheduled_by_schedule_id") or str(turn.get("initiator_kind") or "person") != "person":
+            return None
+        engine = getattr(self.store, "_engine", None)
+        if engine is None:
+            return None
+        from agentos.persistence.postgres.schema import pulse_initiatives
+
+        try:
+            with engine.connect() as connection:
+                state = connection.execute(
+                    select(pulse_initiatives.c.state)
+                    .where(
+                        pulse_initiatives.c.user_id == str(turn["user_id"]),
+                        pulse_initiatives.c.orchestrated_conversation_id == str(turn["conversation_id"]),
+                    )
+                    .order_by(pulse_initiatives.c.updated_at.desc())
+                    .limit(1)
+                ).scalar()
+            return str(state) if state else None
+        except Exception:  # noqa: BLE001 - the turn must not depend on this lookup
+            _LOGGER.debug("could not look up the Pulse suggestion of %s", turn.get("conversation_id"), exc_info=True)
+            return None
 
     def _pause_store_for_reconciliation(
         self,
@@ -2947,7 +2985,7 @@ class ChatWorker:
         conv_id = str(turn.get("conversation_id") or "").strip()
         conv_mode = str(turn.get("conversation_mode") or turn.get("mode") or "chat").strip().lower()
         initiator = str(turn.get("initiator_kind") or "person").strip().lower()
-        is_background = bool(turn.get("scheduled_by_schedule_id")) or initiator != "person"
+        is_background = bool(turn.get("scheduled_by_schedule_id")) or initiator != "person" or _is_pulse_dispatch(turn)
 
         pulse_instance = None
         pulse_language: str | None = None
@@ -3212,6 +3250,10 @@ class ChatWorker:
         if turn.get("code_mode") != "code":
             if str(turn.get("initiator_kind") or "person").strip().lower() == "pulse":
                 return {**turn, "interactive_permissions": False}
+            if _is_pulse_dispatch(turn) or self._suggestion_state(turn) is not None:
+                # The work was written by the model: in the whole session a mode that asks must ask, which an ordinary
+                # chat turn does not.
+                return {**turn, "interactive_permissions": True}
             return turn
         try:
             with self.store._engine.begin() as connection:
@@ -3268,6 +3310,8 @@ class ChatWorker:
                 resolved_autonomy = normalize_code_autonomy(resolved_perm)
                 history = self.store.history_for_turn(turn)
                 request_text = next((str(item.get("content") or "") for item in reversed(history) if item.get("role") == "user"), "")
+                if _is_pulse_dispatch(turn):
+                    request_text = ""  # written by the model: a "git push" in it authorizes nothing
                 if turn.get("wake_person_authority") is True:
                     push_authorized = bool(turn.get("code_mode_push_authorized"))
                 elif turn.get("wake_person_message") is True and is_wake:

@@ -10,6 +10,7 @@ const INTERNAL_USER_MESSAGE_PREFIXES = [
   '[wakeup',
   '[internal',
   '[background process ',
+  '[pulse initiative dispatch',
   '[contexto anterior da conversa]',
   '<system-reminder>',
   'esta é uma execução agendada acontecendo agora.',

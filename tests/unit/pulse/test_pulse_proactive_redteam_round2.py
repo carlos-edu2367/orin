@@ -923,7 +923,7 @@ def test_plush_mascot_family_crud_and_migration_0090_downgrade(tmp_path: Path) -
     repo_root = Path(__file__).resolve().parents[3]
     cfg = Config(str(repo_root / "alembic.ini"))
     cfg.set_main_option("sqlalchemy.url", db_url)
-    command.upgrade(cfg, "0090_pulse_proactive_goals_and_cycle")
+    command.upgrade(cfg, "head")  # the store reads every column of the current model
 
     mig_eng = create_engine(db_url, future=True)
     mig_store = PulseStore(mig_eng)

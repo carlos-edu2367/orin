@@ -558,6 +558,33 @@ def test_pulse_conversation_permission_mode_requires_code_full_pat(world) -> Non
     assert allowed_code.status_code == 201, allowed_code.text
 
 
+def test_pulse_session_permission_mode_is_saved_and_requires_code_full_pat(world) -> None:
+    """The mode of the sessions the person approves: same credential as a conversation's permission mode."""
+    a = world.admin()
+    client = world.client()
+    url = f"/v1/pulses/{a.api.get('/v1/pulses').json()['items'][0]['pulse_id']}"
+    pat_phone = _pat_headers(_create_pat(a, "phone-session-mode", ["pulse:read", "pulse:interact", "pulse:approve"]))
+
+    assert a.api.get(url).json()["session_permission_mode"] is None
+    for mode in ("full_autonomy", "accept_edits"):
+        assert client.patch(url, json={"session_permission_mode": mode}, headers=pat_phone).status_code == 403
+    assert a.api.get(url).json()["session_permission_mode"] is None
+
+    saved = a.api.patch(url, json={"session_permission_mode": "full_autonomy"}, headers=a.headers())
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["session_permission_mode"] == "full_autonomy"
+    assert a.api.patch(url, json={"session_permission_mode": "root"}, headers=a.headers()).status_code == 422
+
+    # A form that sends the mode back unchanged still saves the rest.
+    unchanged = client.patch(
+        url, json={"display_name": "Orin", "session_permission_mode": "full_autonomy"}, headers=pat_phone
+    )
+    assert unchanged.status_code == 200, unchanged.text
+    assert unchanged.json()["session_permission_mode"] == "full_autonomy"
+
+    assert a.api.patch(url, json={"session_permission_mode": None}, headers=a.headers()).json()["session_permission_mode"] is None
+
+
 def test_pulse_initiative_terminal_states_block_approve_with_409(world) -> None:
     """m2: decision='approve' on rejected, cancelled, failed, or already approved initiatives returns 409 Conflict."""
     a = world.admin()

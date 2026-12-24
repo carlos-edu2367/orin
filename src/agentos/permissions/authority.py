@@ -18,7 +18,10 @@ The authority is the person's when the effective mode is ``full_autonomy`` and o
   (``schedule_full_autonomy``, stored in ``schedules.policies`` and accepted by the API only for the person's own
   schedules, never for ``source="cron"``/``wakeup``/``monitor``/``subagent``).
 
-Never the person's authority: Pulse, a schedule without that option (including every ``CronCreate`` job), pipeline
+A Pulse suggestion the person approved counts as their own turn only when they set a session mode for that Pulse and the
+suggestion was not written from outside content (``pulse/session_mode.py``).
+
+Never the person's authority: what the Pulse starts by itself, a schedule without that option (including every ``CronCreate`` job), pipeline
 steps, an unknown initiator and a subagent whose parent had no authority.
 """
 from __future__ import annotations

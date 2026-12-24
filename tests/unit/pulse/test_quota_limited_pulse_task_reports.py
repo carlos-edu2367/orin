@@ -144,10 +144,9 @@ def test_pulse_limited_on_a_past_day_reports_schedule_and_reactivates(tmp_path) 
     assert reports[0]["channel_id"] == "dm_111111111111111111"
 
 
-def test_budget_exhausted_today_still_reports_without_llm_or_side_effects(tmp_path, monkeypatch) -> None:
+def test_budget_exhausted_today_still_reports_without_llm_or_side_effects(tmp_path) -> None:
     engine, store, pid = _setup(tmp_path)
     router, sent = _dm_router(engine)
-    # Long enough that an active Pulse would ask the model for a summary.
     _finish_cron_run(engine, "Detalhe do levantamento. " * 60 + "\n\nEncontrei 4 apartamentos. O melhor custa R$ 3.200.")
     now = datetime.now(UTC) + timedelta(seconds=5)
     _set_row(
@@ -160,13 +159,18 @@ def test_budget_exhausted_today_still_reports_without_llm_or_side_effects(tmp_pa
     )
 
     llm_calls: list[str] = []
-    monkeypatch.setattr(task_events, "invoke_pulse_with_fallback", lambda *a, **k: llm_calls.append("summary"))
 
     def _runner(*_args: Any, **_kwargs: Any) -> ReflectionOutput:
         llm_calls.append("reflection")
         return ReflectionOutput()
 
-    pulse_engine = PulseEngine(engine, store=store, notification_router=router, reflection_runner=_runner)
+    pulse_engine = PulseEngine(
+        engine,
+        store=store,
+        notification_router=router,
+        reflection_runner=_runner,
+        task_report_invoker=lambda *a, **k: llm_calls.append("report"),
+    )
     assert has_any_pending_pulse_task_events(engine, now=now) is True
     results = pulse_engine.run_due_pulses(now=now)
 

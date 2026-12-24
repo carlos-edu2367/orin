@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import posixpath
 import re
@@ -15,6 +16,8 @@ from agentos.conversations.code_milestone_watcher import (
     get_milestone_watcher_registry,
     sanitize_code_digest_text,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _known_permission_mode(value: object) -> str:
@@ -114,6 +117,24 @@ class ProjectTools:
         if mode == "full_autonomy" and not self.person_authority:
             return "accept_edits", True
         return mode, False
+
+    def _pulse_session_default_mode(self) -> str | None:
+        """The person's default mode for sessions, when they are the one talking in a Pulse chat; None otherwise.
+
+        Only fills a ``permission_mode`` the call left out, and passes through ``_capped_session_mode`` like any other."""
+        if str(getattr(self, "_initiator_kind", "person") or "person").strip().lower() != "person":
+            return None
+        engine = getattr(getattr(self, "_chat_store", None), "_engine", None)
+        conversation_id = str(getattr(self, "_conversation_id", "") or "")
+        if engine is None or not conversation_id or not self._project_user_id:
+            return None
+        from agentos.pulse.session_mode import session_mode_for_pulse_chat
+
+        try:
+            return session_mode_for_pulse_chat(engine, self._project_user_id, conversation_id)
+        except Exception:  # noqa: BLE001 - without the setting the session starts in the tool's own default
+            _LOGGER.warning("Could not read the Pulse session mode for %s", conversation_id, exc_info=True)
+            return None
 
     def _no_injection_into_full_autonomy(self, conv: Mapping[str, Any]) -> bool:
         """True when a caller without the person's authority targets a session in full autonomy: its text must become a
@@ -392,7 +413,7 @@ class ProjectTools:
         workspace_path: str | None = None,
         provider: str | None = None,
         model_id: str | None = None,
-        permission_mode: str = "accept_edits",
+        permission_mode: str | None = None,
         action: str | None = None,
         code_conversation_id: str | None = None,
         message: str | None = None,
@@ -435,7 +456,7 @@ class ProjectTools:
                     workspace_path=explicit_ws or project_ws_path,
                     provider=provider,
                     model_id=model_id,
-                    permission_mode=permission_mode,
+                    permission_mode=permission_mode or self._pulse_session_default_mode() or "accept_edits",
                 )
             )
             # Fase 2: the person's authority starts the session itself instead of showing the "Start in Orin Code" card.
@@ -1508,7 +1529,9 @@ class ProjectTools:
                 except Exception:
                     project_ws_path = None
 
-            default_perm = "accept_edits" if clean_target_mode == "code" else "ask_permissions"
+            default_perm = (None if permission_mode else self._pulse_session_default_mode()) or (
+                "accept_edits" if clean_target_mode == "code" else "ask_permissions"
+            )
             effective_path, effective_provider, effective_model, clean_perm = self._resolve_session_defaults(
                 workspace_path=explicit_ws or project_ws_path,
                 provider=provider,
@@ -2288,7 +2311,7 @@ SPECS: tuple[ToolSpec, ...] = (
                 "permission_mode": {
                     "type": "string",
                     "enum": ["full_autonomy", "bypassPermissions", "accept_edits", "plan_mode", "ask_permissions"],
-                    "description": "Permission mode for the Code session (default 'accept_edits'). 'full_autonomy' (alias 'bypassPermissions') runs without permission prompts.",
+                    "description": "Permission mode for the Code session. Omit it to use the default the user set for their Pulse ('accept_edits' when there is none); pass it when the user asked for a mode. 'full_autonomy' (alias 'bypassPermissions') runs without permission prompts.",
                 },
                 "project_id": {
                     **_TEXT,
@@ -2499,7 +2522,7 @@ SPECS: tuple[ToolSpec, ...] = (
                 "permission_mode": {
                     "type": "string",
                     "enum": ["full_autonomy", "accept_edits", "plan_mode", "ask_permissions"],
-                    "description": "Permission mode for action='start' or 'send_message'.",
+                    "description": "Permission mode for action='start' or 'send_message'. On 'start', omit it to use the default the user set for their Pulse; pass it when the user asked for a mode.",
                 },
                 "state": {
                     **_TEXT,

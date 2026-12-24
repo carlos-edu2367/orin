@@ -312,6 +312,8 @@ describe('PulseStudioDrawer (WS4.3)', () => {
 
     // Autonomy level 3, Intensive pace (600000), Developer budget visible
     await user.click(screen.getByTestId('pulse-studio-autonomy-3'))
+    expect(screen.getByTestId('pulse-studio-session-mode')).toHaveValue('')
+    await user.selectOptions(screen.getByTestId('pulse-studio-session-mode'), 'full_autonomy')
     await user.click(screen.getByTestId('pulse-studio-pace-intensive'))
     expect(screen.getByTestId('pulse-studio-daily-budget-input')).toHaveValue(600000)
 
@@ -334,6 +336,7 @@ describe('PulseStudioDrawer (WS4.3)', () => {
 
     expect(capturedPatches[0]).toMatchObject({
       autonomy_level: 3,
+      session_permission_mode: 'full_autonomy',
       daily_token_budget: 600000,
       style_notes: ['Use bullet points for action items'],
       quiet_hours: { enabled: true, start: '23:00', end: '07:30' },
