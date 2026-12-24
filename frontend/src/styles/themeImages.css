@@ -250,6 +250,8 @@ html[data-custom-theme] .orin-theme-sticker {
       background-image: var(--orin-image-sticker-top-right);
       background-position: top right;
       opacity: var(--orin-image-sticker-top-right-opacity, 1);
+      transform-origin: var(--orin-image-sticker-top-right-origin, 50% 50%);
+      animation: var(--orin-image-sticker-top-right-motion, none);
     }
 
     html[data-custom-theme] .canvas-stage > .home,
@@ -272,6 +274,8 @@ html[data-custom-theme] .orin-theme-sticker {
       background-image: var(--orin-image-sticker-bottom-right);
       background-position: bottom right;
       opacity: var(--orin-image-sticker-bottom-right-opacity, 1);
+      transform-origin: var(--orin-image-sticker-bottom-right-origin, 50% 50%);
+      animation: var(--orin-image-sticker-bottom-right-motion, none);
     }
 
     html[data-custom-theme] .canvas-stage > .home,
@@ -302,6 +306,8 @@ html[data-custom-theme] .orin-theme-sticker {
         background-image: var(--orin-image-sticker-top-right);
         background-position: top right;
         opacity: var(--orin-image-sticker-top-right-opacity, 1);
+        transform-origin: var(--orin-image-sticker-top-right-origin, 50% 50%);
+        animation: var(--orin-image-sticker-top-right-motion, none);
       }
     }
 
@@ -318,6 +324,8 @@ html[data-custom-theme] .orin-theme-sticker {
         background-image: var(--orin-image-sticker-bottom-right);
         background-position: bottom right;
         opacity: var(--orin-image-sticker-bottom-right-opacity, 1);
+        transform-origin: var(--orin-image-sticker-bottom-right-origin, 50% 50%);
+        animation: var(--orin-image-sticker-bottom-right-motion, none);
       }
     }
   }

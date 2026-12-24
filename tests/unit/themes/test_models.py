@@ -416,3 +416,25 @@ def test_rewrite_asset_refs_and_canonical_json() -> None:
     b = canonical_theme_json({"a": 2, "b": 1})
     assert a == b
     assert json.loads(a.decode("utf-8")) == {"a": 2, "b": 1}
+
+
+def test_sticker_motion_accepts_a_preset_or_ordered_steps() -> None:
+    def problems(motion: dict[str, Any], slot: str = "sticker-top-right") -> list[str]:
+        theme = make_minimal_theme(images={slot: {"image": "asset:" + "a" * 64, "motion": motion}})
+        try:
+            validate_theme(theme)
+        except ThemeValidationError as exc:
+            return [problem["path"] for problem in exc.problems]
+        return []
+
+    path = "images.sticker-top-right.motion"
+    assert problems({"preset": "float", "intensity": 1.5, "duration": 8}) == []
+    assert problems({"steps": [{"at": 0, "rotate": -4}, {"at": 100, "y": -8, "scaleY": 1.1}], "alternate": True}) == []
+
+    assert problems({"duration": 3}) == [path]
+    assert problems({"preset": "spin", "steps": [{"at": 0}, {"at": 100}]}) == [path]
+    assert problems({"steps": [{"at": 60}, {"at": 20}]}) == [f"{path}.steps"]
+    assert problems({"preset": "explode"}) == [f"{path}.preset"]
+    assert problems({"steps": [{"at": 0, "rotate": 9999}, {"at": 100}]}) == [f"{path}.steps[0].rotate"]
+    assert problems({"preset": "float", "duration": 0.1}) == [f"{path}.duration"]
+    assert problems({"preset": "float"}, slot="mascot") == ["images.mascot"]

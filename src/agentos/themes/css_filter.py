@@ -1235,6 +1235,7 @@ class _FilterContext:
             return None, "Apenas url(\"asset:<sha256>\") é permitida (URLs externas e data: são proibidas)"
 
         digest = match.group(1)
+        animated = False
         if self.assets is not None:
             entry = self.assets.get(digest)
             if entry is None:
@@ -1244,6 +1245,7 @@ class _FilterContext:
                 if kind != "image":
                     return None, f"Asset {digest[:12]}... não é uma imagem permitida em CSS"
                 asset_name = entry.get("name")
+                animated = entry.get("animated") is True
             elif isinstance(entry, str):
                 asset_name = entry
             else:
@@ -1252,6 +1254,9 @@ class _FilterContext:
                 return None, "Nome do asset não é uma imagem válida (.webp/.png)"
         else:
             asset_name = f"{digest}.webp"
+        if animated:
+            # Free CSS cannot follow the person's reduced motion choice, so there an animated image is its still frame.
+            asset_name = f"{digest}.blur0.webp"
 
         self._pending_assets.add(digest)
         rewritten = f'{self.asset_url_prefix}/{self.safe_theme_id}/assets/{asset_name}'

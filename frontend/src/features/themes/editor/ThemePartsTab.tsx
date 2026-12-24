@@ -513,14 +513,14 @@ export function ThemePartsTab({
         <input
           ref={textureFileRef}
           type="file"
-          accept="image/png,image/webp,image/jpeg"
+          accept="image/png,image/webp,image/jpeg,image/gif"
           className="theme-editor__sr-only"
           onChange={(e) => void handleTextureUpload(e)}
         />
         <input
           ref={frameFileRef}
           type="file"
-          accept="image/png,image/webp,image/jpeg"
+          accept="image/png,image/webp,image/jpeg,image/gif"
           className="theme-editor__sr-only"
           onChange={(e) => void handleFrameUpload(e)}
         />

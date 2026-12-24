@@ -5,6 +5,7 @@ import type { ThemeDraftSnapshot, ThemeDraftStore } from '../../src/features/the
 import type { ThemeAssetInfo, ThemeDocument } from '../../src/features/themes/engine/types'
 import { ThemeImagesTab } from '../../src/features/themes/images/ThemeImagesTab'
 import { I18nProvider } from '../../src/i18n'
+import { validateImageFile } from '../../src/features/themes/images/slots'
 
 const SHA_LIGHT = 'a'.repeat(64)
 const SHA_DARK = 'b'.repeat(64)
@@ -295,5 +296,14 @@ describe('ThemeImagesTab', () => {
     await waitFor(() => {
       expect(within(card).getByRole('alert')).toHaveTextContent(/limite|48|36/i)
     })
+  })
+})
+
+describe('animated uploads', () => {
+  it('accepts GIF and WebP and still refuses APNG', () => {
+    const file = (name: string, type: string) => new File(['x'], name, { type })
+    expect(validateImageFile(file('a.gif', 'image/gif'))).toBeNull()
+    expect(validateImageFile(file('a.webp', 'image/webp'))).toBeNull()
+    expect(validateImageFile(file('a.apng', 'image/apng'))).toBe('animatedUnsupported')
   })
 })

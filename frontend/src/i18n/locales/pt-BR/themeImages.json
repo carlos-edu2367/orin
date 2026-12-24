@@ -1,6 +1,6 @@
 {
   "title": "Imagens do tema",
-  "intro": "Envie PNG, WebP ou JPG (até 10 MB). O véu automático ajuda a manter o texto legível.",
+  "intro": "Envie PNG, WebP, JPG ou GIF (até 10 MB); WebP e GIF podem ser animados. O véu automático ajuda a manter o texto legível.",
   "groups": {
     "backgrounds": "Fundos",
     "figures": "Figuras",
@@ -85,6 +85,47 @@
     "veilStrength": "Força do véu",
     "maxSize": "Tamanho máximo (px)"
   },
+  "motion": {
+    "title": "Movimento",
+    "modes": {
+      "none": "Parado",
+      "float": "Flutuar",
+      "sway": "Balançar",
+      "bounce": "Pular",
+      "spin": "Girar",
+      "pulse": "Pulsar",
+      "wiggle": "Sacudir",
+      "custom": "Personalizado"
+    },
+    "duration": "Duração do ciclo",
+    "intensity": "Intensidade",
+    "originX": "Ponto fixo X",
+    "originY": "Ponto fixo Y",
+    "easing": "Ritmo",
+    "easings": {
+      "linear": "Constante",
+      "ease": "Natural",
+      "ease-in": "Acelera",
+      "ease-out": "Desacelera",
+      "ease-in-out": "Suave nas pontas"
+    },
+    "alternate": "Ir e voltar em vez de recomeçar",
+    "steps": "Quadros-chave",
+    "stepAt": "Quadro em {{at}}%",
+    "addStep": "Adicionar",
+    "removeStep": "Remover",
+    "at": "Momento",
+    "fields": {
+      "x": "Mover na horizontal",
+      "y": "Mover na vertical",
+      "rotate": "Girar",
+      "scale": "Tamanho",
+      "scaleX": "Esticar na largura",
+      "scaleY": "Esticar na altura",
+      "opacity": "Opacidade"
+    },
+    "loopHint": "Deixe o primeiro e o último quadro iguais para o ciclo não dar um salto."
+  },
   "veil": {
     "ok": "Contraste adequado ({{ratio}}:1)",
     "low": "Contraste baixo ({{ratio}}:1; mínimo 4,5:1)",
@@ -93,9 +134,10 @@
   "errors": {
     "empty": "O arquivo está vazio.",
     "tooLarge": "A imagem passa do limite de 10 MB.",
-    "svgUnsupported": "Arquivos SVG não são aceitos. Envie PNG, WebP ou JPG.",
-    "animatedUnsupported": "Imagens animadas não são aceitas. Envie uma imagem estática.",
-    "invalidFormat": "Formato não aceito. Envie um arquivo PNG, WebP ou JPG válido.",
+    "svgUnsupported": "Arquivos SVG não são aceitos. Envie PNG, WebP, JPG ou GIF.",
+    "animatedUnsupported": "PNG animado não é aceito. Envie a animação em WebP ou GIF.",
+    "animationTooLong": "A animação é longa demais para o tamanho dela. O limite é de 600 quadros e 300 megapixels somados: reduza a resolução ou a duração.",
+    "invalidFormat": "Formato não aceito. Envie um arquivo PNG, WebP, JPG ou GIF válido.",
     "dimensionsTooLarge": "A imagem passa do limite de 4096 × 4096 pixels.",
     "limitReached": "Limite de arquivos do tema atingido (máximo de 48 arquivos ou 36 MB no total).",
     "uploadFailed": "Não foi possível enviar a imagem. Tente novamente."

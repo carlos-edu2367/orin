@@ -687,6 +687,8 @@
   --orin-image-sticker-top-right-opacity: initial;
   --orin-image-sticker-top-right-veil: initial;
   --orin-image-sticker-top-right-max: initial;
+  --orin-image-sticker-top-right-motion: initial;
+  --orin-image-sticker-top-right-origin: initial;
 
   --orin-image-sticker-bottom-right: initial;
   --orin-image-sticker-bottom-right-size: initial;
@@ -695,6 +697,8 @@
   --orin-image-sticker-bottom-right-opacity: initial;
   --orin-image-sticker-bottom-right-veil: initial;
   --orin-image-sticker-bottom-right-max: initial;
+  --orin-image-sticker-bottom-right-motion: initial;
+  --orin-image-sticker-bottom-right-origin: initial;
 
   --orin-image-empty-state: initial;
   --orin-image-empty-state-size: initial;

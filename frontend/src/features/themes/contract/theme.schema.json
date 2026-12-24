@@ -1493,6 +1493,135 @@
         "image"
       ]
     },
+    "motionStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "x": {
+          "type": "number",
+          "minimum": -100,
+          "maximum": 100
+        },
+        "y": {
+          "type": "number",
+          "minimum": -100,
+          "maximum": 100
+        },
+        "rotate": {
+          "type": "number",
+          "minimum": -720,
+          "maximum": 720
+        },
+        "scale": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 3
+        },
+        "scaleX": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 3
+        },
+        "scaleY": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 3
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "easing": {
+          "enum": [
+            "linear",
+            "ease",
+            "ease-in",
+            "ease-out",
+            "ease-in-out"
+          ]
+        }
+      },
+      "required": [
+        "at"
+      ]
+    },
+    "motion": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": {
+          "enum": [
+            "float",
+            "sway",
+            "bounce",
+            "spin",
+            "pulse",
+            "wiggle"
+          ]
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 24,
+          "items": {
+            "$ref": "#/$defs/motionStep"
+          }
+        },
+        "duration": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 60
+        },
+        "delay": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "intensity": {
+          "type": "number",
+          "minimum": 0.25,
+          "maximum": 2
+        },
+        "easing": {
+          "enum": [
+            "linear",
+            "ease",
+            "ease-in",
+            "ease-out",
+            "ease-in-out"
+          ]
+        },
+        "alternate": {
+          "type": "boolean"
+        },
+        "origin": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "y": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ]
+        }
+      }
+    },
     "sticker": {
       "type": "object",
       "additionalProperties": false,
@@ -1509,6 +1638,9 @@
           "type": "integer",
           "minimum": 40,
           "maximum": 480
+        },
+        "motion": {
+          "$ref": "#/$defs/motion"
         }
       },
       "required": [

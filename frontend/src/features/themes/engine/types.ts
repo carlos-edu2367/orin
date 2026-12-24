@@ -114,16 +114,58 @@ export interface ThemeBackgroundImage {
   veil?: { color: ThemeColor; strength: number }
 }
 
+export type ThemeMotionPreset = 'float' | 'sway' | 'bounce' | 'spin' | 'pulse' | 'wiggle'
+export type ThemeMotionEasing = 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'ease-in-out'
+
+/** Um quadro-chave. Cada medida ausente vale o repouso (0, escala 1, opacidade 1). */
+export interface ThemeMotionStep {
+  /** Momento no ciclo, de 0 a 100. */
+  at: number
+  /** Deslocamento em % do tamanho do adesivo. */
+  x?: number
+  y?: number
+  /** Graus. */
+  rotate?: number
+  scale?: number
+  /** Achatar e esticar, multiplicados por `scale`. */
+  scaleX?: number
+  scaleY?: number
+  /** Multiplica a opacidade do adesivo. */
+  opacity?: number
+  /** Curva deste quadro até o próximo. */
+  easing?: ThemeMotionEasing
+}
+
+/** Movimento contínuo de um adesivo: um pronto (`preset`) ou quadros-chave livres (`steps`). */
+export interface ThemeMotion {
+  preset?: ThemeMotionPreset
+  steps?: ThemeMotionStep[]
+  /** Segundos por ciclo. */
+  duration?: number
+  delay?: number
+  /** Só com `preset`: 1 é o normal. */
+  intensity?: number
+  easing?: ThemeMotionEasing
+  /** Vai e volta, em vez de recomeçar. */
+  alternate?: boolean
+  /** Ponto fixo da imagem ao girar e escalar, em %. */
+  origin?: { x: number; y: number }
+}
+
 export interface ThemeFigureImage {
   image: AssetRef
   opacity?: number
   /** Só nos adesivos, em px. */
   maxSize?: number
+  /** Só nos adesivos. */
+  motion?: ThemeMotion
 }
 
 export type ThemeBackgroundSlot = 'app-background' | 'chat-background' | 'sidebar-background' | 'home-hero'
 export type ThemeFigureSlot =
   | 'mascot' | 'assistant-avatar' | 'sticker-top-right' | 'sticker-bottom-right' | 'empty-state'
+
+export type ThemeStickerSlot = Extract<ThemeFigureSlot, 'sticker-top-right' | 'sticker-bottom-right'>
 
 export type ThemeImages = Partial<Record<ThemeBackgroundSlot, ThemeBackgroundImage>>
   & Partial<Record<ThemeFigureSlot, ThemeFigureImage>>
@@ -177,6 +219,8 @@ export interface ThemeAssetInfo {
   height?: number
   /** Luminância relativa (0 a 1), percentis 5 e 95. */
   luma?: { p5: number; p95: number }
+  /** WebP com mais de um quadro. `<sha256>.blur0.webp` é o quadro parado. */
+  animated?: boolean
 }
 
 /** Chave: sha256, sem o prefixo `asset:`. */

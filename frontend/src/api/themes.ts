@@ -289,6 +289,7 @@ export function parseThemeAssetInfo(value: unknown): ThemeAssetInfo {
       info.luma = { p5: luma.p5, p95: luma.p95 }
     }
   }
+  if (data.animated === true) info.animated = true
   return info
 }
 

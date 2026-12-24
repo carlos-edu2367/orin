@@ -84,7 +84,10 @@ _THEME_FORMAT_GUIDE = (
     "frames/textures accept `asset:<64-hex>`). "
     "Optional `images` slots: backgrounds (`app-background`, `chat-background`, `sidebar-background`, `home-hero` with `image`, `fit`, `position`, `opacity`, `blur`, `veil`), "
     "figures (`mascot`, `assistant-avatar`, `empty-state` with `image`, `opacity`), "
-    "stickers (`sticker-top-right`, `sticker-bottom-right` with `image`, `opacity`, `maxSize`). "
+    "stickers (`sticker-top-right`, `sticker-bottom-right` with `image`, `opacity`, `maxSize`, `motion`). "
+    "`motion` animates a sticker forever: `{preset: 'float'|'sway'|'bounce'|'spin'|'pulse'|'wiggle', intensity: 0.25..2}` or, for a custom animation, "
+    "`{steps: [{at: 0..100, x, y (% of its size), rotate (deg), scale, scaleX, scaleY, opacity, easing}]}` (2..24 steps, repeat the first at 100 for a seamless loop); "
+    "both accept `duration` (1..60 s), `delay`, `easing`, `alternate`, `origin: {x, y}` (% of the image). Animated GIF/WebP work in any slot. "
     "Optional `layout`, `typography` (`ui`/`code`: orin|system|rounded|serif|mono|pixel|handwritten), and `terminal`. "
     "Copyright: for copyrighted characters/franchises, create original style-inspired art (e.g. via GenerateImage) instead of copying protected works; user-supplied images are the user's responsibility."
 )

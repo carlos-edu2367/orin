@@ -19,9 +19,12 @@
  *    - `--orin-image-<posição>`:          `url("<url>")`
  *    - `--orin-image-<posição>-opacity`:  número em `[0, 1]`
  *    - `--orin-image-<posição>-max`:      `<maxSize>px` (faixa `[40, 480]`)
+ *    - `--orin-image-<posição>-motion`:   valor de `animation` (ver `motion.ts`), só com movimento
+ *    - `--orin-image-<posição>-origin`:   `transform-origin`, só com movimento
  */
 import { blendOver, formatRgba, parseCssColor, type Rgb } from './color'
 import { assertSafeObject, clampFiniteNumber, formatNumber, ThemeCompileError } from './errors'
+import { compileStickerMotion } from './motion'
 import type {
   ThemeAssets,
   ThemeBackgroundSlot,
@@ -29,6 +32,7 @@ import type {
   ThemeColor,
   ThemeFigureSlot,
   ThemeImages,
+  ThemeStickerSlot,
 } from './types'
 
 export const BACKGROUND_SLOTS: ReadonlySet<ThemeBackgroundSlot> = new Set([
@@ -67,13 +71,15 @@ const ALLOWED_BG_KEYS: ReadonlySet<string> = new Set([
   'veil',
 ])
 const ALLOWED_FIGURE_KEYS: ReadonlySet<string> = new Set(['image', 'opacity'])
-const ALLOWED_STICKER_KEYS: ReadonlySet<string> = new Set(['image', 'opacity', 'maxSize'])
+const ALLOWED_STICKER_KEYS: ReadonlySet<string> = new Set(['image', 'opacity', 'maxSize', 'motion'])
 
 export interface ImageCompileContext {
   readonly assets: ThemeAssets
   readonly resolveAssetUrl: (assetRef: string, expectedKind: 'image' | 'font', path: string, blur?: ThemeBlur) => string
   readonly resolveColor: (color: ThemeColor, path: string) => string
   readonly backdrop: Rgb
+  /** Recebe os `@keyframes` dos adesivos com movimento. */
+  readonly keyframes: string[]
 }
 
 export function compileImages(
@@ -192,6 +198,17 @@ export function compileImages(
     if (isSticker && cfg.maxSize !== undefined) {
       const maxSize = clampFiniteNumber(cfg.maxSize, 40, 480, `${slotPath}.maxSize`, true)
       vars[`--orin-image-${slot}-max`] = `${maxSize}px`
+    }
+    if (isSticker && cfg.motion !== undefined) {
+      const motion = compileStickerMotion(
+        cfg.motion,
+        slot as ThemeStickerSlot,
+        ctx.assets[cfg.image.slice('asset:'.length)],
+        `${slotPath}.motion`,
+      )
+      vars[`--orin-image-${slot}-motion`] = motion.animation
+      vars[`--orin-image-${slot}-origin`] = motion.origin
+      ctx.keyframes.push(motion.keyframes)
     }
   }
 

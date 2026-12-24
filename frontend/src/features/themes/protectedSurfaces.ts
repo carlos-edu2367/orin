@@ -821,6 +821,7 @@ export function getAllImageResetCssVars(): readonly string[] {
     for (const suffix of IMAGE_SLOT_SUFFIXES) {
       vars.push(`--orin-image-${slot}${suffix}`)
     }
+    if (slot.startsWith('sticker-')) vars.push(`--orin-image-${slot}-motion`, `--orin-image-${slot}-origin`)
   }
   return vars
 }

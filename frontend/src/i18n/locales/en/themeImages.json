@@ -1,6 +1,6 @@
 {
   "title": "Theme images",
-  "intro": "Upload PNG, WebP or JPG (up to 10 MB). Automatic veil keeps text legible.",
+  "intro": "Upload PNG, WebP, JPG or GIF (up to 10 MB); WebP and GIF can be animated. Automatic veil keeps text legible.",
   "groups": {
     "backgrounds": "Backgrounds",
     "figures": "Figures",
@@ -85,6 +85,47 @@
     "veilStrength": "Veil strength",
     "maxSize": "Maximum size (px)"
   },
+  "motion": {
+    "title": "Motion",
+    "modes": {
+      "none": "Still",
+      "float": "Float",
+      "sway": "Sway",
+      "bounce": "Bounce",
+      "spin": "Spin",
+      "pulse": "Pulse",
+      "wiggle": "Wiggle",
+      "custom": "Custom"
+    },
+    "duration": "Cycle length",
+    "intensity": "Intensity",
+    "originX": "Pivot X",
+    "originY": "Pivot Y",
+    "easing": "Pace",
+    "easings": {
+      "linear": "Constant",
+      "ease": "Natural",
+      "ease-in": "Speeds up",
+      "ease-out": "Slows down",
+      "ease-in-out": "Smooth ends"
+    },
+    "alternate": "Go back and forth instead of restarting",
+    "steps": "Keyframes",
+    "stepAt": "Keyframe at {{at}}%",
+    "addStep": "Add",
+    "removeStep": "Remove",
+    "at": "Moment",
+    "fields": {
+      "x": "Move sideways",
+      "y": "Move up or down",
+      "rotate": "Rotate",
+      "scale": "Size",
+      "scaleX": "Stretch width",
+      "scaleY": "Stretch height",
+      "opacity": "Opacity"
+    },
+    "loopHint": "Keep the first and last keyframes equal so the loop does not jump."
+  },
   "veil": {
     "ok": "Contrast looks good ({{ratio}}:1)",
     "low": "Low contrast ({{ratio}}:1; minimum 4.5:1)",
@@ -93,9 +134,10 @@
   "errors": {
     "empty": "The selected file is empty.",
     "tooLarge": "Image exceeds the 10 MB limit.",
-    "svgUnsupported": "SVG files are not supported. Upload PNG, WebP or JPG.",
-    "animatedUnsupported": "Animated images are not supported. Upload a static image.",
-    "invalidFormat": "Unsupported format. Upload a valid PNG, WebP or JPG image.",
+    "svgUnsupported": "SVG files are not supported. Upload PNG, WebP, JPG or GIF.",
+    "animatedUnsupported": "Animated PNG is not supported. Upload the animation as WebP or GIF.",
+    "animationTooLong": "The animation is too long for its size. The limit is 600 frames and 300 megapixels in total: reduce its resolution or duration.",
+    "invalidFormat": "Unsupported format. Upload a valid PNG, WebP, JPG or GIF image.",
     "dimensionsTooLarge": "Image exceeds the 4096 × 4096 pixel limit.",
     "limitReached": "Theme asset limit reached (maximum 48 files or 36 MB total).",
     "uploadFailed": "Could not upload the image. Please try again."

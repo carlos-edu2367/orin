@@ -281,3 +281,117 @@
   background: var(--orin-surface-1);
   cursor: pointer;
 }
+
+.theme-images__motion {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: var(--orin-border-w) solid var(--orin-border-subtle);
+}
+
+.theme-images__exact {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.theme-images__number {
+  width: 56px;
+  padding: 1px 4px;
+  border-radius: var(--orin-r-6);
+  border: var(--orin-border-w) solid var(--orin-border);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-primary);
+  font-family: var(--orin-font-mono);
+  font-size: 0.74rem;
+  text-align: right;
+  appearance: textfield;
+}
+
+.theme-images__number::-webkit-inner-spin-button {
+  display: none;
+}
+
+.theme-images__stage {
+  display: grid;
+  place-items: center;
+  height: 150px;
+  overflow: hidden;
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-bg);
+}
+
+/* Same variables as the sticker in the app, which the draft being edited already updates. */
+.theme-images__stage-art {
+  width: 104px;
+  height: 104px;
+  background-size: contain;
+  background-repeat: no-repeat;
+}
+
+.theme-images__stage-art--sticker-top-right {
+  background-image: var(--orin-image-sticker-top-right, none);
+  background-position: top right;
+  opacity: var(--orin-image-sticker-top-right-opacity, 1);
+  transform-origin: var(--orin-image-sticker-top-right-origin, 50% 50%);
+  animation: var(--orin-image-sticker-top-right-motion, none);
+}
+
+.theme-images__stage-art--sticker-bottom-right {
+  background-image: var(--orin-image-sticker-bottom-right, none);
+  background-position: bottom right;
+  opacity: var(--orin-image-sticker-bottom-right-opacity, 1);
+  transform-origin: var(--orin-image-sticker-bottom-right-origin, 50% 50%);
+  animation: var(--orin-image-sticker-bottom-right-motion, none);
+}
+
+.theme-images__check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--orin-text-secondary);
+}
+
+.theme-images__check input {
+  accent-color: var(--orin-accent);
+}
+
+.theme-images__steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px;
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-surface-2);
+}
+
+.theme-images__step-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.theme-images__step {
+  min-height: 28px;
+  padding: 2px 10px;
+  font-size: 0.76rem;
+}
+
+.theme-images__step[aria-pressed="true"] {
+  border-color: var(--orin-accent);
+  background: var(--orin-accent-bg);
+  color: var(--orin-text-primary);
+}
+
+.theme-images__hint {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: var(--orin-text-muted);
+}

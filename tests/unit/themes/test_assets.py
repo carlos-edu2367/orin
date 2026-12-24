@@ -10,13 +10,16 @@ from pathlib import Path
 import pytest
 from PIL import Image, PngImagePlugin
 
+import agentos.themes.assets as theme_assets
 from agentos.themes.assets import (
     BLUR_RADII,
     MAX_FONT_BYTES,
     MAX_IMAGE_BYTES,
+    STILL_FRAME,
     get_or_create_blurred_image,
     measure_luminance,
     normalize_image,
+    render_blurred_image_bytes,
     validate_font_woff2,
 )
 from agentos.themes.models import ThemeAssetError
@@ -132,14 +135,100 @@ def test_rejects_svg_even_renamed_as_png() -> None:
         normalize_image(svg)
 
 
-def test_rejects_animated_webp_and_apng() -> None:
+def _animation(fmt: str, colors: list[tuple[int, int, int]], size: tuple[int, int] = (16, 16), **save: object) -> bytes:
+    frames = [Image.new("RGB", size, color) for color in colors]
+    buf = io.BytesIO()
+    frames[0].save(buf, format=fmt, save_all=True, append_images=frames[1:], **save)
+    return buf.getvalue()
+
+
+def _frames(data: bytes) -> list[tuple[tuple[int, int, int], int]]:
+    out = []
+    with Image.open(io.BytesIO(data)) as img:
+        for index in range(img.n_frames):
+            img.seek(index)
+            img.load()
+            out.append((img.convert("RGB").getpixel((8, 8)), int(img.info["duration"])))
+    return out
+
+
+def test_animated_webp_keeps_its_frames_and_loses_its_metadata() -> None:
+    raw = _animation(
+        "WEBP", [(255, 0, 0), (0, 0, 255)], duration=[80, 160], loop=0, lossless=True,
+        exif=b"Exif\x00\x00segredo-gps", xmp=b"<xmp>autor</xmp>",
+    )
+    assert b"segredo-gps" in raw
+
+    asset = normalize_image(raw)
+
+    assert (asset.ext, asset.animated, asset.width, asset.height) == ("webp", True, 16, 16)
+    assert asset.to_metadata_dict()["animated"] is True
+    assert b"segredo-gps" not in asset.data and b"autor" not in asset.data
+    assert _frames(asset.data) == [((255, 0, 0), 80), ((0, 0, 255), 160)]
+    # Exporting and importing the theme must give the same file.
+    assert normalize_image(asset.data).sha256 == asset.sha256
+
+
+def test_animated_gif_becomes_animated_webp_with_the_speed_browsers_show() -> None:
+    raw = _animation("GIF", [(255, 0, 0), (0, 255, 0), (0, 0, 255)], duration=[50, 10, 120], loop=0)
+
+    asset = normalize_image(raw)
+
+    assert (asset.ext, asset.animated) == ("webp", True)
+    assert _frames(asset.data) == [((255, 0, 0), 50), ((0, 255, 0), 100), ((0, 0, 255), 120)]
+    with Image.open(io.BytesIO(asset.data)) as img:
+        assert img.info["loop"] == 0
+    assert normalize_image(asset.data).sha256 == asset.sha256
+
+
+def test_still_gif_is_a_normal_image() -> None:
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), (10, 200, 30)).save(buf, format="GIF")
+
+    asset = normalize_image(buf.getvalue())
+
+    assert asset.animated is False
+    assert "animated" not in asset.to_metadata_dict()
+
+
+def test_animation_luminance_covers_every_part_of_it() -> None:
+    asset = normalize_image(_animation("GIF", [(0, 0, 0), (255, 255, 255)], duration=100))
+
+    assert asset.luma is not None
+    assert asset.luma["p5"] < 0.01 and asset.luma["p95"] > 0.99
+
+
+def test_still_frame_and_blur_of_an_animation_do_not_move() -> None:
+    asset = normalize_image(_animation("GIF", [(255, 0, 0), (0, 0, 255)], duration=100))
+
+    for radius in (STILL_FRAME, 8):
+        with Image.open(io.BytesIO(render_blurred_image_bytes(asset.data, radius))) as img:
+            red, _green, blue = img.convert("RGB").getpixel((8, 8))
+            assert getattr(img, "n_frames", 1) == 1
+            assert red > 200 and blue < 60
+
+
+def test_animation_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = _animation("GIF", [(255, 0, 0), (0, 255, 0), (0, 0, 255)], duration=100)
+    monkeypatch.setattr(theme_assets, "MAX_ANIMATION_FRAMES", 2)
+    with pytest.raises(ThemeAssetError, match="too many frames"):
+        normalize_image(raw)
+
+    monkeypatch.setattr(theme_assets, "MAX_ANIMATION_FRAMES", 600)
+    monkeypatch.setattr(theme_assets, "MAX_ANIMATION_PIXELS", 16 * 16 * 3 - 1)
+    with pytest.raises(ThemeAssetError, match="across all frames"):
+        normalize_image(raw)
+
+
+def test_truncated_animation_is_refused() -> None:
+    raw = _animation("WEBP", [(255, 0, 0), (0, 255, 0)], duration=100, lossless=True)
+    with pytest.raises(ThemeAssetError):
+        normalize_image(raw[:-20])
+
+
+def test_rejects_apng() -> None:
     f1 = Image.new("RGBA", (16, 16), (255, 0, 0, 255))
     f2 = Image.new("RGBA", (16, 16), (0, 255, 0, 255))
-
-    webp_buf = io.BytesIO()
-    f1.save(webp_buf, format="WEBP", save_all=True, append_images=[f2], duration=100)
-    with pytest.raises(ThemeAssetError):
-        normalize_image(webp_buf.getvalue())
 
     apng_buf = io.BytesIO()
     f1.save(apng_buf, format="PNG", save_all=True, append_images=[f2], duration=100)
@@ -229,7 +318,7 @@ def test_precomputed_blur_generation_and_caching(tmp_path: Path) -> None:
     with pytest.raises(ThemeAssetError):
         get_or_create_blurred_image(assets_dir, norm.sha256, 5)
     with pytest.raises(ThemeAssetError):
-        get_or_create_blurred_image(assets_dir, norm.sha256, 0)
+        get_or_create_blurred_image(assets_dir, norm.sha256, -1)
 
 
 def test_woff2_font_validation() -> None:

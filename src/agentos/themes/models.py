@@ -427,7 +427,22 @@ def _check_extra_semantics(theme: Mapping[str, Any], problems: list[dict[str, st
                         }
                     )
 
-    # 3. Asset reference consistency: font limit & disjoint font/image hashes
+    # 3. Sticker motion: a ready-made preset or free keyframes, in order
+    images = theme.get("images")
+    for slot in ("sticker-top-right", "sticker-bottom-right"):
+        sticker = images.get(slot) if isinstance(images, Mapping) else None
+        motion = sticker.get("motion") if isinstance(sticker, Mapping) else None
+        if not isinstance(motion, Mapping) or len(problems) >= MAX_VALIDATION_PROBLEMS:
+            continue
+        motion_path = f"images.{slot}.motion"
+        if ("preset" in motion) == ("steps" in motion):
+            problems.append({"path": motion_path, "message": "Motion needs either 'preset' or 'steps', not both"})
+        steps = motion.get("steps")
+        moments = [step.get("at") for step in steps if isinstance(step, Mapping)] if isinstance(steps, list) else []
+        if all(isinstance(at, (int, float)) for at in moments) and any(b <= a for a, b in zip(moments, moments[1:], strict=False)):
+            problems.append({"path": f"{motion_path}.steps", "message": "Motion steps must have increasing 'at' values"})
+
+    # 4. Asset reference consistency: font limit & disjoint font/image hashes
     refs = collect_asset_refs(theme)
     if len(refs.fonts) > MAX_FONTS_PER_THEME and len(problems) < MAX_VALIDATION_PROBLEMS:
         problems.append(

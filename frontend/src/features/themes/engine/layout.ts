@@ -110,6 +110,9 @@ export function extractShellGeometryCss(generalCompiledCss: string | null): stri
 
   const rootShellVars: string[] = []
   const containerShellVars: string[] = []
+  // An animated frame has a still version for reduced motion (`compileStillImagesBlock`), which the shell keeps too.
+  const stillShellVars: string[] = []
+  const stillCss = generalCompiledCss.split('[data-reduce-motion="true"] {')[1]?.split('}')[0] ?? ''
   const seenRoot = new Set<string>()
   const seenContainer = new Set<string>()
   CSS_VAR_DECL_RE.lastIndex = 0
@@ -155,6 +158,8 @@ export function extractShellGeometryCss(generalCompiledCss: string | null): stri
       if (!seenRoot.has(target)) {
         seenRoot.add(target)
         rootShellVars.push(`  ${target}: ${value};`)
+        const still = stillCss.split(`${name}:`)[1]?.split(';')[0]
+        if (still) stillShellVars.push(`${target}:${still};`)
       }
     }
   }
@@ -170,6 +175,14 @@ export function extractShellGeometryCss(generalCompiledCss: string | null): stri
   }
   if (rootShellVars.length > 0) {
     parts.push(`html[data-shell-lock="custom"] {\n${rootShellVars.join('\n')}\n}`)
+  }
+  if (stillShellVars.length > 0) {
+    const body = stillShellVars.join('')
+    parts.push(
+      `html[data-shell-lock="custom"][data-reduce-motion="true"] {${body}}
+` +
+        `@media (prefers-reduced-motion: reduce) { html[data-shell-lock="custom"] {${body}} }`,
+    )
   }
   if (containerShellVars.length > 0) {
     parts.push(

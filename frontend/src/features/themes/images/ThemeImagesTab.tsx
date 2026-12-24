@@ -21,6 +21,7 @@ import type {
   ThemeVariantName,
 } from '../engine/types'
 import type { ThemeImageSlot } from '../protectedSurfaces'
+import { StickerMotionControls } from './StickerMotionControls'
 import {
   IMAGE_BLUR_OPTIONS,
   IMAGE_FIT_OPTIONS,
@@ -424,7 +425,7 @@ export function ThemeImagesTab({
                     fileInputsRef.current[slot] = node
                   }}
                   type="file"
-                  accept="image/png,image/webp,image/jpeg"
+                  accept="image/png,image/webp,image/jpeg,image/gif"
                   className="theme-images__file-input"
                   data-testid={`image-upload-input-${slot}`}
                   aria-label={`${t('themeImages.actions.upload')} — ${slotLabel}`}
@@ -801,6 +802,22 @@ export function ThemeImagesTab({
                                 }}
                               />
                             </label>
+                          ) : null}
+                          {isStickerSlot(slot) ? (
+                            <StickerMotionControls
+                              slot={slot}
+                              motion={figEntry.motion}
+                              onChange={(motion, group) => updateFigure(
+                                slot,
+                                (prev) => {
+                                  const next = { ...prev }
+                                  if (motion) next.motion = motion
+                                  else delete next.motion
+                                  return next
+                                },
+                                group,
+                              )}
+                            />
                           ) : null}
                         </>
                       ) : null}

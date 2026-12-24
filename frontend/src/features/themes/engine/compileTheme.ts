@@ -134,7 +134,7 @@ export interface CompiledTheme {
 const MAX_CSS_BYTES = 65536
 const THEME_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/
 const ASSET_REF_RE = /^asset:([0-9a-f]{64})$/
-const ASSET_NAME_RE = /^[0-9a-f]{64}(?:\.blur(?:4|8|12|16|24|32|40))?\.(?:png|webp|jpg|jpeg|woff2)$/
+const ASSET_NAME_RE = /^[0-9a-f]{64}(?:\.blur(?:0|4|8|12|16|24|32|40))?\.(?:png|webp|jpg|jpeg|woff2)$/
 const SAFE_URL_RE = /^[a-zA-Z0-9._~:/?#[\]@!$&*+,;=%-]+$/
 const UNSAFE_URL_CHARS_RE = /["'()\\<>{};\r\n\t\s]/
 
@@ -267,6 +267,7 @@ function validateSafeUrl(url: string, path: string): string {
 function createAssetUrlResolver(
   assets: ThemeAssets,
   assetUrl: (name: string) => string,
+  stillUrls: Map<string, string>,
 ): (assetRef: string, expectedKind: 'image' | 'font', path: string, blur?: ThemeBlur) => string {
   assertSafeObject(assets, 'options.assets')
   return (assetRef, expectedKind, path, blur = 0) => {
@@ -293,8 +294,11 @@ function createAssetUrlResolver(
     if (typeof fileName !== 'string' || !ASSET_NAME_RE.test(fileName)) {
       throw new ThemeCompileError('invalid_asset_name', `Nome de asset inválido: "${String(fileName)}"`, path)
     }
-    const rawUrl = assetUrl(fileName)
-    return validateSafeUrl(rawUrl, path)
+    const url = validateSafeUrl(assetUrl(fileName), path)
+    if (info.animated === true && blur === 0) {
+      stillUrls.set(url, validateSafeUrl(assetUrl(`${sha}.blur0.webp`), path))
+    }
+    return url
   }
 }
 
@@ -1216,6 +1220,27 @@ function compileProtectedBlock(
   return `[data-custom-theme] [data-orin-protected][data-orin-protected][data-theme] {${declarations}}`
 }
 
+/**
+ * A sticker stops moving. CSS cannot stop an animated image, so the same variables point at its still first frame when the person reduces
+ * motion, in Orin's settings or in the system. A theme never overrides that choice.
+ */
+function compileStillImagesBlock(vars: Record<string, string>, stillUrls: ReadonlyMap<string, string>): string {
+  const declarations: string[] = []
+  for (const name of Object.keys(vars).sort()) {
+    if (name.endsWith('-motion')) {
+      declarations.push(`${name}:none;`)
+      continue
+    }
+    let value = vars[name]
+    for (const [animated, still] of stillUrls) value = value.split(`url("${animated}")`).join(`url("${still}")`)
+    if (value !== vars[name]) declarations.push(`${name}:${value};`)
+  }
+  if (declarations.length === 0) return ''
+  const selector = 'html[data-custom-theme][data-custom-theme][data-custom-theme]'
+  const body = declarations.join('')
+  return `${selector}[data-reduce-motion="true"] {${body}}\n@media (prefers-reduced-motion: reduce) { ${selector} {${body}} }`
+}
+
 export function compileTheme(
   theme: ThemeDocument,
   variant: ThemeVariantName,
@@ -1258,7 +1283,8 @@ export function compileTheme(
     throw new ThemeCompileError('missing_variant', `Variante "${variant}" não existe no tema`, `theme.variants.${variant}`)
   }
 
-  const resolveAssetUrl = createAssetUrlResolver(options.assets, options.assetUrl)
+  const stillUrls = new Map<string, string>()
+  const resolveAssetUrl = createAssetUrlResolver(options.assets, options.assetUrl, stillUrls)
   const warnings: ThemeCompileWarning[] = []
 
   // 1. Deriva tokens da variante
@@ -1397,7 +1423,9 @@ export function compileTheme(
   compileParts(partsToCompile, tokens, pageBg, globalBorderWidth, resolveAssetUrl, vars, warnings)
 
   // Imagens (ponto de extensão 3D)
+  const keyframes: string[] = []
   const imageVars = compileImages(theme.images, {
+    keyframes,
     assets: options.assets,
     resolveAssetUrl,
     resolveColor: (color, path) => resolveColorValue(color, tokens, path).css,
@@ -1410,7 +1438,8 @@ export function compileTheme(
   const declarations = sortedNames.map((name) => `  ${name}: ${vars[name]};`).join('\n')
   const htmlBlock = `html[data-custom-theme][data-custom-theme][data-custom-theme] {\n${declarations}\n}`
   const protectedBlock = compileProtectedBlock(variant, rawVariant, vars, protectedFontVars)
-  const css = `${[...fontFaces, protectedBlock, htmlBlock].filter(Boolean).join('\n\n')}\n`
+  const stillBlock = compileStillImagesBlock(vars, stillUrls)
+  const css = `${[...fontFaces, protectedBlock, htmlBlock, ...keyframes, stillBlock].filter(Boolean).join('\n\n')}\n`
 
   const byteLength = new TextEncoder().encode(css).byteLength
   if (byteLength > MAX_CSS_BYTES) {

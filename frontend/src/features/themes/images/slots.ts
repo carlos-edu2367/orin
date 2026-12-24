@@ -43,16 +43,17 @@ export const STICKER_MIN_SIZE = 40
 export const STICKER_MAX_SIZE = 480
 export const STICKER_DEFAULT_SIZE = 180
 
-const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/webp', 'image/jpeg', 'image/jpg'])
-const ALLOWED_EXTENSIONS_RE = /\.(?:png|webp|jpe?g)$/i
+const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/webp', 'image/jpeg', 'image/jpg', 'image/gif'])
+const ALLOWED_EXTENSIONS_RE = /\.(?:png|webp|jpe?g|gif)$/i
 const SVG_RE = /\.svgz?$/i
-const ANIMATED_EXT_RE = /\.(?:gif|apng)$/i
+const APNG_EXT_RE = /\.apng$/i
 
 export type ImageUploadErrorCode =
   | 'empty'
   | 'tooLarge'
   | 'svgUnsupported'
   | 'animatedUnsupported'
+  | 'animationTooLong'
   | 'invalidFormat'
   | 'dimensionsTooLarge'
   | 'limitReached'
@@ -97,7 +98,7 @@ export function validateImageFile(file: File): ImageUploadErrorCode | null {
   if (mime === 'image/svg+xml' || SVG_RE.test(name)) {
     return 'svgUnsupported'
   }
-  if (mime === 'image/gif' || mime === 'image/apng' || ANIMATED_EXT_RE.test(name)) {
+  if (mime === 'image/apng' || APNG_EXT_RE.test(name)) {
     return 'animatedUnsupported'
   }
   if (mime && !ALLOWED_MIME_TYPES.has(mime)) {
@@ -129,7 +130,10 @@ export function classifyUploadError(err: unknown): ImageUploadErrorCode {
     if (msg.includes('svg')) {
       return 'svgUnsupported'
     }
-    if (msg.includes('animated') || msg.includes('frames')) {
+    if (msg.includes('across all frames') || msg.includes('too many frames')) {
+      return 'animationTooLong'
+    }
+    if (msg.includes('animated')) {
       return 'animatedUnsupported'
     }
     if (msg.includes('dimension') || msg.includes('4096') || msg.includes('pixel')) {

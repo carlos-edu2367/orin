@@ -1,9 +1,11 @@
 """Image normalization, luminance analysis, precomputed blur and WOFF2 font validation.
 
 Deterministic image reencoding policy:
-- Accepted input formats (by Pillow magic/format, never by filename): PNG, WebP, JPEG.
-- Animated images (APNG, animated WebP), SVG, decompression bombs, files > 10 MB or
-  dimensions > 4096 px per side are rejected.
+- Accepted input formats (by Pillow magic/format, never by filename): PNG, WebP, JPEG, GIF.
+- APNG, SVG, decompression bombs, files > 10 MB or dimensions > 4096 px per side are rejected.
+- Animated WebP keeps its frames as they are, only without metadata. Animated GIF becomes animated WebP,
+  so the theme package and the served names stay `<sha256>.webp`. Frames and decoded pixels are capped.
+  `blur0` is the still first frame, shown when the person reduces motion; blurred versions are still too.
 - EXIF orientation is applied before encoding and all metadata (EXIF, XMP, ICC, text chunks)
   is stripped.
 - Output format rule:
@@ -41,6 +43,14 @@ MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_IMAGE_DIMENSION = 4096
 MAX_IMAGE_PIXELS = MAX_IMAGE_DIMENSION * MAX_IMAGE_DIMENSION  # 16,777,216 px
 MAX_TOTAL_IMAGE_PIXELS = 200_000_000  # 200 megapixels cap across referenced images per theme
+# An animation is decoded, and a GIF encoded, frame by frame: about 0.035 s per megapixel (measured), so 10 s here.
+MAX_ANIMATION_FRAMES = 600
+MAX_ANIMATION_PIXELS = 300_000_000
+MAX_IMPORT_ANIMATION_PIXELS = 4 * MAX_ANIMATION_PIXELS
+# Browsers play a frame of up to 10 ms at 100 ms; the converted file keeps the speed people saw in the GIF.
+GIF_MIN_FRAME_MS = 10
+GIF_DEFAULT_FRAME_MS = 100
+LUMA_SAMPLE_FRAMES = 8
 PIXEL_ART_PNG_MAX_SIDE = 512
 PIXEL_ART_MAX_COLORS = 256
 
@@ -50,11 +60,16 @@ WOFF2_SIGNATURE = b"wOF2"
 WOFF2_VALID_FLAVORS = frozenset({0x00010000, 0x4F54544F, 0x74727565, 0x74746366})
 
 BLUR_RADII: tuple[int, ...] = (4, 8, 12, 16, 24, 32, 40)
-ALLOWED_IMAGE_FORMATS = frozenset({"PNG", "WEBP", "JPEG"})
+# Radius of the derived name that serves the still first frame of an animated image.
+STILL_FRAME = 0
+ALLOWED_IMAGE_FORMATS = frozenset({"PNG", "WEBP", "JPEG", "GIF"})
+ANIMATED_FORMATS = frozenset({"WEBP", "GIF"})
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _CLEAN_PNG_CHUNKS = frozenset({b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS"})
 _CLEAN_WEBP_CHUNKS = frozenset({b"VP8 ", b"VP8L", b"VP8X", b"ALPH"})
+_WEBP_FRAME_CHUNKS = frozenset({b"VP8 ", b"VP8L", b"ALPH"})
+_ANMF_HEADER_SIZE = 16
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 ASSET_MEDIA_TYPES: dict[str, str] = {
@@ -76,6 +91,7 @@ class NormalizedAsset:
     width: int | None = None
     height: int | None = None
     luma: dict[str, float] | None = None
+    animated: bool = False
 
     @property
     def name(self) -> str:
@@ -91,6 +107,8 @@ class NormalizedAsset:
             payload["width"] = self.width
             payload["height"] = self.height
             payload["luma"] = dict(self.luma or {"p5": 0.0, "p95": 0.0})
+            if self.animated:
+                payload["animated"] = True
         return payload
 
 
@@ -171,6 +189,110 @@ def _is_clean_webp(raw: bytes) -> bool:
     return seen_image_chunk and pos == total
 
 
+def _webp_chunks(raw: bytes, start: int, end: int) -> list[tuple[bytes, bytes]]:
+    chunks: list[tuple[bytes, bytes]] = []
+    pos = start
+    while pos + 8 <= end:
+        size = struct.unpack_from("<I", raw, pos + 4)[0]
+        data_end = pos + 8 + size
+        if data_end > end:
+            raise ThemeAssetError("Animated WebP is truncated")
+        chunks.append((raw[pos : pos + 4], raw[pos + 8 : data_end]))
+        pos = data_end + (size & 1)
+    return chunks
+
+
+def _webp_chunk(fourcc: bytes, data: bytes) -> bytes:
+    return fourcc + struct.pack("<I", len(data)) + data + (b"\x00" if len(data) & 1 else b"")
+
+
+def _clean_animated_webp(raw: bytes) -> bytes:
+    """Rebuild the container with only the animation in it. Frames are copied, so a clean file keeps its hash."""
+    if len(raw) < 12 or raw[:4] != b"RIFF" or raw[8:12] != b"WEBP":
+        raise ThemeAssetError("Image is not a valid animated WebP")
+    end = min(len(raw), 8 + struct.unpack_from("<I", raw, 4)[0])
+    body = b""
+    for fourcc, data in _webp_chunks(raw, 12, end):
+        if fourcc == b"VP8X" and len(data) >= 10:
+            # Alpha (bit 4) and animation (bit 1) stay; ICC, EXIF and XMP go with their chunks.
+            body += _webp_chunk(fourcc, bytes([data[0] & 0b0001_0010]) + data[1:10])
+        elif fourcc == b"ANIM":
+            body += _webp_chunk(fourcc, data[:6])
+        elif fourcc == b"ANMF" and len(data) > _ANMF_HEADER_SIZE:
+            frame = b"".join(
+                _webp_chunk(name, content)
+                for name, content in _webp_chunks(data, _ANMF_HEADER_SIZE, len(data))
+                if name in _WEBP_FRAME_CHUNKS
+            )
+            body += _webp_chunk(fourcc, data[:_ANMF_HEADER_SIZE] + frame)
+    return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WEBP" + body
+
+
+def _measure_animation_luminance(img: Image.Image) -> dict[str, float]:
+    """The darkest and lightest the animation gets, over frames spread along it: the veil must work for all of them."""
+    count = int(getattr(img, "n_frames", 1))
+    step = max(1, -(-count // LUMA_SAMPLE_FRAMES))
+    samples = []
+    for index in range(0, count, step):
+        img.seek(index)
+        samples.append(measure_luminance(img))
+    return {"p5": min(s["p5"] for s in samples), "p95": max(s["p95"] for s in samples)}
+
+
+def _normalize_animation(img: Image.Image, raw_bytes: bytes) -> NormalizedAsset:
+    """Store an animated WebP without metadata, or a GIF converted to animated WebP."""
+    from PIL import Image
+
+    width, height = img.size
+    count = int(getattr(img, "n_frames", 1))
+    if count > MAX_ANIMATION_FRAMES:
+        raise ThemeAssetError(f"Animation has too many frames ({count}); the limit is {MAX_ANIMATION_FRAMES} frames")
+    if width * height * count > MAX_ANIMATION_PIXELS:
+        raise ThemeAssetError(
+            f"Animation is too long for its size ({width}x{height}, {count} frames); "
+            f"the limit is {MAX_ANIMATION_PIXELS // 1_000_000} megapixels across all frames"
+        )
+
+    durations: list[int] = []
+    for index in range(count):
+        img.seek(index)
+        img.load()  # full decode: a truncated or corrupt frame fails here
+        duration = int(img.info.get("duration", 0) or 0)
+        durations.append(duration if duration > GIF_MIN_FRAME_MS else GIF_DEFAULT_FRAME_MS)
+
+    if (img.format or "").upper() == "WEBP":
+        encoded = _clean_animated_webp(raw_bytes)
+    else:
+        # A GIF without a loop count plays once; "loop" is how many times it repeats after that (0 = forever).
+        repeats = img.info.get("loop")
+        loop = 1 if repeats is None else (0 if repeats == 0 else int(repeats) + 1)
+        small = max(width, height) <= PIXEL_ART_PNG_MAX_SIDE
+        img.seek(0)
+        buf = io.BytesIO()
+        img.save(
+            buf, format="WEBP", save_all=True, duration=durations, loop=min(loop, 65_535),
+            lossless=small, quality=20 if small else 80, method=0, exif=b"", icc_profile=b"", xmp=b"",
+        )
+        encoded = _clean_animated_webp(buf.getvalue())
+    if len(encoded) > MAX_IMAGE_BYTES:
+        raise ThemeAssetError(f"Encoded image exceeds {MAX_IMAGE_BYTES} bytes limit")
+
+    with Image.open(io.BytesIO(encoded)) as stored:
+        animated = int(getattr(stored, "n_frames", 1)) > 1
+        luma = _measure_animation_luminance(stored)
+    return NormalizedAsset(
+        data=encoded,
+        sha256=hashlib.sha256(encoded).hexdigest(),
+        ext="webp",
+        kind="image",
+        bytes=len(encoded),
+        width=width,
+        height=height,
+        luma=luma,
+        animated=animated,
+    )
+
+
 def _should_keep_png(source_format: str, width: int, height: int) -> bool:
     return source_format == "PNG" and max(width, height) <= PIXEL_ART_PNG_MAX_SIDE
 
@@ -247,7 +369,7 @@ def peek_image_dimensions(raw_bytes: bytes) -> tuple[int, int]:
             with Image.open(io.BytesIO(raw_bytes)) as img:
                 fmt = (img.format or "").upper()
                 if fmt not in ALLOWED_IMAGE_FORMATS:
-                    raise ThemeAssetError("Image must be a valid PNG, WebP or JPEG")
+                    raise ThemeAssetError("Image must be a valid PNG, WebP, JPEG or GIF")
                 width, height = img.size
                 if (
                     width < 1
@@ -265,11 +387,24 @@ def peek_image_dimensions(raw_bytes: bytes) -> tuple[int, int]:
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise ThemeAssetError("Image rejected as decompression bomb") from exc
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError) as exc:
-        raise ThemeAssetError("Image is not a valid PNG, WebP or JPEG") from exc
+        raise ThemeAssetError("Image is not a valid PNG, WebP, JPEG or GIF") from exc
+
+
+def peek_animation_pixels(raw_bytes: bytes) -> int:
+    """Pixels across every frame of an animated image, or 0 for a still one. Reads structure, not pixels."""
+    from PIL import Image
+
+    peek_image_dimensions(raw_bytes)
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            count = int(getattr(img, "n_frames", 1))
+            return img.size[0] * img.size[1] * count if count > 1 else 0
+    except (OSError, ValueError, SyntaxError, EOFError) as exc:
+        raise ThemeAssetError("Image is not a valid PNG, WebP, JPEG or GIF") from exc
 
 
 def normalize_image(raw_bytes: bytes) -> NormalizedAsset:
-    """Validate and idempotently normalize a PNG, WebP or JPEG image without metadata."""
+    """Validate and idempotently normalize a PNG, WebP, JPEG or GIF image without metadata."""
     from PIL import Image, ImageOps, UnidentifiedImageError
 
     if not raw_bytes:
@@ -283,7 +418,7 @@ def normalize_image(raw_bytes: bytes) -> NormalizedAsset:
             with Image.open(io.BytesIO(raw_bytes)) as img:
                 fmt = (img.format or "").upper()
                 if fmt not in ALLOWED_IMAGE_FORMATS:
-                    raise ThemeAssetError("Image must be a valid PNG, WebP or JPEG")
+                    raise ThemeAssetError("Image must be a valid PNG, WebP, JPEG or GIF")
 
                 width, height = img.size
                 if (
@@ -298,7 +433,9 @@ def normalize_image(raw_bytes: bytes) -> NormalizedAsset:
                     )
 
                 if bool(getattr(img, "is_animated", False)) or getattr(img, "n_frames", 1) > 1:
-                    raise ThemeAssetError("Animated images are not allowed")
+                    if fmt not in ANIMATED_FORMATS:
+                        raise ThemeAssetError("Animated PNG is not supported; use an animated WebP or GIF")
+                    return _normalize_animation(img, raw_bytes)
 
                 # Force full decode after bounds check to catch truncated/corrupt payloads
                 img.load()
@@ -360,7 +497,7 @@ def normalize_image(raw_bytes: bytes) -> NormalizedAsset:
     ) as exc:
         raise ThemeAssetError("Image rejected as decompression bomb") from exc
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError) as exc:
-        raise ThemeAssetError("Image is not a valid PNG, WebP or JPEG") from exc
+        raise ThemeAssetError("Image is not a valid PNG, WebP, JPEG or GIF") from exc
 
     buf = io.BytesIO()
     if _should_keep_png(fmt, out_w, out_h):
@@ -470,7 +607,8 @@ def inspect_stored_asset(path: Path) -> dict[str, Any]:
     if suffix in ("webp", "png"):
         with Image.open(path) as img:
             width, height = img.size
-            luma = measure_luminance(img)
+            animated = int(getattr(img, "n_frames", 1)) > 1
+            luma = _measure_animation_luminance(img) if animated else measure_luminance(img)
         return {
             "name": path.name,
             "kind": "image",
@@ -478,6 +616,7 @@ def inspect_stored_asset(path: Path) -> dict[str, Any]:
             "width": width,
             "height": height,
             "luma": luma,
+            **({"animated": True} if animated else {}),
         }
     raise ThemeAssetError(f"Unsupported stored asset extension: {path.name}")
 
@@ -493,10 +632,10 @@ def _find_source_image(assets_dir: Path, sha256: str) -> Path:
 
 
 def render_blurred_image_bytes(source_bytes: bytes, radius: int) -> bytes:
-    """Render a Gaussian-blurred WebP image in memory from raw source image bytes."""
+    """Render a still WebP from raw source image bytes: Gaussian-blurred, or the plain first frame (``STILL_FRAME``)."""
     from PIL import Image, ImageFilter
 
-    if isinstance(radius, bool) or radius not in BLUR_RADII:
+    if isinstance(radius, bool) or radius not in (STILL_FRAME, *BLUR_RADII):
         raise ThemeAssetError(f"Blur radius must be one of {BLUR_RADII}")
     try:
         with warnings.catch_warnings():
@@ -506,7 +645,7 @@ def render_blurred_image_bytes(source_bytes: bytes, radius: int) -> bytes:
                 if w < 1 or h < 1 or w > MAX_IMAGE_DIMENSION or h > MAX_IMAGE_DIMENSION:
                     raise ThemeAssetError("Source image exceeds maximum dimensions")
                 clean = _strip_to_clean_image(img)
-                blurred = clean.filter(ImageFilter.GaussianBlur(radius=radius))
+                blurred = clean if radius == STILL_FRAME else clean.filter(ImageFilter.GaussianBlur(radius=radius))
     except ThemeAssetError:
         raise
     except (Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, ValueError) as exc:
@@ -527,7 +666,7 @@ def get_or_create_blurred_image(
     """Return path to precomputed blurred WebP image, generating it on first request."""
     if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256):
         raise ThemeAssetError("Invalid asset digest")
-    if isinstance(radius, bool) or radius not in BLUR_RADII:
+    if isinstance(radius, bool) or radius not in (STILL_FRAME, *BLUR_RADII):
         raise ThemeAssetError(f"Blur radius must be one of {BLUR_RADII}")
 
     derived_dir = output_dir if output_dir is not None else (assets_dir / "derived")
@@ -559,16 +698,21 @@ __all__ = [
     "ALLOWED_IMAGE_FORMATS",
     "ASSET_MEDIA_TYPES",
     "BLUR_RADII",
+    "MAX_ANIMATION_FRAMES",
+    "MAX_ANIMATION_PIXELS",
     "MAX_FONT_BYTES",
     "MAX_IMAGE_BYTES",
     "MAX_IMAGE_DIMENSION",
     "MAX_TOTAL_IMAGE_PIXELS",
+    "MAX_IMPORT_ANIMATION_PIXELS",
     "PIXEL_ART_PNG_MAX_SIDE",
+    "STILL_FRAME",
     "NormalizedAsset",
     "get_or_create_blurred_image",
     "inspect_stored_asset",
     "measure_luminance",
     "normalize_image",
+    "peek_animation_pixels",
     "peek_image_dimensions",
     "render_blurred_image_bytes",
     "validate_font_woff2",

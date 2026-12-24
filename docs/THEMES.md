@@ -22,7 +22,13 @@ Aperte `Ctrl+Alt+Shift+0` ou abra o app com `?theme=safe`. O modo seguro desliga
 
 - Pedidos de permissão, aprovações, perguntas do agente, segredos e login seguem as cores e os cantos do tema, sempre com contraste corrigido. Peças, imagens, CSS e fontes de um pacote não chegam a eles.
 - Tamanho da fonte do chat, contraste das ferramentas e redução de movimento são escolhas da pessoa.
-- Não há vídeo, imagem animada, som, SVG nem carga de arquivos externos.
+- Não há vídeo, som, SVG nem carga de arquivos externos.
+
+### Imagens animadas
+
+WebP e GIF animados tocam em fundos, figuras, adesivos e texturas. O GIF é convertido para WebP animado ao entrar no tema. O limite por animação é de 10 MB, 600 quadros e 300 megapixels somados entre os quadros.
+
+A imagem fica parada no primeiro quadro quando a pessoa reduz o movimento (no Orin ou no sistema), quando a posição usa desfoque e quando é citada no `theme.css`.
 
 ## Formato do pacote
 
@@ -108,6 +114,25 @@ As demais peças não têm estados.
 `app-background`, `chat-background`, `sidebar-background`, `home-hero`, `mascot`, `assistant-avatar`, `sticker-top-right`, `sticker-bottom-right` e `empty-state`.
 
 Os fundos aceitam encaixe, posição, repetição, opacidade, desfoque e véu. O véu é a camada de cor que mantém o texto legível sobre a imagem.
+
+Os adesivos (`sticker-top-right` e `sticker-bottom-right`) podem se mover sem parar com `motion`: um movimento pronto (`float`, `sway`, `bounce`, `spin`, `pulse` ou `wiggle`, com `intensity`) ou os seus quadros-chave:
+
+```json
+"sticker-top-right": {
+  "image": "asset:<sha256>",
+  "motion": {
+    "duration": 5,
+    "origin": { "x": 50, "y": 100 },
+    "steps": [
+      { "at": 0, "rotate": -4 },
+      { "at": 50, "y": -8, "rotate": 5, "scaleY": 1.04 },
+      { "at": 100, "rotate": -4 }
+    ]
+  }
+}
+```
+
+Cada quadro aceita `x`, `y` (% do tamanho), `rotate` (graus), `scale`, `scaleX`, `scaleY`, `opacity` e `easing`. São de 2 a 24 quadros, em ordem; o que faltar fica em repouso. Com movimento reduzido, o adesivo para.
 
 A lista completa, com todas as faixas, está em [`theme.schema.json`](../src/agentos/themes/contract/theme.schema.json).
 

@@ -65,7 +65,7 @@ DEFAULT_LOCK_TIMEOUT_SECONDS = 5.0
 
 THEME_ID_RE = re.compile(r"^thm_[a-z0-9]{16,32}\Z")
 ASSET_NAME_RE = re.compile(r"^([0-9a-f]{64})\.(webp|png|woff2)\Z")
-BLUR_ASSET_NAME_RE = re.compile(r"^([0-9a-f]{64})\.blur(4|8|12|16|24|32|40)\.webp\Z")
+BLUR_ASSET_NAME_RE = re.compile(r"^([0-9a-f]{64})\.blur(0|4|8|12|16|24|32|40)\.webp\Z")
 LICENSE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.txt\Z")
 _PUBLISHED_JSON_RE = re.compile(r"^theme\.([0-9a-f]{64})\.json\Z")
 _PUBLISHED_CSS_RE = re.compile(r"^theme\.([0-9a-f]{64})\.css\Z")

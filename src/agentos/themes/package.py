@@ -15,9 +15,11 @@ from typing import Any
 from .assets import (
     MAX_FONT_BYTES,
     MAX_IMAGE_BYTES,
+    MAX_IMPORT_ANIMATION_PIXELS,
     MAX_TOTAL_IMAGE_PIXELS,
     NormalizedAsset,
     normalize_image,
+    peek_animation_pixels,
     peek_image_dimensions,
     validate_font_woff2,
 )
@@ -357,17 +359,23 @@ def import_theme_package(store: ThemeStore, raw_zip: bytes) -> dict[str, Any]:
 
     # Pre-check total pixel budget across all referenced images BEFORE decoding pixels
     total_image_pixels = 0
+    total_animation_pixels = 0
     for declared_sha, ext, data in referenced_raw_assets:
         if ext == "woff2":
             continue
         try:
             w, h = peek_image_dimensions(data)
+            total_animation_pixels += peek_animation_pixels(data)
         except ThemeAssetError as exc:
             raise ThemePackageError(
                 f"Invalid asset assets/{declared_sha}.{ext}: {exc.message}",
                 path=f"assets/{declared_sha}.{ext}",
             ) from exc
         total_image_pixels += w * h
+        if total_animation_pixels > MAX_IMPORT_ANIMATION_PIXELS:
+            raise ThemePackageError(
+                f"Theme package exceeds {MAX_IMPORT_ANIMATION_PIXELS // 1_000_000} megapixels across animation frames"
+            )
         if total_image_pixels > MAX_IMPORT_TOTAL_IMAGE_PIXELS:
             raise ThemePackageError(
                 f"Package exceeds maximum total of {MAX_IMPORT_TOTAL_IMAGE_PIXELS // 1_000_000} "

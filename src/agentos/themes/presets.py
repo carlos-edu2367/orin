@@ -28,7 +28,7 @@ PRESETS_DIR = Path(__file__).resolve().parent / "presets"
 
 PRESET_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
 _ASSET_NAME_RE = re.compile(r"^([0-9a-f]{64})\.(webp|png|woff2)\Z")
-_BLUR_ASSET_NAME_RE = re.compile(r"^([0-9a-f]{64})\.blur(4|8|12|16|24|32|40)\.webp\Z")
+_BLUR_ASSET_NAME_RE = re.compile(r"^([0-9a-f]{64})\.blur(0|4|8|12|16|24|32|40)\.webp\Z")
 _LICENSE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.txt\Z")
 
 

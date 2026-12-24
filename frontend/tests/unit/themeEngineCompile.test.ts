@@ -12,6 +12,7 @@ import {
   rgbToOklch,
   ThemeCompileError,
 } from '../../src/features/themes/engine'
+import { extractShellGeometryCss } from '../../src/features/themes/engine/layout'
 import type { CompileThemeOptions } from '../../src/features/themes/engine'
 import type { ThemeAssets, ThemeDocument } from '../../src/features/themes/engine/types'
 
@@ -736,5 +737,43 @@ describe('protected surface tokens', () => {
         }
       }
     }
+  })
+})
+
+describe('animated theme images', () => {
+  const theme = (blur?: 8): ThemeDocument => ({
+    ...makeBaseTheme(),
+    images: { 'app-background': { image: `asset:${SHA_IMG}`, ...(blur ? { blur } : {}) } },
+  })
+  const animated: CompileThemeOptions = {
+    ...OPTIONS,
+    assets: { ...ASSETS, [SHA_IMG]: { ...ASSETS[SHA_IMG], animated: true } },
+  }
+
+  it('swaps to the still frame when the person reduces motion', () => {
+    const { css } = compileTheme(theme(), 'dark', 'general', animated)
+    const [base, still] = css.split('[data-reduce-motion="true"]')
+    expect(base).toContain(`assets/${SHA_IMG}.webp`)
+    expect(base).not.toContain('.blur0.webp')
+    expect(still).toContain(`--orin-image-app-background:url("/v1/themes/theme-test-01/assets/${SHA_IMG}.blur0.webp")`)
+    expect(still).toContain('@media (prefers-reduced-motion: reduce)')
+    expect(still).not.toContain(`${SHA_IMG}.webp`)
+  })
+
+  it('keeps the still frame when the shell is locked to the general theme', () => {
+    const framed: ThemeDocument = {
+      ...makeBaseTheme(),
+      parts: { button: { frame: { image: `asset:${SHA_IMG}`, slice: [8, 8, 8, 8], width: 8, repeat: 'stretch' } } },
+    }
+    const shell = extractShellGeometryCss(compileTheme(framed, 'dark', 'general', animated).css) ?? ''
+    const [base, still] = shell.split('[data-reduce-motion="true"]')
+    expect(base).toContain(`${SHA_IMG}.webp`)
+    expect(still).toContain(`--orin-shell-part-button-frame:`)
+    expect(still).toContain(`${SHA_IMG}.blur0.webp`)
+  })
+
+  it('adds nothing for a static image nor for a blurred one, which is already still', () => {
+    expect(compileTheme(theme(), 'dark', 'general', OPTIONS).css).not.toContain('data-reduce-motion')
+    expect(compileTheme(theme(8), 'dark', 'general', animated).css).not.toContain('data-reduce-motion')
   })
 })
