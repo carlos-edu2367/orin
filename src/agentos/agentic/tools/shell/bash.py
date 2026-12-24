@@ -64,6 +64,11 @@ _ALL_ANSI_RE = re.compile(
 )
 MAX_TERMINAL_OUTPUT_CHUNK = 16_384
 
+# The other half of background_browser.cjs: how the model gets the window back.
+BACKGROUND_BROWSER_NOTE = (
+    "Automated browsers run without a window; prefix ORIN_BROWSER_VISIBLE=1 only if the person asks to see one."
+)
+
 
 def sanitize_ansi_chunk(text: str) -> str:
     """Preserve safe ANSI SGR color sequences while stripping dangerous OSC/DCS/APC control sequences (R-68)."""
@@ -1294,7 +1299,8 @@ SPECS: tuple[ToolSpec, ...] = (
         "its pid and are told the same way when it ends. For a slow install or build, raise timeout_seconds instead of "
         "splitting it. "
         f"The command line is limited to {MAX_COMMAND_CHARS} characters: write a longer script to a file "
-        "(e.g. .orin/tmp/<name>.mjs) with write_file and run that file.",
+        "(e.g. .orin/tmp/<name>.mjs) with write_file and run that file. "
+        f"{BACKGROUND_BROWSER_NOTE}",
         legacy_schema=_schema({
             "command": {**_TEXT, "description": "A single command line, executed non-interactively (stdin is closed)."},
             "description": {**_TEXT, "description": "Short 5-10 word description of what this command does."},
@@ -1317,7 +1323,8 @@ SPECS: tuple[ToolSpec, ...] = (
         'Use run_in_background for servers and for jobs that may take more than a couple of minutes (renders, long test suites, downloads): '
         'you are notified when they finish, with the exit code, so never wait with sleep. '
         f'A command still running after {FOREGROUND_AUTO_BACKGROUND_SECONDS}s moves to the background on its own and you are notified the same way. '
-        f'The command is limited to {MAX_COMMAND_CHARS} characters: write a longer script to a file (e.g. .orin/tmp/<name>.mjs) with Write and run that file.',
+        f'The command is limited to {MAX_COMMAND_CHARS} characters: write a longer script to a file (e.g. .orin/tmp/<name>.mjs) with Write and run that file. '
+        f'{BACKGROUND_BROWSER_NOTE}',
         policy_tags=("mutates",),
         available=lambda self: (self._enable_terminal),
         order=240,

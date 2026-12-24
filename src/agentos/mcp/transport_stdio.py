@@ -35,7 +35,7 @@ import time
 from typing import Any, Mapping
 
 from agentos.agentic.agent_tools import _terminate_process_tree
-from agentos.agentic.tools.shell.env import merge_env_case_aware
+from agentos.agentic.tools.shell.env import merge_env_case_aware, with_background_browser
 from agentos.hooks.processes import _WindowsJob, _close_handles, _terminate_handles, _windows_descendants
 
 from .protocol import MAX_SERVER_REQUESTS_PER_CALL, call_ceiling_seconds, dispatch_server_message
@@ -221,7 +221,7 @@ class StdioTransport:
         # own runtime, the platform temp/profile variables real launchers
         # need to function at all (see PLATFORM_ENVIRONMENT_PASSTHROUGH),
         # plus the secrets this server was approved with.
-        environment = merge_env_case_aware(platform_environment(), self._env)
+        environment = with_background_browser(merge_env_case_aware(platform_environment(), self._env))
         # W7 (W6-R8): on Windows the server starts suspended, joins its Job Object, and only then runs, so no child it
         # starts can escape the Job (before, it ran first and was assigned after Popen returned).
         creationflags = (getattr(subprocess, "CREATE_NO_WINDOW", 0) | CREATE_SUSPENDED) if os.name == "nt" else 0

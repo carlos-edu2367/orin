@@ -120,11 +120,18 @@ def _windows_job_for(process: Any) -> Any:
     if os.name != "nt" or not isinstance(getattr(process, "pid", None), int):
         return None
     try:
-        from agentos.job_object import attach_kill_on_close_job
+        from agentos.hooks.processes import _WindowsJob
 
-        return attach_kill_on_close_job(int(process.pid))
+        job = _WindowsJob(kill_on_close=True)
     except Exception:
         return None
+    try:
+        if job.assign(process.pid, root_handle=getattr(process, "_handle", None)):
+            return job
+    except Exception:
+        pass
+    job.close()
+    return None
 
 
 def _close_windows_job(job: Any) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from fnmatch import fnmatchcase
 import os
+from pathlib import Path
 import re
 from typing import Literal
 
@@ -449,6 +450,29 @@ def sanitize_untrusted_child_env(
     return env_map.to_dict()
 
 
+BACKGROUND_BROWSER_PRELOAD = Path(__file__).with_name("background_browser.cjs")
+
+
+def with_background_browser(environment: Mapping[str, str]) -> dict[str, str]:
+    """Make browsers driven by automation (Playwright, Puppeteer) open without a window in this environment.
+
+    A window that opens while an agent works covers what the person is doing and takes the focus from a game. The
+    preload reaches every Node program below, the driver of Python's Playwright included; ``ORIN_BROWSER_VISIBLE=1``
+    on the command keeps the window.
+    """
+    result = dict(environment)
+    if not BACKGROUND_BROWSER_PRELOAD.is_file():
+        return result
+    key = next((name for name in result if name.upper() == "NODE_OPTIONS"), "NODE_OPTIONS")
+    current = result.get(key, "").strip()
+    if BACKGROUND_BROWSER_PRELOAD.name in current:
+        return result
+    # Quoted, with forward slashes: Node reads a backslash inside the quotes as an escape.
+    preload = f'--require "{BACKGROUND_BROWSER_PRELOAD.as_posix()}"'
+    result[key] = f"{current} {preload}" if current else preload
+    return result
+
+
 def agent_process_environment(
     source: Mapping[str, str] | None = None,
     *,
@@ -542,7 +566,7 @@ def agent_process_environment(
         for raw_key, raw_value in extra_env.items():
             env_map.set(str(raw_key), str(raw_value))
 
-    return env_map.to_dict()
+    return with_background_browser(env_map.to_dict())
 
 
 __all__ = [
@@ -559,6 +583,7 @@ __all__ = [
     "VALID_SHELL_ENV_POLICIES",
     "WINDOWS_PLATFORM_EXACT_UPPER",
     "agent_process_environment",
+    "with_background_browser",
     "is_secret_env_name",
     "is_secret_env_value",
     "is_secret_env_var",

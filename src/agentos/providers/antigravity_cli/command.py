@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -29,6 +30,8 @@ from agentos.providers.cli_adapter import (
     ToolServerWiring,
     clamp_cli_effort,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 MIN_ANTIGRAVITY_VERSION: tuple[int, int, int] = (1, 1, 1)
 MAX_ANTIGRAVITY_MAJOR: int = 1
@@ -205,6 +208,77 @@ def resolve_antigravity_binary(
     return None
 
 
+def _orin_antigravity_profile_dir() -> Path:
+    from agentos.installation.paths import orin_paths
+
+    return orin_paths().data / "antigravity-cli" / "profile"
+
+
+def _link_antigravity_state(link: Path, target: Path) -> None:
+    """Point ``link`` at the person's `agy` state, so the login and the conversations stay the same."""
+    import _winapi
+
+    if _is_symlink_or_junction(link):
+        try:
+            if link.resolve() == target.resolve():
+                return
+        except OSError:
+            pass
+        os.rmdir(link)  # removes the junction only, never what it points to
+    try:
+        _winapi.CreateJunction(str(target), str(link))
+    except FileExistsError:
+        # Another Orin process made it in the meantime.
+        if not _is_symlink_or_junction(link) or link.resolve() != target.resolve():
+            raise
+
+
+def _write_if_changed(path: Path, data: bytes) -> None:
+    try:
+        if path.read_bytes() == data:
+            return
+    except FileNotFoundError:
+        pass
+    _write_owner_only_bytes(path, data)
+
+
+def quiet_antigravity_profile(
+    user_profile: str | Path,
+    profile_dir: Path | None = None,
+) -> Path | None:
+    """A Windows profile where `agy` finds its own state but none of the person's global MCP servers or plugins.
+
+    `agy` ignores ``ANTIGRAVITY_CLI_HOME`` and reads `%USERPROFILE%\\.gemini\\config`: every turn, model listing and
+    quota check started each server listed there (`cmd.exe /c npx ...`), which flashed console windows, could open
+    a browser over what the person was doing, and cost hundreds of MB, for tools Orin's agent cannot call anyway.
+    Returns ``None`` when there is no `agy` state to share or the profile cannot be made; `agy` then runs as before.
+    """
+    try:
+        source = Path(user_profile).expanduser() / ".gemini"
+        state = source / "antigravity-cli"
+        profile = profile_dir if profile_dir is not None else _orin_antigravity_profile_dir()
+        if source == profile / ".gemini":
+            return profile
+        if not state.is_dir():
+            return None
+        config = profile / ".gemini" / "config"
+        config.mkdir(parents=True, exist_ok=True)
+        _link_antigravity_state(profile / ".gemini" / "antigravity-cli", state)
+        _write_if_changed(config / "mcp_config.json", b'{"mcpServers": {}}\n')
+        # The person's own rules are text, not programs: they keep applying.
+        for relative in ("GEMINI.md", "config/GEMINI.md"):
+            rules = source / relative
+            mirrored = profile / ".gemini" / relative
+            if rules.is_file():
+                _write_if_changed(mirrored, rules.read_bytes())
+            else:
+                mirrored.unlink(missing_ok=True)
+        return profile
+    except (OSError, ValueError):
+        _LOGGER.warning("could not prepare the Antigravity profile; its global MCP servers will start", exc_info=True)
+        return None
+
+
 def build_isolated_antigravity_env(
     base: Mapping[str, str] | None = None,
     *,
@@ -253,6 +327,10 @@ def build_isolated_antigravity_env(
             isolated["XDG_CONFIG_HOME"] = str(Path(profile_str) / ".config")
             isolated["XDG_DATA_HOME"] = str(Path(profile_str) / ".local" / "share")
             isolated["XDG_CACHE_HOME"] = str(Path(profile_str) / ".cache")
+        elif os.name == "nt" and isolated.get("USERPROFILE"):
+            quiet_profile = quiet_antigravity_profile(isolated["USERPROFILE"])
+            if quiet_profile is not None:
+                isolated["USERPROFILE"] = str(quiet_profile)
 
         if force_file_token_storage:
             isolated["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
@@ -1973,6 +2051,7 @@ __all__ = [
     "antigravity_version",
     "build_antigravity_command",
     "build_isolated_antigravity_env",
+    "quiet_antigravity_profile",
     "clean_antigravity_model_id",
     "encode_antigravity_user_turn",
     "format_antigravity_workspace_media_note",
