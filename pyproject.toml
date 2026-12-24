@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentos"
-version = "1.6.1"
+version = "1.7.0"
 requires-python = ">=3.13"
 dependencies = [
     # W6: `orin code --json-schema` validates the run's answer.
@@ -73,6 +73,7 @@ where = ["src"]
 # `pip install .` (deploy/Dockerfile.server) carries only .py files unless the data is declared here.
 [tool.setuptools.package-data]
 agentos = [
+    "agentic/tools/shell/*.cjs",
     "themes/contract/*.json",
     "themes/presets/*/theme.json",
     "themes/presets/*/assets/*",
