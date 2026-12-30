@@ -2496,6 +2496,7 @@ class PulseEngine:
 
             task_finished_proposals = build_task_finished_proposals(
                 batch,
+                engine=self._engine,  # a paused tab is checked again right before the notice
                 pulse=pulse,
                 effective_language=effective_language,
                 # Out of tokens: the Zero-LLM template still reports.

@@ -1039,6 +1039,24 @@ def reconcile_pending_initiatives(
     orchestrated_payloads: dict[str, tuple[str, bool]] = {}
     ready_to_deliver: list[PulseInitiative] = []
     for init in undelivered:
+        if (
+            isinstance(init.metadata, Mapping)
+            and init.metadata.get("paused_turn") is True
+            and init.metadata.get("paused_turn_id")
+            and init.metadata.get("conversation_id")
+        ):
+            from .task_events import is_paused_turn_still_stalled
+
+            if not is_paused_turn_still_stalled(
+                engine,
+                user_id=user_id,
+                conversation_id=str(init.metadata["conversation_id"]),
+                turn_id=str(init.metadata["paused_turn_id"]),
+                now=utc_now,
+            ):
+                if _expire_initiative(store, user_id, pulse.pulse_id, init, utc_now=utc_now):
+                    expired_ids.append(init.initiative_id)
+                continue
         if init.orchestrated_conversation_id:
             payload = _load_orchestrated_result_payload(
                 engine,
