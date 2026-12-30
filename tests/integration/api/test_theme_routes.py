@@ -5,7 +5,9 @@ from __future__ import annotations
 import io
 import json
 import re
+import shutil
 import stat
+import tempfile
 import threading
 import time
 import zipfile
@@ -87,10 +89,13 @@ def _parse_sse(raw: str) -> list[dict[str, Any]]:
 
 
 @pytest.fixture()
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    w = build_server_world(tmp_path, monkeypatch)
+def world(monkeypatch: pytest.MonkeyPatch):
+    # A short folder: pytest-xdist nests tmp_path under popen-gwN, and theme paths then exceed Windows MAX_PATH.
+    short_root = Path(tempfile.mkdtemp(prefix="oth"))
+    w = build_server_world(short_root, monkeypatch)
     yield w
     reset_cached_paths()
+    shutil.rmtree(short_root, ignore_errors=True)
 
 
 def _assert_no_disk_path_or_stack(text: str, home: Path) -> None:
