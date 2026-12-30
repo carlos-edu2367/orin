@@ -43,17 +43,32 @@ def _forbidden_hits(tool: str) -> list[tuple[str, str | None, list[str]]]:
     return hits
 
 
-@pytest.mark.parametrize("orin_tool", ["run_command", "read_file", "view_file"])
+@pytest.mark.parametrize("orin_tool", ["run_command", "read_file", "view_file", "write_file", "edit_file"])
 def test_orin_tool_named_like_a_builtin_is_not_forbidden(orin_tool: str) -> None:
     assert orin_tool in FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS  # the collision this guards against
     assert _forbidden_hits(f"mcp_orin_{orin_tool}") == []
 
 
-@pytest.mark.parametrize("builtin", ["run_command", "write_to_file"])
+@pytest.mark.parametrize("builtin", ["run_command", "write_to_file", "write_file", "edit_file"])
 def test_real_builtin_with_the_same_name_is_still_forbidden(builtin: str) -> None:
     hits = _forbidden_hits(builtin)
     assert hits, "an unprefixed agy built-in must still stop the process"
     assert any(builtin in found for _, _, found in hits)
+
+
+def test_agy_1_6_6_init_tool_list_is_not_a_security_abort() -> None:
+    """agy 1.6.6 renamed its file tools; an unknown name in `init.tools` stopped every turn before it started."""
+    caps = AntigravityCliAdapter().capabilities
+    tools = sorted(
+        FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS
+        - {"forbidden_builtin_tool", "write_to_file", "replace_file_content", "view_file"}
+    )
+    assert {"write_file", "edit_file"} <= set(tools)
+    raw = {"event": "init", "init": {"model": "gemini-helium-high", "tools": tools}}
+    assert find_forbidden_item_kinds(caps.forbidden_item_kinds, raw=raw) == []
+
+    raw["init"]["tools"] = [*tools, "some_future_builtin"]
+    assert find_forbidden_item_kinds(caps.forbidden_item_kinds, raw=raw) == ["forbidden_builtin_tool"]
 
 
 def test_bare_tool_name_without_raw_event_is_still_checked() -> None:
