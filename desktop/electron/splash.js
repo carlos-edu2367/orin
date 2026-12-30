@@ -117,7 +117,10 @@ function showPhase(phase, status, entries) {
   failure.hidden = !bad
   title.textContent = phase === 'stopped' ? 'Orin encerrado' : 'Não foi possível iniciar o Orin'
   if (!bad) {
-    waitLabel.textContent = 'Aguarde'
+    // The backup before a database update takes minutes on a large database: say so instead of only "Aguarde".
+    const update = (entries || []).find(([id]) => id === 'migrations')?.[1]
+    const busy = update && update.state === 'starting' && typeof update.detail === 'string' && /backup/i.test(update.detail)
+    waitLabel.textContent = busy ? update.detail.replace(/\.+(?=$| \()/, '') : 'Aguarde'
     return
   }
   const lines = [status.message || (phase === 'stopped' ? 'A inicialização foi cancelada.' : 'Algo impediu o Orin de iniciar.')]

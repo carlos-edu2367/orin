@@ -280,7 +280,7 @@ def kinds_for(toolkits: frozenset[str] | None, *, phase: Phase | None = None) ->
     """Tool *kinds* the contract opened up, for families discovered at runtime."""
     kinds: set[str] = set()
     if phase in (Phase.ORIENT, Phase.EXECUTE):
-        kinds.update(("mcp", "media"))
+        kinds.update(("mcp", "media", "theme"))
     for toolkit in toolkits or frozenset():
         kinds.update(TOOLKIT_KINDS.get(toolkit, ()))
     return frozenset(kinds)

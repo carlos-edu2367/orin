@@ -1,4 +1,5 @@
 import { motion, useReducedMotion } from 'motion/react'
+import { parseServerTime } from '../lib/serverTime'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { readBrowserSessionBootstrap, type BrowserSessionBootstrap } from '../api/browserSession'
@@ -864,7 +865,7 @@ function formatContinueSubtitle(chat: WorkspaceNavigationConversationSummary): s
     return 'Em andamento agora'
   }
   if (chat.updated_at) {
-    const ts = Date.parse(chat.updated_at)
+    const ts = parseServerTime(chat.updated_at)
     if (Number.isFinite(ts)) {
       const diffMs = Math.max(0, Date.now() - ts)
       const mins = Math.floor(diffMs / 60000)

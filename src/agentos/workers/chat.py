@@ -199,6 +199,20 @@ def _retry_limits(turn: Mapping[str, object]) -> dict[str, object]:
     return {"max_provider_retries": 1, "retry_base_delay_seconds": 0.0}
 
 
+def _turn_deadline(turn: Mapping[str, object]) -> timedelta:
+    """A conversation the person is in is not cut at one hour in the middle of the work, in Chat mode either.
+
+    What runs with nobody watching (schedules, Pulse, pipelines) keeps the one-hour cut.
+    """
+    from agentos.agentic.session import CODE_TURN_DEADLINE
+
+    mode = str(turn.get("conversation_mode") or "chat").strip().lower()
+    initiator = str(turn.get("initiator_kind") or "person").strip().lower()
+    if mode in {"pulse", "friend"} or initiator not in {"person", "subagent"}:
+        return TURN_DEADLINE
+    return CODE_TURN_DEADLINE
+
+
 def _is_pulse_dispatch(turn: Mapping[str, object]) -> bool:
     """A turn that runs a Pulse suggestion: started by the Pulse, or approved by the person and run as theirs."""
     from agentos.conversations.internal_messages import PULSE_DISPATCH_KEY_PREFIX
@@ -2586,7 +2600,7 @@ class ChatWorker:
             file_history_root=orin_paths().data / "file-history",
             reconciliation_required=self._reconciliation_required,
             limits=AgenticLimits(
-                deadline=TURN_DEADLINE,
+                deadline=_turn_deadline(turn),
                 max_iterations=configured_limits["max_iterations"],
                 max_actions=None if configured_limits["max_iterations"] is None else max(24, configured_limits["max_iterations"] * 2),
                 max_context_tokens=self._max_context_tokens_for(turn),

@@ -187,7 +187,7 @@ export function AgentsSection({ client: clientProp }: { client?: ApiClient } = {
         </div>
       )}
       {data && (
-        <Card title="Agentes" id="agents-list" actions={!form && <button type="button" className="button button--primary" onClick={() => { setForm({ ...EMPTY, scope: conversationId ? 'project' : 'user' }); setEditing(null) }}>Novo agente</button>}>
+        <Card title="Seus agentes" id="agents-list" actions={!form && <button type="button" className="button button--primary" onClick={() => { setForm({ ...EMPTY, scope: conversationId ? 'project' : 'user' }); setEditing(null) }}>Novo agente</button>}>
           {data.agents.length === 0 ? <p className="code-settings__empty">Nenhum agente definido em arquivos.</p> : (
             <ul className="code-settings__agents">
               {data.agents.map((agent) => (

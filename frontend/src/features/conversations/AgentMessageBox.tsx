@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { parseServerTime } from '../../lib/serverTime'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import {
   listConversationAgentMessages,
@@ -63,7 +64,7 @@ function badgeToneForState(state: AgentMessageState): 'queued' | 'delivered' | '
 
 function formatDeliveredTime(value: string | null): string {
   if (!value) return ''
-  const parsed = new Date(value)
+  const parsed = new Date(parseServerTime(value))
   if (Number.isNaN(parsed.getTime())) return ''
   return parsed.toLocaleTimeString('pt-BR', {
     hour: '2-digit',

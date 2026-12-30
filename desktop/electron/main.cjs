@@ -244,6 +244,7 @@ app.whenReady().then(async () => {
   })
   protectNavigation(mainWindow)
   attachRecoveryHandlers(mainWindow)
+  attachVisualReloadShortcuts(mainWindow)
   const mainWindowSenderId = mainWindow.webContents && typeof mainWindow.webContents.id === 'number'
     ? mainWindow.webContents.id
     : 'main-window'
@@ -495,10 +496,21 @@ function ensureWindowVisibleForDialog() {
   }
 }
 
-function reloadAppView() {
+/** The page open right now when it belongs to the app, so a reload asked by the person stays in the conversation. */
+function currentAppPage() {
+  try {
+    const open = new URL(mainWindow.webContents.getURL())
+    return open.origin === new URL(appUrl).origin ? open.toString() : appUrl
+  } catch {
+    return appUrl
+  }
+}
+
+/** Recovery goes back to the start page on purpose: the page that was open may be what broke the window. */
+function reloadAppView({ keepPage = false } = {}) {
   if (!mainWindow || mainWindow.isDestroyed()) return
   if (appUrl) {
-    void mainWindow.loadURL(appUrl)
+    void mainWindow.loadURL(keepPage ? currentAppPage() : appUrl)
       .then(() => {
         startPostLoadServicesOnce()
       })
@@ -510,6 +522,29 @@ function reloadAppView() {
       console.error('[orin-desktop] reloadAppView splash loadFile failed:', err)
     })
   }
+}
+
+function isVisualReloadShortcut(input) {
+  if (!input || input.type !== 'keyDown' || input.isAutoRepeat) return false
+  const key = typeof input.key === 'string' ? input.key.toLowerCase() : ''
+  if (key === 'f5') {
+    return !input.alt && !input.meta
+  }
+  if (key === 'r') {
+    return Boolean((input.control || input.meta) && !input.alt)
+  }
+  return false
+}
+
+function attachVisualReloadShortcuts(window) {
+  if (!window || !window.webContents || typeof window.webContents.on !== 'function') return
+  window.webContents.on('before-input-event', (event, input) => {
+    if (!isVisualReloadShortcut(input)) return
+    if (event && typeof event.preventDefault === 'function') {
+      event.preventDefault()
+    }
+    reloadAppView({ keepPage: true })
+  })
 }
 
 function clearUnresponsiveTimer() {

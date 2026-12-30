@@ -2028,6 +2028,19 @@ function ConversationPaneInner({
     return false
   }
 
+  /** The stopped turn may have taken the text without answering it: the server then makes it the next turn. */
+  async function deferToNextTurn(queueId: string): Promise<void> {
+    try {
+      await deferConversationQueuedInput(client, conversationId, queueId)
+    } catch (caught) {
+      if (!(caught instanceof ApiError && (caught.status === 404 || caught.status === 409))) throw caught
+      setError('O agente já leu esta mensagem.')
+      return
+    }
+    await loadSnapshot(false)
+    window.dispatchEvent(new Event('orin:conversations-updated'))
+  }
+
   async function sendNow(text: string, queueId?: string, queuedAttachments?: MessageAttachment[]) {
     const clean = text.trim()
     const hasQueuedAttachments = Boolean(queueId && queuedAttachments && queuedAttachments.length > 0)
@@ -2046,27 +2059,17 @@ function ConversationPaneInner({
       }
       if (queueId && hasQueuedAttachments) {
         // Preserve already-promoted workspace attachments atomically via /queue/{id}/defer.
-        try {
-          await deferConversationQueuedInput(client, conversationId, queueId)
-        } catch (caught) {
-          if (caught instanceof ApiError && (caught.status === 404 || caught.status === 409)) {
-            setError('O agente já leu esta mensagem.')
-            return
-          }
-          throw caught
-        }
-        await loadSnapshot(false)
-        window.dispatchEvent(new Event('orin:conversations-updated'))
+        await deferToNextTurn(queueId)
         return
       }
       if (queueId) {
-        // The turn may have read the item already: then the server answers 404 and the text is not sent again.
+        // The turn may have read the item already: then the server answers 404 and decides if it still needs an answer.
         const cancelled = await removeQueued(client, conversationId, queueId).catch((caught: unknown) => {
           if (caught instanceof ApiError && caught.status === 404) return false
           throw caught
         })
         if (!cancelled) {
-          setError('O agente já leu esta mensagem.')
+          await deferToNextTurn(queueId)
           return
         }
       }

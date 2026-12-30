@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { parseServerTime } from '../../lib/serverTime'
 import type { ApiClient } from '../../api/client'
 import { getConversationOverview, listAgentRuns, type AgentRunItem } from '../../api/conversations'
 import { ApiError } from '../../api/errors'
@@ -56,7 +57,7 @@ export function safeUrl(value: string | null): string | null {
 
 function when(value: string | null): string {
   if (!value) return ''
-  const date = new Date(value)
+  const date = new Date(parseServerTime(value))
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
 }
 

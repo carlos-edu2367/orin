@@ -8,7 +8,7 @@ from sqlalchemy import create_engine, select
 from agentos.agentic.agent_tools import ToolOutcome
 from agentos.agentic.provider_stream import NormalizedStreamItem, StreamKind
 from agentos.agentic.runtime import AgenticLimits, AgenticTurnRuntime
-from agentos.api.contracts import ApplicationNotFoundError, ApplicationValidationError
+from agentos.api.contracts import ApplicationConflictError, ApplicationNotFoundError, ApplicationValidationError
 from agentos.conversations.chat import MAX_QUEUED_INPUTS, ChatApplication, PostgresChatStore
 from agentos.persistence.postgres.schema import conversation_input_queue, conversation_messages, conversation_turns, metadata
 
@@ -423,3 +423,36 @@ def test_queued_inputs_persist_claim_promote_and_defer_with_attachments() -> Non
             )
         ).scalars().all()
     assert promoted_atts == ["spec.pdf"]
+
+
+def test_a_stopped_turn_never_takes_what_the_person_just_sent() -> None:
+    """"Send now" stops the turn; the worker still unwinding used to take the text, and nobody ever answered it."""
+    store = _store()
+    turn = _running_turn(store)
+    conversation_id = str(turn["conversation_id"])
+    item = store.enqueue_input(user_id="u", conversation_id=conversation_id, content="para e olha isso")
+    assert store.has_queued_inputs(turn) is True
+    store.request_cancel(conversation_id, "u", keep_subagents=True)
+
+    assert store.has_queued_inputs(turn) is False
+    assert store.claim_queued_inputs(turn) == []
+    assert [row["content"] for row in store.queued_inputs(conversation_id, "u")] == ["para e olha isso"]
+    assert store.cancel_queued_input(conversation_id, "u", str(item["queue_id"])) is True
+
+
+def test_text_taken_by_a_turn_stopped_before_answering_becomes_the_next_turn_once() -> None:
+    store = _store()
+    app = ChatApplication(store)
+    turn = _running_turn(store)
+    conversation_id = str(turn["conversation_id"])
+    item = store.enqueue_input(user_id="u", conversation_id=conversation_id, content="responde isso")
+    assert [row["content"] for row in store.claim_queued_inputs(turn)] == ["responde isso"]
+
+    with pytest.raises(ApplicationConflictError):  # the turn is alive and has the text: it will answer
+        app.defer_queued_input_to_next_turn("u", conversation_id, str(item["queue_id"]))
+
+    store.request_cancel(conversation_id, "u", keep_subagents=True)
+    receipt = app.defer_queued_input_to_next_turn("u", conversation_id, str(item["queue_id"]))
+    assert receipt["deferred"] is True and receipt["turn_id"] != turn["turn_id"]
+    with pytest.raises(ApplicationConflictError):
+        app.defer_queued_input_to_next_turn("u", conversation_id, str(item["queue_id"]))

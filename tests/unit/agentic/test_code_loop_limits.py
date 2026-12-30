@@ -137,7 +137,7 @@ def test_code_mode_session_removes_the_caps(tmp_path) -> None:
     runtime = session.build_runtime()
     assert runtime.limits.max_iterations is None and runtime.limits.max_actions is None
     assert runtime.limits.deadline == CODE_TURN_DEADLINE == timedelta(hours=24)
-    assert runtime.limits.safety_max_tool_rounds == 500
+    assert runtime.limits.safety_max_tool_rounds == 1000
     assert runtime.limits.max_provider_retries == session.limits.max_provider_retries  # the worker decides retries
 
     chat = TurnSession(

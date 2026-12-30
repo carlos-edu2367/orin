@@ -1,4 +1,5 @@
 import type { ConversationActivityEvent, TodoItem } from './activityTypes'
+import { parseServerTime } from '../../lib/serverTime'
 
 export interface TeamDecisionOption {
   id: string
@@ -56,7 +57,7 @@ export function formatTimeHHMM(raw?: string, fallback = '--:--'): string {
   const cleaned = sanitizeText(raw)
   if (!cleaned) return fallback
   if (/^\d{2}:\d{2}$/.test(cleaned)) return cleaned
-  const ms = Date.parse(cleaned)
+  const ms = parseServerTime(cleaned)
   if (Number.isNaN(ms)) return fallback
   const date = new Date(ms)
   const hours = String(date.getHours()).padStart(2, '0')

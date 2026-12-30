@@ -99,14 +99,15 @@ class PluginFetcher:
             shutil.copytree(Path(source.path or ""), staging, symlinks=False)
         elif source.kind == "git":
             command = ["git", "clone", "--depth", "1", "--no-tags", "--recurse-submodules=no", "--config", "core.symlinks=false"]
-            environment = None
+            # A repository that is private or does not exist must fail here, never open a sign-in window for the person.
+            environment = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
             if self.remote_only:
                 try:
                     public_https(source.url or "")
                 except OAuthUrlRefused as error:
                     raise FetchRejected("plugin repository must be a public https URL") from error
                 command = ["git", "-c", "protocol.file.allow=never", *command[1:]]
-                environment = {**os.environ, "GIT_ALLOW_PROTOCOL": "https", "GIT_TERMINAL_PROMPT": "0"}
+                environment["GIT_ALLOW_PROTOCOL"] = "https"
             if source.ref and source.ref != "HEAD":  # W5: HEAD is the repository's default branch
                 command += ["--branch", source.ref]
             command += [source.url or "", str(staging)]

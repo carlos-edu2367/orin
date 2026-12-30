@@ -187,7 +187,9 @@ describe('SceneView', () => {
     expect(eventsList.textContent).toContain(
       'Analisou 12 referências sobre ferramentas de mercado',
     )
-    expect(eventsList.textContent).toContain('14:32')
+    // The server sends this time in UTC without the offset; the panel shows it in the person's own time zone.
+    const localClock = new Date('2026-10-29T14:32:00Z').toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+    expect(eventsList.textContent).toContain(localClock)
 
     fireEvent.click(screen.getByTestId('scene-agent-panel-close'))
     expect(pesquisadorBtn.getAttribute('aria-pressed')).toBe('false')

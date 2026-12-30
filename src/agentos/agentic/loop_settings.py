@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-DEFAULT_SAFETY_MAX_TOOL_ROUNDS = 500
+DEFAULT_SAFETY_MAX_TOOL_ROUNDS = 1_000
 MAX_SAFETY_MAX_TOOL_ROUNDS = 10_000
 OPERATOR_LAYERS = frozenset({"user", "cli", "managed"})
 
