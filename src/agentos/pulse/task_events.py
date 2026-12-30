@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
@@ -10,11 +10,17 @@ import logging
 import re
 from typing import Any
 
-from sqlalchemy import and_, desc, func, or_, select
+from sqlalchemy import and_, desc, func, literal, or_, select, union_all
 from sqlalchemy.engine import Engine
 
 from agentos.persistence.postgres.schema import (
+    conversation_activity_events,
+    conversation_dispatches,
+    conversation_events,
     conversation_messages,
+    conversation_turn_steps,
+    conversation_turns,
+    conversations,
     pulse_events,
     pulse_instances,
     pulse_observation_cursors,
@@ -45,6 +51,27 @@ _FAILURE_STATUSES = frozenset({"failed", "interrupted", "budget_exceeded"})
 _WAITING_USER_STATUSES = frozenset({"waiting_user", "paused", "reconciliation_required"})
 _SUCCESS_STATUSES = frozenset({"succeeded", "completed", "ok", "done"})
 _URGENT_FAILURE_THRESHOLD = 3
+PAUSED_TURN_MIN_AGE = timedelta(minutes=2)
+PAUSED_TURN_MAX_AGE = timedelta(hours=24)
+PAUSED_TURN_STATES: tuple[str, ...] = ("paused", "reconciliation_required")
+_ACTIVE_TURN_STATES: frozenset[str] = frozenset({"queued", "starting", "running", "streaming", "pending"})
+_PAUSED_REASON_LABELS_PT: Mapping[str, str] = {
+    "PROVIDER_STREAM_INTERRUPTED": "a conexão com o modelo caiu no meio da resposta",
+    "EFFECT_RECONCILIATION_REQUIRED": "uma ação externa ficou pendente de verificação antes de continuar",
+    "PROVIDER_TIMEOUT": "o modelo demorou demais para responder",
+    "PROVIDER_RETRY_EXHAUSTED": "o provedor falhou repetidas vezes durante a resposta",
+    "PROVIDER_STREAM_FAILED": "houve uma falha inesperada na resposta do modelo",
+    "NATIVE_LOOP_UNAVAILABLE": "o processo da ferramenta parou antes de concluir",
+}
+_PAUSED_REASON_LABELS_EN: Mapping[str, str] = {
+    "PROVIDER_STREAM_INTERRUPTED": "the model connection dropped mid-response",
+    "EFFECT_RECONCILIATION_REQUIRED": "an external action needs verification before continuing",
+    "PROVIDER_TIMEOUT": "the model timed out before finishing",
+    "PROVIDER_RETRY_EXHAUSTED": "the provider failed repeatedly during the turn",
+    "PROVIDER_STREAM_FAILED": "the model stream failed unexpectedly",
+    "NATIVE_LOOP_UNAVAILABLE": "the tool process stopped before finishing",
+}
+_CODE_ONLY_RE = re.compile(r"^[A-Z0-9_:-]{3,}$")
 # Task reports need no LLM, so an exhausted daily token budget must not silence them.
 TASK_REPORT_PULSE_STATUSES = ("active", "quota_limited")
 # For a quota-limited Pulse a full page is always "ready": it may hold only silent events hiding a reportable one,
@@ -127,6 +154,502 @@ def _parse_json_mapping(raw: Any) -> dict[str, Any]:
         except ValueError:
             return {}
     return {}
+
+
+def _parse_str_tuple(raw: Any) -> tuple[str, ...]:
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(x).strip() for x in raw if str(x).strip())
+    if isinstance(raw, str) and raw.strip():
+        try:
+            loaded = json.loads(raw)
+            if isinstance(loaded, list):
+                return tuple(str(x).strip() for x in loaded if str(x).strip())
+        except ValueError:
+            return ()
+    return ()
+
+
+def _db_dt(engine: Engine, value: datetime) -> datetime:
+    utc_val = _utcnow(value)
+    if engine.dialect.name == "sqlite":
+        return utc_val.replace(tzinfo=None)
+    return utc_val
+
+
+def _format_paused_turn_reason(
+    code: str | None,
+    message: str | None,
+    *,
+    is_pt: bool = True,
+) -> str:
+    """Turn a pause/reconciliation code or message into a short plain-language explanation."""
+    clean_code = str(code or "").strip().upper()
+    labels = _PAUSED_REASON_LABELS_PT if is_pt else _PAUSED_REASON_LABELS_EN
+    clean_msg = _WS_RE.sub(" ", redact_text(str(message or "")).strip()).strip().rstrip(".")
+    if clean_msg and not _CODE_ONLY_RE.fullmatch(clean_msg):
+        lower_msg = clean_msg.lower()
+        if is_pt and lower_msg in {"aguardando reconciliação de efeito externo", "aguardando reconciliacao de efeito externo"}:
+            return labels["EFFECT_RECONCILIATION_REQUIRED"]
+        if len(clean_msg) > 180:
+            clean_msg = clean_msg[:179].rstrip() + "…"
+        return clean_msg[0].lower() + clean_msg[1:] if len(clean_msg) > 1 and clean_msg[0].isupper() and not clean_msg[:2].isupper() else clean_msg
+    if clean_code and clean_code in labels:
+        return labels[clean_code]
+    if is_pt:
+        return "ocorreu um erro ou interrupção e ela precisa de confirmação para continuar"
+    return "an error or interruption occurred and it needs confirmation to continue"
+
+
+def _event_matches_turn(
+    ev_row: Mapping[str, Any],
+    *,
+    turn_id: str,
+    assistant_message_id: str | None,
+) -> bool:
+    payload = _parse_json_mapping(ev_row.get("payload"))
+    ev_turn_id = str(payload.get("turn_id") or "").strip()
+    if ev_turn_id:
+        return ev_turn_id == turn_id
+    ev_msg_id = str(ev_row.get("message_id") or "").strip()
+    if assistant_message_id and ev_msg_id:
+        return ev_msg_id == assistant_message_id
+    return False
+
+
+def _is_auto_resume_reason(raw: Any) -> bool:
+    val = str(raw or "").strip().lower()
+    return val == "worker_auto_resumed" or "auto_resume" in val
+
+
+def find_stalled_paused_turns(
+    engine: Engine,
+    *,
+    user_id: str,
+    scoped_project_ids: Sequence[str] = (),
+    exclude_turn_ids: Collection[str] = (),
+    exclude_conversation_id: str | None = None,
+    now: datetime | None = None,
+    limit: int = 12,
+) -> list[dict[str, Any]]:
+    """Find person-initiated turns stuck in ``paused``/``reconciliation_required`` for 2m..24h.
+
+    Excludes Pulse/subagent/scheduled turns, turns already resumed (including automatic
+    worker resumes), conversations that started running again, and turns outside
+    ``scoped_project_ids``.
+    """
+    uid = str(user_id or "").strip()
+    if not uid:
+        return []
+    utc_now = _utcnow(now)
+    min_updated = utc_now - PAUSED_TURN_MAX_AGE
+    max_updated = utc_now - PAUSED_TURN_MIN_AGE
+    excluded = {str(t).strip() for t in exclude_turn_ids if str(t).strip()}
+    scoped = tuple(str(p).strip() for p in scoped_project_ids if str(p).strip())
+    excluded_cid = str(exclude_conversation_id or "").strip() or None
+
+    with engine.connect() as conn:
+        stmt = (
+            select(
+                conversation_turns.c.id.label("turn_row_id"),
+                conversation_turns.c.turn_id,
+                conversation_turns.c.conversation_id,
+                conversation_turns.c.assistant_message_id,
+                conversation_turns.c.state.label("turn_state"),
+                conversation_turns.c.updated_at,
+                conversations.c.title.label("conversation_title"),
+                conversations.c.project_id,
+                conversations.c.state.label("conversation_state"),
+                conversations.c.mode.label("conversation_mode"),
+                conversation_dispatches.c.state.label("dispatch_state"),
+                conversation_dispatches.c.last_error.label("dispatch_last_error"),
+            )
+            .select_from(
+                conversation_turns.join(
+                    conversations,
+                    (conversations.c.conversation_id == conversation_turns.c.conversation_id)
+                    & (conversations.c.user_id == uid),
+                ).outerjoin(
+                    conversation_dispatches,
+                    conversation_dispatches.c.turn_id == conversation_turns.c.turn_id,
+                )
+            )
+            .where(
+                conversation_turns.c.user_id == uid,
+                conversation_turns.c.state.in_(PAUSED_TURN_STATES),
+                conversation_turns.c.initiator_kind == "person",
+                conversation_turns.c.scheduled_by_schedule_id.is_(None),
+                conversations.c.mode.notin_(("pulse", "subagent")),
+                conversation_turns.c.updated_at >= _db_dt(engine, min_updated),
+                conversation_turns.c.updated_at <= _db_dt(engine, max_updated),
+            )
+            .order_by(conversation_turns.c.updated_at.asc())
+            .limit(max(1, int(limit)) * 3)
+        )
+        if scoped:
+            stmt = stmt.where(conversations.c.project_id.in_(scoped))
+        if excluded_cid:
+            stmt = stmt.where(conversations.c.conversation_id != excluded_cid)
+        rows = conn.execute(stmt).mappings().all()
+        if not rows:
+            return []
+
+        candidates: list[dict[str, Any]] = []
+        for row in rows:
+            turn_id = str(row["turn_id"])
+            if turn_id in excluded:
+                continue
+            updated_dt = _ensure_utc(row.get("updated_at"))
+            if updated_dt is None or updated_dt > max_updated or updated_dt < min_updated:
+                continue
+            conv_state = str(row.get("conversation_state") or "").strip().lower()
+            if conv_state in _ACTIVE_TURN_STATES:
+                continue
+            dispatch_state = str(row.get("dispatch_state") or "").strip().lower()
+            if dispatch_state and dispatch_state not in PAUSED_TURN_STATES:
+                continue
+            if _is_auto_resume_reason(row.get("dispatch_last_error")):
+                continue
+            candidates.append({**dict(row), "_updated_dt": updated_dt})
+
+        if not candidates:
+            return []
+
+        conv_ids = sorted({str(c["conversation_id"]) for c in candidates})
+        turn_ids = [str(c["turn_id"]) for c in candidates]
+
+        # Check if any candidate conversation has another active turn or a newer turn.
+        sibling_rows = (
+            conn.execute(
+                select(
+                    conversation_turns.c.id,
+                    conversation_turns.c.turn_id,
+                    conversation_turns.c.conversation_id,
+                    conversation_turns.c.state,
+                ).where(
+                    conversation_turns.c.user_id == uid,
+                    conversation_turns.c.conversation_id.in_(conv_ids),
+                )
+            )
+            .mappings()
+            .all()
+        )
+        active_convs: set[str] = set()
+        max_row_id_by_conv: dict[str, int] = {}
+        for srow in sibling_rows:
+            cid = str(srow["conversation_id"])
+            sid = int(srow["id"])
+            if cid not in max_row_id_by_conv or sid > max_row_id_by_conv[cid]:
+                max_row_id_by_conv[cid] = sid
+            sstate = str(srow.get("state") or "").strip().lower()
+            if sstate in _ACTIVE_TURN_STATES:
+                active_convs.add(cid)
+
+        # Fetch reconciliation / resume events for candidate conversations.
+        ev_rows = (
+            conn.execute(
+                select(
+                    conversation_events.c.id,
+                    conversation_events.c.conversation_id,
+                    conversation_events.c.event_type,
+                    conversation_events.c.message_id,
+                    conversation_events.c.payload,
+                    conversation_events.c.created_at,
+                )
+                .where(
+                    conversation_events.c.user_id == uid,
+                    conversation_events.c.conversation_id.in_(conv_ids),
+                    conversation_events.c.event_type.in_(("turn.reconciliation_required", "turn.resumed")),
+                )
+                .order_by(conversation_events.c.id.asc())
+            )
+            .mappings()
+            .all()
+        )
+        events_by_conv: dict[str, list[Mapping[str, Any]]] = {}
+        for erow in ev_rows:
+            events_by_conv.setdefault(str(erow["conversation_id"]), []).append(erow)
+
+        # Fetch auto-resume steps so turns resumed by the worker are never alerted.
+        step_rows = (
+            conn.execute(
+                select(
+                    conversation_turn_steps.c.turn_id,
+                    conversation_turn_steps.c.payload,
+                    conversation_turn_steps.c.created_at,
+                ).where(
+                    conversation_turn_steps.c.user_id == uid,
+                    conversation_turn_steps.c.turn_id.in_(turn_ids),
+                    conversation_turn_steps.c.kind == "queued_input",
+                )
+            )
+            .mappings()
+            .all()
+        )
+        latest_auto_resume_step: dict[str, datetime] = {}
+        for st_row in step_rows:
+            st_payload = _parse_json_mapping(st_row.get("payload"))
+            if _is_auto_resume_reason(st_payload.get("resume_reason")):
+                st_dt = _ensure_utc(st_row.get("created_at"))
+                if st_dt is not None:
+                    tid = str(st_row["turn_id"])
+                    prev = latest_auto_resume_step.get(tid)
+                    if prev is None or st_dt > prev:
+                        latest_auto_resume_step[tid] = st_dt
+
+        # Fetch fallback activity summaries for reason extraction when needed.
+        act_rows = (
+            conn.execute(
+                select(
+                    conversation_activity_events.c.turn_id,
+                    conversation_activity_events.c.summary,
+                    conversation_activity_events.c.payload,
+                )
+                .where(
+                    conversation_activity_events.c.user_id == uid,
+                    conversation_activity_events.c.turn_id.in_(turn_ids),
+                    conversation_activity_events.c.event_type == "turn.failed",
+                )
+                .order_by(conversation_activity_events.c.id.desc())
+            )
+            .mappings()
+            .all()
+        )
+        activity_by_turn: dict[str, Mapping[str, Any]] = {}
+        for arow in act_rows:
+            tid = str(arow["turn_id"])
+            if tid not in activity_by_turn:
+                activity_by_turn[tid] = arow
+
+    results: list[dict[str, Any]] = []
+    for cand in candidates:
+        cid = str(cand["conversation_id"])
+        tid = str(cand["turn_id"])
+        row_id = int(cand["turn_row_id"])
+        updated_dt: datetime = cand["_updated_dt"]
+        asst_msg_id = str(cand.get("assistant_message_id") or "").strip() or None
+
+        if cid in active_convs:
+            continue
+        if max_row_id_by_conv.get(cid, row_id) > row_id:
+            continue
+
+        last_reconcile_id = 0
+        last_reconcile_dt: datetime | None = None
+        last_reconcile_payload: dict[str, Any] = {}
+        last_resumed_id = 0
+        last_resumed_dt: datetime | None = None
+        for erow in events_by_conv.get(cid, ()):
+            if not _event_matches_turn(erow, turn_id=tid, assistant_message_id=asst_msg_id):
+                continue
+            eid = int(erow["id"])
+            edt = _ensure_utc(erow.get("created_at"))
+            etype = str(erow.get("event_type") or "")
+            if etype == "turn.reconciliation_required":
+                if eid >= last_reconcile_id:
+                    last_reconcile_id = eid
+                    last_reconcile_dt = edt
+                    last_reconcile_payload = _parse_json_mapping(erow.get("payload"))
+            elif etype == "turn.resumed":
+                if eid >= last_resumed_id:
+                    last_resumed_id = eid
+                    last_resumed_dt = edt
+
+        # Skip if the turn was resumed (by worker auto-resume or person) and has not re-paused since.
+        if last_resumed_id > last_reconcile_id:
+            continue
+        if last_resumed_dt is not None and (last_reconcile_dt is None or last_resumed_dt >= last_reconcile_dt):
+            continue
+        auto_step_dt = latest_auto_resume_step.get(tid)
+        if auto_step_dt is not None:
+            latest_pause_dt = max(updated_dt, last_reconcile_dt) if last_reconcile_dt is not None else updated_dt
+            if auto_step_dt >= latest_pause_dt:
+                continue
+
+        act = activity_by_turn.get(tid)
+        act_payload = _parse_json_mapping(act.get("payload")) if act is not None else {}
+        error_code = str(
+            last_reconcile_payload.get("code")
+            or cand.get("dispatch_last_error")
+            or act_payload.get("error_code")
+            or ""
+        ).strip()
+        raw_message = str(
+            last_reconcile_payload.get("message")
+            or act_payload.get("message")
+            or (act.get("summary") if act is not None else "")
+            or ""
+        ).strip()
+        reason_pt = _format_paused_turn_reason(error_code, raw_message, is_pt=True)
+        reason_en = _format_paused_turn_reason(error_code, raw_message, is_pt=False)
+        conv_title = str(cand.get("conversation_title") or "Conversa").strip()[:120] or "Conversa"
+        project_id = str(cand["project_id"]).strip() if cand.get("project_id") else None
+        paused_minutes = max(2, int((utc_now - updated_dt).total_seconds() // 60))
+
+        results.append(
+            {
+                "source": "paused_turn",
+                "turn_id": tid,
+                "turn_row_id": row_id,
+                "conversation_id": cid,
+                "assistant_message_id": asst_msg_id,
+                "project_id": project_id,
+                "title": conv_title,
+                "status": str(cand.get("turn_state") or "paused").strip().lower(),
+                "urgent": True,
+                "error_code": error_code,
+                "error_redacted": reason_pt,
+                "reason_pt": reason_pt,
+                "reason_en": reason_en,
+                "paused_minutes": paused_minutes,
+                "occurred_at": updated_dt.isoformat(),
+            }
+        )
+        if len(results) >= max(1, int(limit)):
+            break
+
+    return results
+
+
+def is_paused_turn_still_stalled(
+    engine: Engine,
+    *,
+    user_id: str,
+    conversation_id: str,
+    turn_id: str,
+    now: datetime | None = None,
+) -> bool:
+    """Re-verify right before delivery that a paused turn has not resumed or been superseded."""
+    uid = str(user_id or "").strip()
+    cid = str(conversation_id or "").strip()
+    tid = str(turn_id or "").strip()
+    if not uid or not cid or not tid:
+        return False
+    utc_now = _utcnow(now)
+    with engine.connect() as conn:
+        row = (
+            conn.execute(
+                select(
+                    conversation_turns.c.id.label("turn_row_id"),
+                    conversation_turns.c.state.label("turn_state"),
+                    conversation_turns.c.assistant_message_id,
+                    conversation_turns.c.updated_at,
+                    conversations.c.state.label("conversation_state"),
+                    conversation_dispatches.c.state.label("dispatch_state"),
+                    conversation_dispatches.c.last_error.label("dispatch_last_error"),
+                )
+                .select_from(
+                    conversation_turns.join(
+                        conversations,
+                        (conversations.c.conversation_id == conversation_turns.c.conversation_id)
+                        & (conversations.c.user_id == uid),
+                    ).outerjoin(
+                        conversation_dispatches,
+                        conversation_dispatches.c.turn_id == conversation_turns.c.turn_id,
+                    )
+                )
+                .where(
+                    conversation_turns.c.user_id == uid,
+                    conversation_turns.c.conversation_id == cid,
+                    conversation_turns.c.turn_id == tid,
+                )
+                .limit(1)
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            return False
+        if str(row.get("turn_state") or "").strip().lower() not in PAUSED_TURN_STATES:
+            return False
+        if str(row.get("conversation_state") or "").strip().lower() in _ACTIVE_TURN_STATES:
+            return False
+        dispatch_state = str(row.get("dispatch_state") or "").strip().lower()
+        if dispatch_state and dispatch_state not in PAUSED_TURN_STATES:
+            return False
+        if _is_auto_resume_reason(row.get("dispatch_last_error")):
+            return False
+
+        row_id = int(row["turn_row_id"])
+        other_running_or_newer = conn.execute(
+            select(conversation_turns.c.id)
+            .where(
+                conversation_turns.c.user_id == uid,
+                conversation_turns.c.conversation_id == cid,
+                or_(
+                    conversation_turns.c.state.in_(tuple(_ACTIVE_TURN_STATES)),
+                    conversation_turns.c.id > row_id,
+                ),
+            )
+            .limit(1)
+        ).first()
+        if other_running_or_newer is not None:
+            return False
+
+        asst_msg_id = str(row.get("assistant_message_id") or "").strip() or None
+        ev_rows = (
+            conn.execute(
+                select(
+                    conversation_events.c.id,
+                    conversation_events.c.event_type,
+                    conversation_events.c.message_id,
+                    conversation_events.c.payload,
+                    conversation_events.c.created_at,
+                )
+                .where(
+                    conversation_events.c.user_id == uid,
+                    conversation_events.c.conversation_id == cid,
+                    conversation_events.c.event_type.in_(("turn.reconciliation_required", "turn.resumed")),
+                )
+                .order_by(conversation_events.c.id.asc())
+            )
+            .mappings()
+            .all()
+        )
+        last_reconcile_id = 0
+        last_reconcile_dt: datetime | None = None
+        last_resumed_id = 0
+        last_resumed_dt: datetime | None = None
+        for erow in ev_rows:
+            if not _event_matches_turn(erow, turn_id=tid, assistant_message_id=asst_msg_id):
+                continue
+            eid = int(erow["id"])
+            edt = _ensure_utc(erow.get("created_at"))
+            etype = str(erow.get("event_type") or "")
+            if etype == "turn.reconciliation_required" and eid >= last_reconcile_id:
+                last_reconcile_id = eid
+                last_reconcile_dt = edt
+            elif etype == "turn.resumed" and eid >= last_resumed_id:
+                last_resumed_id = eid
+                last_resumed_dt = edt
+        if last_resumed_id > last_reconcile_id:
+            return False
+        if last_resumed_dt is not None and (last_reconcile_dt is None or last_resumed_dt >= last_reconcile_dt):
+            return False
+
+        updated_dt = _ensure_utc(row.get("updated_at")) or utc_now
+        step_rows = (
+            conn.execute(
+                select(
+                    conversation_turn_steps.c.payload,
+                    conversation_turn_steps.c.created_at,
+                ).where(
+                    conversation_turn_steps.c.user_id == uid,
+                    conversation_turn_steps.c.turn_id == tid,
+                    conversation_turn_steps.c.kind == "queued_input",
+                )
+            )
+            .mappings()
+            .all()
+        )
+        latest_pause_dt = max(updated_dt, last_reconcile_dt) if last_reconcile_dt is not None else updated_dt
+        for st_row in step_rows:
+            st_payload = _parse_json_mapping(st_row.get("payload"))
+            if _is_auto_resume_reason(st_payload.get("resume_reason")):
+                st_dt = _ensure_utc(st_row.get("created_at"))
+                if st_dt is not None and st_dt >= latest_pause_dt:
+                    return False
+
+    return True
 
 
 def _lookup_last_assistant_message(
@@ -462,7 +985,43 @@ def has_pending_task_finished_events(
         payload = _parse_json_mapping(row.get("payload_json"))
         created_dt = _ensure_utc(row.get("created_at")) or utc_now
         unseen.append((payload, created_dt))
-    return _cursor_and_events_ready(cursor, unseen, quiet_hours=quiet_hours, utc_now=utc_now)
+    if _cursor_and_events_ready(cursor, unseen, quiet_hours=quiet_hours, utc_now=utc_now):
+        return True
+
+    # Also wake immediately when a person-initiated conversation turn has been paused by error >= 2 min.
+    if not is_in_quiet_hours(quiet_hours, utc_now):
+        with engine.connect() as conn:
+            prow = (
+                conn.execute(
+                    select(
+                        pulse_instances.c.scoped_project_ids_json,
+                        pulse_instances.c.primary_conversation_id,
+                    ).where(
+                        pulse_instances.c.pulse_id == pulse_id,
+                        pulse_instances.c.user_id == user_id,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+        scoped_projects = _parse_str_tuple(prow.get("scoped_project_ids_json")) if prow else ()
+        primary_cid = str(prow.get("primary_conversation_id") or "").strip() or None if prow else None
+        notified_paused = {
+            str(k).strip()
+            for k in (cursor.get("notified_paused_turns") or {}).keys()
+            if str(k).strip()
+        }
+        if find_stalled_paused_turns(
+            engine,
+            user_id=user_id,
+            scoped_project_ids=scoped_projects,
+            exclude_turn_ids=notified_paused,
+            exclude_conversation_id=primary_cid,
+            now=utc_now,
+            limit=1,
+        ):
+            return True
+    return False
 
 
 def has_any_pending_pulse_task_events(engine: Engine, *, now: datetime | None = None) -> bool:
@@ -472,13 +1031,13 @@ def has_any_pending_pulse_task_events(engine: Engine, *, now: datetime | None = 
       If any Pulse already has a ready cursor buffer (closed window, ended quiet hours, or suppressed failures),
       return True immediately in 1 query.
     Step 2 (1 lightweight aggregate query): filter ``pulse_events`` strictly by ``id > last_event_id`` IN SQL
-      selecting only ``(pulse_id, MIN(created_at), COUNT(id))`` — NEVER loading ``payload_json`` or historical rows.
+      unioned with a lightweight count of stalled paused person turns (2m..24h) — NEVER loading ``payload_json``.
       In the common idle case (even with 1000+ historical consumed events), Step 2 returns 0 rows and exits.
-    Step 3 (only when unseen events actually exist above cursor): inspect at most 50 unseen rows for those pulses.
+    Step 3 (only when unseen events or paused turns actually exist): bounded inspection.
     """
     utc_now = _utcnow(now)
     with engine.connect() as conn:
-        # Query 1: Cursors + quiet hours only (no pulse_events join).
+        # Query 1: Cursors + quiet hours + scope only (no pulse_events join).
         pulse_rows = (
             conn.execute(
                 select(
@@ -486,6 +1045,8 @@ def has_any_pending_pulse_task_events(engine: Engine, *, now: datetime | None = 
                     pulse_instances.c.user_id,
                     pulse_instances.c.status,
                     pulse_instances.c.quiet_hours_json,
+                    pulse_instances.c.scoped_project_ids_json,
+                    pulse_instances.c.primary_conversation_id,
                     pulse_observation_cursors.c.cursor_json,
                 )
                 .select_from(
@@ -509,6 +1070,7 @@ def has_any_pending_pulse_task_events(engine: Engine, *, now: datetime | None = 
 
         limited_ids = {str(row["pulse_id"]) for row in pulse_rows if row["status"] == "quota_limited"}
         pulse_meta: dict[str, tuple[str, Mapping[str, Any] | None, dict[str, Any], int]] = {}
+        awake_pulses_by_user: dict[str, list[tuple[tuple[str, ...], str | None, set[str]]]] = {}
         for row in pulse_rows:
             pid = str(row["pulse_id"])
             uid = str(row["user_id"])
@@ -518,8 +1080,18 @@ def has_any_pending_pulse_task_events(engine: Engine, *, now: datetime | None = 
                 return True
             last_event_id = int(cursor.get("last_event_id") or 0)
             pulse_meta[pid] = (uid, qh, cursor, last_event_id)
+            if not is_in_quiet_hours(qh, utc_now):
+                scoped = _parse_str_tuple(row.get("scoped_project_ids_json"))
+                primary_cid = str(row.get("primary_conversation_id") or "").strip() or None
+                notified_paused = {
+                    str(k).strip()
+                    for k in (cursor.get("notified_paused_turns") or {}).keys()
+                    if str(k).strip()
+                }
+                awake_pulses_by_user.setdefault(uid, []).append((scoped, primary_cid, notified_paused))
 
-        # Query 2: Lightweight aggregate strictly filtered by id > last_event_id in SQL, zero payload_json.
+        # Query 2: Lightweight aggregate strictly filtered by id > last_event_id in SQL, zero payload_json,
+        # unioned with person-initiated paused turns (2m..24h) so idle checks remain exactly 2 SQL queries.
         per_pulse_filters = [
             and_(
                 pulse_events.c.pulse_id == pid,
@@ -528,30 +1100,61 @@ def has_any_pending_pulse_task_events(engine: Engine, *, now: datetime | None = 
             )
             for pid, (uid, _qh, _cur, last_id) in pulse_meta.items()
         ]
-        agg_rows = (
-            conn.execute(
+        task_agg_stmt = (
+            select(
+                literal("task_event").label("row_kind"),
+                pulse_events.c.pulse_id.label("key_id"),
+                func.count(pulse_events.c.id).label("unseen_count"),
+            )
+            .where(
+                pulse_events.c.event_type == "pulse.task.finished",
+                or_(*per_pulse_filters),
+            )
+            .group_by(pulse_events.c.pulse_id)
+        )
+        if awake_pulses_by_user:
+            paused_agg_stmt = (
                 select(
-                    pulse_events.c.pulse_id,
-                    func.min(pulse_events.c.created_at).label("min_created_at"),
-                    func.count(pulse_events.c.id).label("unseen_count"),
+                    literal("paused_turn").label("row_kind"),
+                    conversation_turns.c.user_id.label("key_id"),
+                    func.count(conversation_turns.c.id).label("unseen_count"),
+                )
+                .select_from(
+                    conversation_turns.join(
+                        conversations,
+                        (conversations.c.conversation_id == conversation_turns.c.conversation_id)
+                        & (conversations.c.user_id == conversation_turns.c.user_id),
+                    )
                 )
                 .where(
-                    pulse_events.c.event_type == "pulse.task.finished",
-                    or_(*per_pulse_filters),
+                    conversation_turns.c.user_id.in_(sorted(awake_pulses_by_user.keys())),
+                    conversation_turns.c.state.in_(PAUSED_TURN_STATES),
+                    conversation_turns.c.initiator_kind == "person",
+                    conversation_turns.c.scheduled_by_schedule_id.is_(None),
+                    conversations.c.mode.notin_(("pulse", "subagent")),
+                    conversation_turns.c.updated_at >= _db_dt(engine, utc_now - PAUSED_TURN_MAX_AGE),
+                    conversation_turns.c.updated_at <= _db_dt(engine, utc_now - PAUSED_TURN_MIN_AGE),
                 )
-                .group_by(pulse_events.c.pulse_id)
+                .group_by(conversation_turns.c.user_id)
             )
-            .mappings()
-            .all()
-        )
+            agg_rows = conn.execute(union_all(task_agg_stmt, paused_agg_stmt)).mappings().all()
+        else:
+            agg_rows = conn.execute(task_agg_stmt).mappings().all()
         if not agg_rows:
             return False
 
-        # Query 3 (only for pulses that actually have unseen events > last_event_id): bounded inspection.
+        # Query 3 (only for pulses/users that actually have unseen events or paused turns): bounded inspection.
+        paused_user_ids: list[str] = []
         for agg in agg_rows:
-            pid = str(agg["pulse_id"])
+            row_kind = str(agg.get("row_kind") or "task_event")
+            if int(agg.get("unseen_count") or 0) <= 0:
+                continue
+            if row_kind == "paused_turn":
+                paused_user_ids.append(str(agg["key_id"]))
+                continue
+            pid = str(agg["key_id"])
             meta = pulse_meta.get(pid)
-            if meta is None or int(agg.get("unseen_count") or 0) <= 0:
+            if meta is None:
                 continue
             uid, qh, cursor, last_event_id = meta
             ev_rows = (
@@ -581,6 +1184,19 @@ def has_any_pending_pulse_task_events(engine: Engine, *, now: datetime | None = 
                 unseen.append((payload, created_dt))
             if _cursor_and_events_ready(cursor, unseen, quiet_hours=qh, utc_now=utc_now):
                 return True
+
+    for uid in paused_user_ids:
+        for scoped, primary_cid, notified_paused in awake_pulses_by_user.get(uid, ()):
+            if find_stalled_paused_turns(
+                engine,
+                user_id=uid,
+                scoped_project_ids=scoped,
+                exclude_turn_ids=notified_paused,
+                exclude_conversation_id=primary_cid,
+                now=utc_now,
+                limit=1,
+            ):
+                return True
     return False
 
 
@@ -601,6 +1217,17 @@ class TaskFinishedCollector:
         last_event_id = int(cursor.get("last_event_id") or 0)
         last_result_hashes: dict[str, str] = dict(cursor.get("last_result_hashes") or {})
         failure_notified_at: dict[str, str] = dict(cursor.get("failure_notified_at") or {})
+        notified_paused_turns: dict[str, str] = {
+            str(k).strip(): str(v)
+            for k, v in (cursor.get("notified_paused_turns") or {}).items()
+            if str(k).strip()
+        }
+        paused_prune_cutoff = utc_now - timedelta(days=7)
+        notified_paused_turns = {
+            k: v
+            for k, v in notified_paused_turns.items()
+            if (parsed := _ensure_utc(v)) is None or parsed >= paused_prune_cutoff
+        }
         deferred_events: list[dict[str, Any]] = [
             dict(item) for item in (cursor.get("deferred_events") or []) if isinstance(item, Mapping)
         ]
@@ -846,11 +1473,53 @@ class TaskFinishedCollector:
                 )
             )
 
+        # Detect person-initiated turns stalled in paused/reconciliation_required (2m..24h)
+        # and route them through the exact same Zero-LLM deterministic urgent task-report channel.
+        if not in_quiet:
+            paused_items = find_stalled_paused_turns(
+                engine,
+                user_id=pulse.user_id,
+                scoped_project_ids=pulse.scoped_project_ids,
+                exclude_turn_ids=notified_paused_turns.keys(),
+                exclude_conversation_id=pulse.primary_conversation_id,
+                now=utc_now,
+                limit=10,
+            )
+            for p_item in paused_items:
+                p_tid = str(p_item["turn_id"])
+                notified_paused_turns[p_tid] = utc_now.isoformat()
+                p_dt = _ensure_utc(p_item.get("occurred_at")) or utc_now
+                p_group_key = f"paused_turn:{p_tid}"
+                deltas.append(
+                    ObservationDelta(
+                        collector_name=self.name,
+                        kind="task_finished_group",
+                        summary=f"Paused turn in {p_item['title']}: {p_item['reason_pt']}"[:400],
+                        source_ref=p_group_key,
+                        tainted=False,
+                        project_id=p_item.get("project_id"),
+                        topic_tags=("conversation", "paused_turn", "reconciliation"),
+                        occurred_at=p_dt,
+                        metadata={
+                            "group_key": p_group_key,
+                            "items": [p_item],
+                            "has_failure": False,
+                            "has_auto_pause": False,
+                            "has_urgent": True,
+                            "paused_turn": True,
+                            "suppressed_failures_count": 0,
+                            "suppressed_failure_titles": [],
+                        },
+                    )
+                )
+
         # Cap cursor maps to keep JSON compact
         if len(last_result_hashes) > 300:
             last_result_hashes = dict(list(last_result_hashes.items())[-300:])
         if len(failure_notified_at) > 300:
             failure_notified_at = dict(list(failure_notified_at.items())[-300:])
+        if len(notified_paused_turns) > 500:
+            notified_paused_turns = dict(list(notified_paused_turns.items())[-500:])
         if len(next_deferred) > 50:
             next_deferred = next_deferred[-50:]
         if len(delivered_timestamps) > 200:
@@ -860,6 +1529,7 @@ class TaskFinishedCollector:
             "last_event_id": max_seen_id,
             "last_result_hashes": last_result_hashes,
             "failure_notified_at": failure_notified_at,
+            "notified_paused_turns": notified_paused_turns,
             "deferred_events": next_deferred,
             "pending_window_events": next_pending_window,
             "window_flush_at": next_window_flush_at.isoformat() if next_window_flush_at is not None else None,
@@ -921,6 +1591,7 @@ def _report_footer(items: Sequence[Mapping[str, Any]], *, is_pt: bool) -> str:
 def build_task_finished_proposals(
     batch: ObservationBatch,
     *,
+    engine: Engine | None = None,
     pulse: PulseInstance | None = None,
     effective_language: str = "pt-BR",
     composer: TaskReportComposer | None = None,
@@ -1037,6 +1708,87 @@ def build_task_finished_proposals(
             ).strip()
         )
         primary_title = str(first.get("title") or primary_entity_id).strip()[:120]
+
+        if len(items) == 1 and str(first.get("source") or "").strip().lower() == "paused_turn":
+            turn_id = str(first.get("turn_id") or "").strip()
+            conv_id = str(first.get("conversation_id") or "").strip()
+            uid = str(pulse.user_id if pulse is not None else batch.user_id).strip()
+            # Never notify if the conversation resumed running or finished before delivery.
+            if engine is not None and uid and conv_id and turn_id:
+                if not is_paused_turn_still_stalled(
+                    engine,
+                    user_id=uid,
+                    conversation_id=conv_id,
+                    turn_id=turn_id,
+                    now=now,
+                ):
+                    continue
+            reason_pt = str(first.get("reason_pt") or first.get("error_redacted") or "").strip() or (
+                "ocorreu um erro ou interrupção e ela precisa de confirmação para continuar"
+            )
+            reason_en = str(first.get("reason_en") or first.get("error_redacted") or "").strip() or (
+                "an error or interruption occurred and it needs confirmation to continue"
+            )
+            link_line = (
+                f"\n[Abrir conversa](/chats/{conv_id})" if conv_id else ""
+            ) if is_pt else (f"\n[Open conversation](/chats/{conv_id})" if conv_id else "")
+            if is_pt:
+                title = f"Aba pausada: {primary_title}"[:120]
+                proactive_msg = (
+                    f"A aba **{primary_title}** parou e ficou pausada porque {reason_pt}. "
+                    f"Abra a aba e clique em **Retomar** para continuar de onde ela parou.{link_line}"
+                )
+                why_now = "Aba parada por erro aguardando você clicar em Retomar."
+            else:
+                title = f"Tab paused: {primary_title}"[:120]
+                proactive_msg = (
+                    f"The tab **{primary_title}** stopped and is paused because {reason_en}. "
+                    f"Open the tab and click **Resume** to pick up where it left off.{link_line}"
+                )
+                why_now = "Conversation tab paused after an error and waiting for Resume."
+            anchor = {
+                "kind": "task",
+                "id": turn_id or conv_id or group_key,
+                "label": primary_title,
+            }
+            resolved_urgency = "immediate" if not in_quiet_now else "normal"
+            proposals.append(
+                ReflectionProposal(
+                    kind="blocked_followup",
+                    title=title,
+                    summary_markdown=proactive_msg[:2000],
+                    proactive_message=proactive_msg[:4000],
+                    why_now=why_now,
+                    urgency=resolved_urgency,
+                    project_id=delta.project_id or (str(first.get("project_id") or "").strip() or None),
+                    topic_tags=("conversation", "paused_turn", "reconciliation"),
+                    dedupe_key=f"system:paused_turn:{turn_id or group_key}",
+                    tainted=False,
+                    source_links=tuple(source_links),
+                    anchor=anchor,
+                    message_kind="task_report",
+                    metadata={
+                        "deterministic_system": True,
+                        "task_report": True,
+                        "informational_only": True,
+                        "paused_turn": True,
+                        "paused_turn_id": turn_id or None,
+                        "conversation_id": conv_id or None,
+                        "covered_schedule_ids": [],
+                        "pulse_anchor": anchor,
+                    },
+                    scores=DecisionScores(
+                        relevance=0.94,
+                        urgency=0.94,
+                        impact=0.88,
+                        novelty=0.88,
+                        confidence=0.99,
+                        user_receptivity=0.92,
+                        cost_efficiency=1.0,
+                    ),
+                )
+            )
+            continue
 
         if len(items) == 1:
             status = str(first.get("status") or "succeeded").strip().lower()
@@ -1256,6 +2008,9 @@ __all__ = [
     "COALESCENCE_WINDOW_SECONDS",
     "DEFAULT_MAX_DAILY_TASK_REPORTS",
     "FAILURE_DEDUP_HOURS",
+    "PAUSED_TURN_MAX_AGE",
+    "PAUSED_TURN_MIN_AGE",
+    "PAUSED_TURN_STATES",
     "TASK_FINISHED_COLLECTOR_NAME",
     "TASK_REPORT_PULSE_STATUSES",
     "TaskFinishedCollector",
@@ -1263,6 +2018,8 @@ __all__ = [
     "build_task_finished_proposals",
     "emit_pulse_task_finished",
     "extract_final_sentences",
+    "find_stalled_paused_turns",
     "has_any_pending_pulse_task_events",
     "has_pending_task_finished_events",
+    "is_paused_turn_still_stalled",
 ]

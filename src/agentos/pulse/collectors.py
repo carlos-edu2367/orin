@@ -128,6 +128,7 @@ _OBJECTIVE_DEADLINE_WINDOW = timedelta(hours=72)
 _OBJECTIVE_STALE_AFTER = timedelta(days=14)
 _WAITING_TURN_THRESHOLD = timedelta(minutes=10)
 _WAITING_TURN_MAX_AGE = timedelta(hours=24)
+_PAUSED_TURN_THRESHOLD = timedelta(minutes=2)
 _HIGH_SIGNAL_MEMORY_KINDS: frozenset[str] = frozenset({"preference", "milestone"})
 _EXPLICIT_GOAL_MEMORY_KINDS: frozenset[str] = frozenset({"goal", "objective", "instruction", "rule"})
 _EXPLICIT_GOAL_MEMORY_TAGS: frozenset[str] = frozenset(
@@ -1759,12 +1760,15 @@ def build_recent_context_snapshot(
                     actively_executing_convs.add(cid)
                 active_sessions.append(dict(conv_item))
 
-        # 3) Stalled waiting_user turns (>= 10 min) or recent failed/interrupted turns (last 24h)
+        # 3) Stalled waiting_user turns (>= 10 min), paused/reconciliation_required turns (>= 2 min),
+        #    or recent failed/interrupted turns (last 24h)
+        paused_cutoff = utc_now - _PAUSED_TURN_THRESHOLD
         stalled_stmt = (
             select(
                 conversation_turns.c.turn_id,
                 conversation_turns.c.conversation_id,
                 conversation_turns.c.state,
+                conversation_turns.c.initiator_kind,
                 conversation_turns.c.updated_at,
                 conversations.c.title.label("conversation_title"),
                 conversations.c.project_id,
@@ -1782,7 +1786,9 @@ def build_recent_context_snapshot(
                     conversation_turns.c.state == "waiting_user",
                     not_(conversation_turns.c.idempotency_key.startswith(PULSE_DISPATCH_KEY_PREFIX, autoescape=True)),
                 ),
-                conversation_turns.c.state.in_(("waiting_user", "failed", "interrupted")),
+                conversation_turns.c.state.in_(
+                    ("waiting_user", "paused", "reconciliation_required", "failed", "interrupted")
+                ),
                 conversation_turns.c.updated_at >= _db_cutoff(fail_cutoff),
             )
             .order_by(conversation_turns.c.updated_at.desc())
@@ -1795,7 +1801,12 @@ def build_recent_context_snapshot(
         recovered_convs: set[str] = set()
         failed_conv_latest: dict[str, datetime] = {}
         for srow in stalled_rows:
-            if str(srow.get("state") or "").strip().lower() in {"failed", "interrupted"}:
+            if str(srow.get("state") or "").strip().lower() in {
+                "failed",
+                "interrupted",
+                "paused",
+                "reconciliation_required",
+            }:
                 cid = str(srow["conversation_id"])
                 upd = _ensure_utc(srow.get("updated_at")) or utc_now
                 if cid not in failed_conv_latest or upd > failed_conv_latest[cid]:
@@ -1827,12 +1838,19 @@ def build_recent_context_snapshot(
             if cid in seen_stalled_convs:
                 continue
             state = str(srow.get("state") or "").strip().lower()
-            if state in {"failed", "interrupted"} and (
+            if state in {"paused", "reconciliation_required"} and (
+                str(srow.get("initiator_kind") or "").strip().lower() != "person"
+                or str(srow.get("mode") or "").strip().lower() in {"pulse", "subagent"}
+            ):
+                continue
+            if state in {"failed", "interrupted", "paused", "reconciliation_required"} and (
                 cid in actively_executing_convs or cid in recovered_convs
             ):
                 continue
             updated = _ensure_utc(srow.get("updated_at")) or utc_now
             if state == "waiting_user" and updated > waiting_cutoff:
+                continue
+            if state in {"paused", "reconciliation_required"} and updated > paused_cutoff:
                 continue
             seen_stalled_convs.add(cid)
             stalled_failed.append(

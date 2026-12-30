@@ -148,48 +148,47 @@ def test_search_client_protocol_and_user_vault_resolution(tmp_path) -> None:
     engine.dispose()
 
 
-def test_native_metasearch_fuses_bing_and_ddg_deduplicates_and_filters_private_urls() -> None:
-    import base64
+def test_native_metasearch_fuses_engines_deduplicates_and_filters_private_urls() -> None:
     from agentos.agentic.metasearch import NativeMetasearchClient
 
-    encoded_bing_target = "a1" + base64.urlsafe_b64encode(b"https://fastapi.tiangolo.com/").decode("ascii").rstrip("=")
-    bing_xml = f"""<?xml version="1.0" encoding="utf-8"?>
-    <rss version="2.0"><channel>
-      <item>
-        <title>FastAPI Official Docs</title>
-        <link>https://www.bing.com/ck/a?u={encoded_bing_target}</link>
-        <description>Modern fast Python web framework.</description>
-      </item>
-      <item>
-        <title>Internal SSRF</title>
-        <link>http://127.0.0.1:9000/secret</link>
-        <description>must be dropped</description>
-      </item>
-      <item>
-        <title>Python Tutorial</title>
-        <link>https://docs.python.org/3/?utm_source=bing</link>
-        <description>Official Python documentation.</description>
-      </item>
-    </channel></rss>"""
-
-    ddg_html = """<html><body>
-      <div class="result">
-        <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.python.org%2F3%2F">Python 3 Docs</a>
-        <a class="result__snippet">Official Python 3 documentation &amp; guides.</a>
+    seznam_html = """<html><body>
+      <div>
+        <h3><a data-e-a="heading" href="https://fastapi.tiangolo.com/"><span>FastAPI Official Docs</span></a></h3>
+        <a data-e-a="reference" href="https://fastapi.tiangolo.com/">fastapi.tiangolo.com</a>
+        <div><span>Modern fast Python web framework for building APIs.</span></div>
       </div>
-      <div class="result">
-        <a class="result__a" href="https://github.com/fastapi/fastapi">FastAPI GitHub</a>
-        <a class="result__snippet">FastAPI repository on GitHub.</a>
+      <div>
+        <h3><a data-e-a="heading" href="http://127.0.0.1:9000/secret"><span>Internal SSRF</span></a></h3>
+        <a data-e-a="reference" href="http://127.0.0.1:9000/secret">127.0.0.1</a>
+        <div><span>python fastapi must be dropped</span></div>
+      </div>
+      <div>
+        <h3><a data-e-a="heading" href="https://docs.python.org/3/?utm_source=seznam"><span>Python Tutorial</span></a></h3>
+        <a data-e-a="reference" href="https://docs.python.org/3/">docs.python.org</a>
+        <div><span>Official Python documentation.</span></div>
       </div>
     </body></html>"""
 
+    rightdao_html = """<html><body><div class="results">
+      <div class="item">
+        <div class="title"><a href="https://docs.python.org/3/"><div>Python 3 Docs</div></a></div>
+        <div class="description">Official Python 3 documentation &amp; guides.</div>
+      </div>
+      <div class="item">
+        <div class="title"><a href="https://github.com/fastapi/fastapi"><div>FastAPI GitHub</div></a></div>
+        <div class="description">FastAPI repository on GitHub.</div>
+      </div>
+    </div></body></html>"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         host = request.url.host or ""
-        if "bing.com" in host:
-            return httpx.Response(200, text=bing_xml)
-        if "duckduckgo.com" in host:
-            return httpx.Response(200, text=ddg_html)
-        return httpx.Response(200, json={"query": {"search": []}})
+        if "seznam.cz" in host:
+            return httpx.Response(200, text=seznam_html)
+        if "rightdao.com" in host:
+            return httpx.Response(200, text=rightdao_html)
+        if "wikipedia.org" in host:
+            return httpx.Response(200, json={"query": {"search": []}})
+        return httpx.Response(200, text="")
 
     client = NativeMetasearchClient(httpx.Client(transport=httpx.MockTransport(handler)))
     results = client.search("python fastapi", limit=5)
@@ -197,7 +196,7 @@ def test_native_metasearch_fuses_bing_and_ddg_deduplicates_and_filters_private_u
     urls = [r.url for r in results]
     # Private loopback URL filtered out
     assert all("127.0.0.1" not in u for u in urls)
-    # docs.python.org/3/ appeared in BOTH Bing (?utm_source=bing) and DDG -> deduplicated & boosted by RRF!
+    # docs.python.org/3/ appeared in BOTH Seznam (?utm_source=seznam) and RightDao -> deduplicated & boosted by RRF!
     assert sum("docs.python.org/3" in u for u in urls) == 1
     assert any("fastapi.tiangolo.com" in u for u in urls)
     assert any("github.com/fastapi/fastapi" in u for u in urls)
@@ -274,18 +273,17 @@ def test_native_metasearch_works_via_agent_toolset_without_api_key(tmp_path) -> 
     from agentos.agentic.metasearch import NativeMetasearchClient
     from agentos.agentic.workspace import ConversationWorkspace
 
-    bing_xml = """<?xml version="1.0" encoding="utf-8"?>
-    <rss version="2.0"><channel>
-      <item>
-        <title>Docs Result</title>
-        <link>https://docs.python.org/3/library/asyncio.html</link>
-        <description>Asynchronous I/O in Python.</description>
-      </item>
-    </channel></rss>"""
+    seznam_html = """<html><body>
+      <div>
+        <h3><a data-e-a="heading" href="https://docs.python.org/3/library/asyncio.html"><span>asyncio — Asynchronous I/O</span></a></h3>
+        <a data-e-a="reference" href="https://docs.python.org/3/library/asyncio.html">docs.python.org</a>
+        <div><span>Asynchronous I/O in Python with asyncio event loop.</span></div>
+      </div>
+    </body></html>"""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if "bing.com" in (request.url.host or ""):
-            return httpx.Response(200, text=bing_xml)
+        if "seznam.cz" in (request.url.host or ""):
+            return httpx.Response(200, text=seznam_html)
         return httpx.Response(202, text="")
 
     client = NativeMetasearchClient(httpx.Client(transport=httpx.MockTransport(handler)))
