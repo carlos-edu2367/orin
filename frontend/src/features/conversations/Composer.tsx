@@ -8,7 +8,7 @@ import type { BuiltinCommand } from '../commands/builtins'
 import { PENDING, useKeybindingHandlers, useKeybindings } from '../keybindings/engine'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import type { SkillSummary } from '../../api/skills'
-import type { CodeModeChoice, ConversationMode } from '../../api/conversations'
+import type { CodeModeChoice, ConversationMode, SubagentDisplayMode } from '../../api/conversations'
 import type { TodoItem } from './activityTypes'
 import { useTheme } from '../../app/ThemeContext'
 import { EffortPicker, type EffortPickerProps } from '../../components/EffortPicker'
@@ -36,6 +36,14 @@ import {
 } from './SessionContextPopover'
 
 export { formatPermissionModePill, formatPermissionModeTitle }
+
+export type ComposerSubagentModeControlProps = {
+  mode: SubagentDisplayMode
+  loading?: boolean
+  runningSubagents?: number
+  stalledSubagents?: number
+  onToggle: () => void
+}
 
 export type ComposerProps = {
   value?: string
@@ -115,6 +123,8 @@ export type ComposerProps = {
   effortControl?: EffortPickerProps
   /** Tree-style Agent Map + Session Tasks popover placed next to effort controls. */
   agentMapControl?: AgentMapControlProps
+  /** One-click toggle between 'background' (clean chat) and 'inline' subagent activity. */
+  subagentModeControl?: ComposerSubagentModeControlProps
   /** Multi-account CLI switcher (only rendered when 2+ enabled accounts are configured). */
   cliAccountControl?: CliAccountSwitcherProps
   /** 0.13 WS-E6: Subscription quota ring and popover next to the model/effort controls. */
@@ -242,6 +252,7 @@ export function Composer({
   worktreeIsolated, onWorktreeIsolatedChange, worktreeBranch = null,
   effortControl,
   agentMapControl,
+  subagentModeControl,
   cliAccountControl,
   quotaControl,
   btwOpen = false,
@@ -1160,6 +1171,32 @@ export function Composer({
               />
             )}
             {agentMapControl && <AgentMapPopover {...agentMapControl} />}
+            {subagentModeControl && (() => {
+              const isBackground = subagentModeControl.mode === 'background'
+              const hasStalled = (subagentModeControl.stalledSubagents ?? 0) > 0
+              const hasRunning = (subagentModeControl.runningSubagents ?? 0) > 0
+              const tooltip = isBackground
+                ? 'Subagentes trabalham em segundo plano sem poluir o chat (clique para acompanhar no chat)'
+                : 'Mostrando atividade dos subagentes no chat (clique para mudar para 2º plano)'
+              return (
+                <button
+                  type="button"
+                  className={`composer__subagent-mode${isBackground ? ' is-background' : ' is-inline'}${hasStalled ? ' has-alert' : ''}`}
+                  data-testid="subagent-mode-toggle"
+                  data-subagent-mode={subagentModeControl.mode}
+                  aria-pressed={isBackground}
+                  aria-label={isBackground ? 'Subagentes em 2º plano' : 'Subagentes no chat'}
+                  title={tooltip}
+                  disabled={disabled || subagentModeControl.loading}
+                  onClick={subagentModeControl.onToggle}
+                >
+                  {(hasRunning || hasStalled) && (
+                    <span className="composer__subagent-mode-dot" aria-hidden="true" />
+                  )}
+                  <span>{isBackground ? '2º plano' : 'No chat'}</span>
+                </button>
+              )
+            })()}
             {cliAccountControl && (
               <CliAccountSwitcher
                 {...cliAccountControl}

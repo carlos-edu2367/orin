@@ -2121,6 +2121,7 @@ class AgenticTurnRuntime:
                     continue
                 from .background_wait import (
                     background_wait_timeout,
+                    has_pending_awaited_processes,
                     has_pending_background_work,
                     should_wake_for_queued_turn,
                     take_background_notifications,
@@ -2130,14 +2131,35 @@ class AgenticTurnRuntime:
 
                 conv_id = str(turn.get("conversation_id") or "")
                 since_mono = getattr(self, "_started_mono", None)
-                if (
-                    not is_subagent
-                    and not bool(turn.get("is_subagent"))
+                main_turn = bool(not is_subagent and not bool(turn.get("is_subagent")) and conv_id)
+                pending_background = bool(
+                    main_turn
                     and not final_iteration
-                    and conv_id
                     and has_pending_background_work(conv_id, self.toolset, since_monotonic=since_mono)
-                    and self._bg_continuations < MAX_BACKGROUND_CONTINUATIONS
-                ):
+                )
+                if main_turn:
+                    from .background_agents import BACKGROUND_AGENTS
+                    from .background_watchdog import get_subagent_mode
+                    from .person_request import stops_for_person
+
+                    needs_person = stops_for_person(turn, "".join(text_parts))
+                    BACKGROUND_AGENTS.hold_for_person(conv_id, held=needs_person)
+                    if needs_person:
+                        # The question stays last on the screen; what is still running reports on the next turn.
+                        pending_background = False
+                    elif BACKGROUND_AGENTS.consume_release_to_background(conv_id):
+                        pending_background = False
+                    elif (
+                        pending_background
+                        and get_subagent_mode(conv_id, engine=getattr(self.store, "_engine", None)) == "background"
+                        and not has_pending_awaited_processes(self.toolset)
+                        and bool(BACKGROUND_AGENTS.running(conv_id))
+                    ):
+                        # VS Code-style background mode: release turn cleanly while subagents run.
+                        pending_background = False
+                if pending_background and self._bg_continuations < MAX_BACKGROUND_CONTINUATIONS:
+                    from .background_agents import BACKGROUND_AGENTS
+
                     self._bg_continuations += 1
                     self._life(
                         turn,
@@ -2155,32 +2177,32 @@ class AgenticTurnRuntime:
                         self.toolset,
                         timeout=wait_sec,
                         cancelled=lambda: self.cancelled(turn),
-                        extra_wake=lambda _conv_id=conv_id: self._has_queued_inputs(turn)
-                        or should_wake_for_queued_turn(_conv_id, self.store, turn),
+                        extra_wake=lambda _conv_id=conv_id, _bg=BACKGROUND_AGENTS: (
+                            self._has_queued_inputs(turn)
+                            or should_wake_for_queued_turn(_conv_id, self.store, turn)
+                            or _bg.is_release_requested(_conv_id)
+                        ),
                     )
                     if self.cancelled(turn):
                         return self._cancel(turn, iteration, action_count)
-                    notif_text = take_background_notifications(conv_id, self.toolset, since_monotonic=since_mono)
-                    if notif_text or self._has_queued_inputs(turn):
-                        self._effect_finished(
-                            turn, provider_effect_id, state="APPLIED",
-                            result_ref=f"conversation-turn:{turn_id}:bg-subagent:{iteration}",
-                            private_result={"outcome": "background_subagent_continuation"},
-                        )
-                        if has_text:
-                            messages.append({"role": "assistant", "content": "".join(text_parts)})
-                        if notif_text:
-                            messages.append({"role": "user", "content": notif_text})
-                        self._inject_queued_inputs(turn, messages)
-                        self._life(turn, "running")
-                        continue
-                elif (
-                    not is_subagent
-                    and not bool(turn.get("is_subagent"))
-                    and not final_iteration
-                    and conv_id
-                    and has_pending_background_work(conv_id, self.toolset, since_monotonic=since_mono)
-                ):
+                    if BACKGROUND_AGENTS.consume_release_to_background(conv_id):
+                        BACKGROUND_AGENTS.hold_for_person(conv_id, held=False)
+                    else:
+                        notif_text = take_background_notifications(conv_id, self.toolset, since_monotonic=since_mono)
+                        if notif_text or self._has_queued_inputs(turn):
+                            self._effect_finished(
+                                turn, provider_effect_id, state="APPLIED",
+                                result_ref=f"conversation-turn:{turn_id}:bg-subagent:{iteration}",
+                                private_result={"outcome": "background_subagent_continuation"},
+                            )
+                            if has_text:
+                                messages.append({"role": "assistant", "content": "".join(text_parts)})
+                            if notif_text:
+                                messages.append({"role": "user", "content": notif_text})
+                            self._inject_queued_inputs(turn, messages)
+                            self._life(turn, "running")
+                            continue
+                elif pending_background:
                     _LOGGER.warning(
                         "turn %s reached MAX_BACKGROUND_CONTINUATIONS=%d with pending background work: %s",
                         turn_id,

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from agentos.agentic.tools._shared import ToolOutcome
@@ -22,6 +22,19 @@ class ChildTarget:
     model_chain: tuple[str, ...] = ()
     effort: str | None = None
     pinned: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ResumedChildResolution:
+    """Result of resolving a resumed subagent's previous provider/model without explicit overrides."""
+
+    ephemeral_target: ChildTarget | None = None
+    same_provider_model_id: str | None = None
+    fell_back: bool = False
+    fallback_reason: str | None = None
+    # Set when the previous provider is only out of quota: moving the work to the tab's model would spend another
+    # subscription without anyone choosing it, so the caller gets a refusal and decides.
+    refusal: ToolOutcome | None = None
 
 
 def _extract_definition_pin(definition_pin: Any) -> tuple[str | None, tuple[str, ...]]:
@@ -339,12 +352,111 @@ def resolve_child_target(
     )
 
 
+def resolve_resumed_child_target(
+    prior_provider: str | None,
+    prior_model_id: str | None,
+    parent_provider: str,
+    parent_model_id: str,
+    favorites_by_provider: Mapping[str, Sequence[str]] | None,
+    quota_service: Any | None = None,
+    *,
+    user_id: str | None = None,
+    configured_providers: Collection[str] | None = None,
+    quota_policy_enabled: bool = False,
+    quota_block_percent: int = 90,
+    effort: str | None = None,
+    agent_name: str = "subagent",
+    allowed_hint: str = "",
+    model_resolver: Callable[[str], str | None] | None = None,
+    current_model_allowed: Callable[[str, bool], bool] | None = None,
+    agent_model_authorizer: Callable[[str, str], bool] | None = None,
+) -> ResumedChildResolution:
+    """Resolve the provider/model of a resumed subagent from its previous run.
+
+    Preserves all model authorization boundaries:
+    - Same provider as the active tab: requires ``model_resolver`` + ``current_model_allowed(..., True)``
+      (never loosens ``_child_model_allowed`` / ``_child_model_authorizer``).
+    - Different provider from the active tab: validates via ``resolve_child_target`` (configured provider,
+      provider favorites, quota policy) and ``agent_model_authorizer`` when supplied.
+    - If the previous provider/model is unavailable or no longer authorized, signals ``fell_back=True``
+      so the caller logs a warning and falls back to the active tab's provider/model.
+    """
+    clean_prior_model = str(prior_model_id or "").strip()
+    if not clean_prior_model:
+        return ResumedChildResolution()
+
+    clean_prior_provider = str(prior_provider or "").strip()
+    clean_parent_provider = str(parent_provider or "").strip()
+    clean_parent_model = str(parent_model_id or "").strip()
+    candidate_provider = clean_prior_provider or clean_parent_provider
+    same_provider = not candidate_provider or candidate_provider.lower() == clean_parent_provider.lower()
+
+    if same_provider:
+        resolved: str | None = None
+        if model_resolver is not None:
+            candidate = model_resolver(clean_prior_model)
+            if candidate and (current_model_allowed is None or current_model_allowed(candidate, True)):
+                resolved = candidate
+        else:
+            prov_favorites = _favorites_for(favorites_by_provider, candidate_provider)
+            candidate = _match_favorite(clean_prior_model, prov_favorites)
+            if candidate is None and clean_parent_model and clean_prior_model.lower() == clean_parent_model.lower():
+                candidate = clean_parent_model
+            if candidate and (current_model_allowed is None or current_model_allowed(candidate, True)):
+                resolved = candidate
+        if resolved:
+            return ResumedChildResolution(same_provider_model_id=resolved)
+        return ResumedChildResolution(fell_back=True, fallback_reason=CHILD_MODEL_NOT_FAVORITE)
+
+    target = resolve_child_target(
+        candidate_provider,
+        clean_prior_model,
+        clean_parent_provider,
+        favorites_by_provider,
+        None,
+        quota_service,
+        user_id=user_id,
+        configured_providers=configured_providers,
+        quota_policy_enabled=quota_policy_enabled,
+        quota_block_percent=quota_block_percent,
+        effort=effort,
+        parent_model_id=clean_parent_model,
+        agent_name=agent_name,
+        allowed_hint=allowed_hint,
+    )
+    if isinstance(target, ChildTarget) and target.model_id:
+        if agent_model_authorizer is not None:
+            try:
+                allowed = bool(agent_model_authorizer(target.model_id, target.provider))
+            except Exception:  # noqa: BLE001 - fail closed if authorizer errors
+                allowed = False
+            if not allowed:
+                return ResumedChildResolution(fell_back=True, fallback_reason=CHILD_MODEL_NOT_FAVORITE)
+        return ResumedChildResolution(ephemeral_target=target)
+
+    if isinstance(target, ToolOutcome) and target.error_code == CHILD_QUOTA_BLOCKED:
+        return ResumedChildResolution(
+            refusal=replace(
+                target,
+                content=(
+                    f"{target.content} It was not moved to another model on its own. To run it elsewhere, resume it "
+                    "again with an explicit provider and model_id, or ask the person."
+                ),
+            ),
+            fallback_reason=CHILD_QUOTA_BLOCKED,
+        )
+    reason = target.error_code if isinstance(target, ToolOutcome) else CHILD_PROVIDER_UNAVAILABLE
+    return ResumedChildResolution(fell_back=True, fallback_reason=reason)
+
+
 __all__ = [
     "CHILD_MODEL_NOT_FAVORITE",
     "CHILD_PROVIDER_PINNED",
     "CHILD_PROVIDER_UNAVAILABLE",
     "CHILD_QUOTA_BLOCKED",
     "ChildTarget",
+    "ResumedChildResolution",
     "check_child_quota",
     "resolve_child_target",
+    "resolve_resumed_child_target",
 ]

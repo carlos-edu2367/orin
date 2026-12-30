@@ -37,8 +37,8 @@ const EXCEPTIONS_PATH = path.join(THIS_DIR, 'themeParts.exceptions.json')
 
 const EXPECTED_MAX_SPECIFICITY = '0,6,1'
 const EXPECTED_BUTTON_METRICS = {
-  partButtons: 865,
-  neutralButtons: 154,
+  partButtons: 885,
+  neutralButtons: 161,
   protectedButtons: 55,
   missingClassButtons: 49,
   dynamicNoLiteralButtons: 4,

@@ -19,6 +19,7 @@ import { SessionContextMenu, useSessionMenu } from '../sessions/SessionContextMe
 import { SessionNavRow } from '../sessions/SessionNavRow'
 import { ACTIVE_SESSION_STATES, syncSessions, useSessionStore, type SessionLiveInfo } from '../sessions/sessionStore'
 import { setVisibleInterval } from '../../lib/visibleInterval'
+import { parseServerTime } from '../../lib/serverTime'
 
 export type WorkspaceNavigationConversationSummary = Pick<Conversation, 'conversation_id' | 'title' | 'state'> & {
   mode?: ConversationMode
@@ -95,7 +96,7 @@ export function formatRelativeShort(
   t: TranslateFn = (key, params) => translate(DEFAULT_UI_LOCALE, key, params),
 ): string {
   if (!isoDate) return t('common.time.justNow')
-  const ts = Date.parse(isoDate)
+  const ts = parseServerTime(isoDate)
   if (!Number.isFinite(ts)) return t('common.time.justNow')
   const diffMs = Math.max(0, Date.now() - ts)
   const mins = Math.floor(diffMs / 60000)

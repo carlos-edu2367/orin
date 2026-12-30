@@ -1,11 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { Conversation, ConversationTurn } from '../../api/conversations'
+import type { Conversation, ConversationTurn, SubagentDisplayMode } from '../../api/conversations'
 import type { AgentActivityMode } from './AgentPulse'
 import type { ConversationActivityEvent } from './activityTypes'
-import { useRunningSubagents } from './liveSubagentsStore'
+import { isMainAgentId, useRunningSubagents, useSubagentHealth } from './liveSubagentsStore'
 import './ChatLiveStatusBar.css'
 
-export type ChatLiveStatusTone = 'idle' | 'running' | 'stopping' | 'waiting' | 'error' | 'cancelled'
+export type ChatLiveStatusTone =
+  | 'idle'
+  | 'running'
+  | 'waiting-background'
+  | 'stopping'
+  | 'waiting'
+  | 'error'
+  | 'cancelled'
 
 export type ChatLiveStatusBarProps = {
   conversationId: string
@@ -21,6 +28,12 @@ export type ChatLiveStatusBarProps = {
   detail?: string | null
   /** Optional explicit override (primarily for tests or external orchestration). */
   runningSubagentCount?: number
+  subagentDisplayMode?: SubagentDisplayMode
+  stalledSubagentCount?: number
+  failedSubagentCount?: number
+  hasActiveBackgroundWait?: boolean
+  onReleaseToBackground?: () => void | Promise<void>
+  releasingToBackground?: boolean
   onOpenAgentMap?: () => void
 }
 
@@ -76,6 +89,15 @@ function formatErrorCodeFallback(code: string): string {
   return code
 }
 
+function isMainAgentEvent(ev: ConversationActivityEvent): boolean {
+  if (ev.parentAgentId) return false
+  if (typeof ev.payload?.parent_agent_id === 'string' && ev.payload.parent_agent_id.trim()) {
+    return false
+  }
+  if (ev.type === 'agent.progress' || ev.type === 'agent.stalled') return false
+  return isMainAgentId(ev.agentId)
+}
+
 function resolveTerminalErrorReason(
   events: readonly ConversationActivityEvent[],
   targetTurnId: string | undefined,
@@ -109,6 +131,150 @@ function resolveTerminalErrorReason(
   return ''
 }
 
+type BackgroundWaitInfo = {
+  kind: 'process' | 'subagent'
+  target: string
+}
+
+function stripWaitingPrefix(text: string): string {
+  return text
+    .trim()
+    .replace(/^Aguardando\s+/i, '')
+    .replace(/\s*\(\d+\s*min\)\s*$/i, '')
+    .trim()
+}
+
+function isProcessTargetName(name: string): boolean {
+  const normalized = name.trim().toLowerCase()
+  return /^(?:o\s+)?processo\b/.test(normalized) || /\bpid\b/.test(normalized)
+}
+
+function detectBackgroundWait(
+  events: readonly ConversationActivityEvent[],
+  activeTurnId: string | undefined,
+): BackgroundWaitInfo | null {
+  for (let idx = events.length - 1; idx >= 0; idx -= 1) {
+    const ev = events[idx]
+    if (!isMainAgentEvent(ev)) continue
+    if (activeTurnId && ev.turnId && ev.turnId !== activeTurnId) continue
+    if (ev.type?.startsWith('context.') || ev.type?.startsWith('CONTEXT_')) continue
+    if (ev.type === 'process.exited') continue
+    if (ev.type === 'agent.progress') continue
+
+    const isWaitingLifecycle =
+      ev.waitingSubagents === true ||
+      ev.payload?.waiting_subagents === true ||
+      ev.payload?.state === 'waiting_subagents' ||
+      ev.phase === 'waiting_subagents' ||
+      ev.payload?.phase === 'waiting_subagents' ||
+      ev.type === 'waiting_subagents'
+
+    if (isWaitingLifecycle) {
+      const rawAgents = (
+        ev.waitingAgents ??
+        (Array.isArray(ev.payload?.agents)
+          ? ev.payload.agents.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+          : [])
+      )
+        .map((a) => a.trim())
+        .filter(Boolean)
+
+      const summaryRaw = typeof ev.summary === 'string' ? ev.summary.trim() : ''
+      const fromSummary = /^Aguardando\s+/i.test(summaryRaw) ? stripWaitingPrefix(summaryRaw) : ''
+      const target = rawAgents.length > 0 ? rawAgents.join(', ') : fromSummary
+
+      const looksLikeProcess =
+        rawAgents.length > 0
+          ? rawAgents.every((a) => isProcessTargetName(a))
+          : Boolean(target && isProcessTargetName(target))
+
+      const kind: 'process' | 'subagent' = looksLikeProcess ? 'process' : 'subagent'
+      const cleanTarget =
+        (target ? target.replace(/^o\s+(processo\b)/i, '$1') : '') ||
+        (kind === 'process' ? 'processo em segundo plano' : 'subagentes')
+      return { kind, target: cleanTarget }
+    }
+
+    const toolName = String(ev.toolName ?? ev.tool ?? '').trim().toLowerCase()
+    const isActiveToolEvent =
+      ev.type === 'tool.started' ||
+      ev.type === 'tool.progressed' ||
+      (ev.kind === 'tool' &&
+        (ev.state === 'working' || ev.state === 'waiting_tool' || ev.state === 'waiting_agent'))
+
+    if (isActiveToolEvent && (toolName === 'read_process_output' || toolName === 'check_subagent')) {
+      const summaryRaw = typeof ev.summary === 'string' ? ev.summary.trim() : ''
+      const descRaw = typeof ev.description === 'string' ? ev.description.trim() : ''
+
+      if (toolName === 'read_process_output') {
+        const isWaitingProcess =
+          ev.type === 'tool.progressed' ||
+          /^Aguardando\b/i.test(summaryRaw) ||
+          /^Aguardando\b/i.test(descRaw) ||
+          ev.payload?.block === true ||
+          ev.state === 'waiting_tool' ||
+          ev.state === 'working'
+
+        if (isWaitingProcess) {
+          const fromSummary = /^Aguardando\s+/i.test(summaryRaw) ? stripWaitingPrefix(summaryRaw) : ''
+          const fromDesc = /^Aguardando\s+/i.test(descRaw) ? stripWaitingPrefix(descRaw) : descRaw
+          const pidVal =
+            typeof ev.pid === 'number' && Number.isFinite(ev.pid)
+              ? ev.pid
+              : typeof ev.payload?.pid === 'number' && Number.isFinite(ev.payload.pid)
+                ? ev.payload.pid
+                : null
+          const rawTarget =
+            fromSummary ||
+            fromDesc ||
+            (pidVal !== null ? `processo ${pidVal}` : '') ||
+            summaryRaw ||
+            'processo em segundo plano'
+          const cleanTarget = rawTarget.replace(/^o\s+(processo\b)/i, '$1')
+          return { kind: 'process', target: cleanTarget }
+        }
+      }
+
+      if (toolName === 'check_subagent') {
+        const rawAgents = (
+          ev.waitingAgents ??
+          (Array.isArray(ev.payload?.agents)
+            ? ev.payload.agents.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+            : Array.isArray(ev.payload?.agent_ids)
+              ? ev.payload.agent_ids.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+              : typeof ev.payload?.agent_id === 'string' && ev.payload.agent_id.trim()
+                ? [ev.payload.agent_id.trim()]
+                : [])
+        )
+          .map((a) => a.trim())
+          .filter(Boolean)
+
+        const fromSummary = /^Aguardando\s+/i.test(summaryRaw) ? stripWaitingPrefix(summaryRaw) : ''
+        const fromDesc = /^Aguardando\s+/i.test(descRaw) ? stripWaitingPrefix(descRaw) : descRaw
+        const target =
+          rawAgents.length > 0
+            ? rawAgents.join(', ')
+            : fromSummary || fromDesc || summaryRaw || 'subagentes'
+        return { kind: 'subagent', target }
+      }
+    }
+
+    // Any other root event means the main agent is actively working rather than passively waiting.
+    break
+  }
+  return null
+}
+
+function userTurnSubtitle(subCount: number, pendingApprovalCount: number): string {
+  if (pendingApprovalCount > 0) {
+    return 'Aguardando sua aprovação · confirme a solicitação acima para continuar'
+  }
+  if (subCount > 0) {
+    return `${subCount} ${subCount === 1 ? 'subagente trabalhando' : 'subagentes trabalhando'} por baixo, pode falar comigo`
+  }
+  return 'Aguardando sua resposta'
+}
+
 export function ChatLiveStatusBar({
   conversationId,
   conversation,
@@ -122,13 +288,27 @@ export function ChatLiveStatusBar({
   connection,
   detail,
   runningSubagentCount,
+  subagentDisplayMode = 'background',
+  stalledSubagentCount,
+  failedSubagentCount,
+  hasActiveBackgroundWait = false,
+  onReleaseToBackground,
+  releasingToBackground = false,
   onOpenAgentMap,
 }: ChatLiveStatusBarProps) {
   const storeRunningSubagents = useRunningSubagents(conversationId, runningSubagentCount === undefined)
+  const storeSubagentHealth = useSubagentHealth(
+    conversationId,
+    stalledSubagentCount === undefined || failedSubagentCount === undefined,
+  )
   const subCount = runningSubagentCount ?? storeRunningSubagents.size
+  const effectiveStalled = stalledSubagentCount ?? storeSubagentHealth.stalledIds.size
+  const effectiveFailed = failedSubagentCount ?? storeSubagentHealth.failedIds.size
+
+  const mainEvents = useMemo(() => events.filter(isMainAgentEvent), [events])
 
   const currentTurnId = activeTurn?.turn_id ?? null
-  const isActiveClock = running || stopping || subCount > 0
+  const isActiveClock = running || stopping
   const [runSession, setRunSession] = useState<{
     active: boolean
     turnId: string | null
@@ -198,87 +378,116 @@ export function ChatLiveStatusBar({
     const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null
     const convState = String(conversation.state ?? '').trim().toLowerCase()
     const latestState = String(latestTurn?.state ?? '').trim().toLowerCase()
+    const isLatestCompleted =
+      latestState === 'completed' || latestState === 'completed_with_caveats'
+    const isConvCompleted =
+      convState === 'completed' || convState === 'completed_with_caveats'
 
     let tone: ChatLiveStatusTone = 'idle'
     let title = 'Pronto'
-    let subtitle = latestTurn ? 'Concluído · aguardando você' : 'Aguardando sua mensagem'
+    let subtitle = 'Aguardando sua mensagem'
     let elapsedText = ''
 
-    const hasExplicitReconciliation = events.some(
+    const hasExplicitReconciliation = mainEvents.some(
       (ev) =>
         (!latestTurn?.turn_id || !ev.turnId || ev.turnId === latestTurn.turn_id) &&
         (ev.errorCode === 'EFFECT_RECONCILIATION_REQUIRED' ||
           ev.type === 'turn.reconciliation_required'),
     )
 
+    let showReleaseToBackground = false
+
     if (stopping) {
       tone = 'stopping'
       title = 'Parando execução…'
       subtitle = 'Encerrando turno atual'
     } else if (running) {
-      tone = 'running'
-      title = phaseLabelForMode(mode)
-
       let startMs = activeTurn?.started_at ? Date.parse(activeTurn.started_at) : Number.NaN
       if (!Number.isFinite(startMs) && activeTurn?.turn_id) {
-        const firstEv = events.find((ev) => ev.turnId === activeTurn.turn_id && Boolean(ev.occurredAt))
+        const firstEv = mainEvents.find((ev) => ev.turnId === activeTurn.turn_id && Boolean(ev.occurredAt))
         if (firstEv?.occurredAt) startMs = Date.parse(firstEv.occurredAt)
       }
       if (!Number.isFinite(startMs)) startMs = fallbackStartMs ?? nowMs
       elapsedText = formatLiveDuration((nowMs - startMs) / 1000)
 
-      let lastEvMs = Number.NaN
-      for (let idx = events.length - 1; idx >= 0; idx -= 1) {
-        const ev = events[idx]
-        if (activeTurn?.turn_id && ev?.turnId && ev.turnId !== activeTurn.turn_id) continue
-        const occurredAt = ev?.occurredAt
-        if (occurredAt) {
-          const parsed = Date.parse(occurredAt)
-          if (Number.isFinite(parsed)) {
-            lastEvMs = parsed
-            break
-          }
-        }
-      }
-      const silentSec =
-        isClockSynced && Number.isFinite(lastEvMs)
-          ? Math.max(0, Math.floor((nowMs - lastEvMs) / 1000))
-          : 0
+      const bgWait = detectBackgroundWait(mainEvents, activeTurn?.turn_id)
+      const isWaitingForSubagents =
+        bgWait?.kind === 'subagent' || mode === 'waiting_agent' || hasActiveBackgroundWait
+      showReleaseToBackground = Boolean(isWaitingForSubagents && onReleaseToBackground)
 
-      if (detail && detail.trim()) {
-        subtitle = detail.trim()
+      if (bgWait) {
+        tone = 'waiting-background'
+        title = bgWait.kind === 'process' ? 'Esperando um processo' : 'Esperando subagentes'
+        subtitle = `${bgWait.target.slice(0, 88)} · não precisa responder`
+      } else if (hasActiveBackgroundWait) {
+        tone = 'waiting-background'
+        title = 'Esperando subagentes'
+        subtitle = 'subagentes · não precisa responder'
       } else {
-        let latestTool: ConversationActivityEvent | null = null
-        for (let idx = events.length - 1; idx >= 0; idx -= 1) {
-          const ev = events[idx]
-          if (activeTurn?.turn_id && ev.turnId && ev.turnId !== activeTurn.turn_id) continue
-          if (ev.type?.startsWith('context.') || ev.kind === 'message' || ev.type === 'process.exited') continue
-          if (ev.kind === 'tool' || ev.type === 'tool.started' || ev.type === 'tool.progressed') {
-            latestTool = ev
-            break
+        tone = 'running'
+        title = phaseLabelForMode(mode)
+
+        let lastEvMs = Number.NaN
+        for (let idx = mainEvents.length - 1; idx >= 0; idx -= 1) {
+          const ev = mainEvents[idx]
+          if (activeTurn?.turn_id && ev?.turnId && ev.turnId !== activeTurn.turn_id) continue
+          const occurredAt = ev?.occurredAt
+          if (occurredAt) {
+            const parsed = Date.parse(occurredAt)
+            if (Number.isFinite(parsed)) {
+              lastEvMs = parsed
+              break
+            }
           }
         }
-        if (
-          latestTool &&
-          (latestTool.state === 'working' ||
-            latestTool.state === 'waiting_tool' ||
-            latestTool.type === 'tool.started' ||
-            latestTool.type === 'tool.progressed')
-        ) {
-          const raw = (
-            latestTool.description ||
-            latestTool.summary ||
-            latestTool.label ||
-            latestTool.toolName ||
-            ''
-          ).trim()
-          subtitle = raw ? raw.slice(0, 88) : 'Executando ferramenta…'
-        } else if (subCount > 0) {
-          subtitle = `${subCount} ${subCount === 1 ? 'subagente trabalhando' : 'subagentes trabalhando'}`
-        } else if (silentSec >= 20) {
-          subtitle = `Aguardando resposta do modelo (${formatLiveDuration(silentSec)})`
+        const silentSec =
+          isClockSynced && Number.isFinite(lastEvMs)
+            ? Math.max(0, Math.floor((nowMs - lastEvMs) / 1000))
+            : 0
+
+        if (detail && detail.trim()) {
+          subtitle = detail.trim()
         } else {
-          subtitle = 'Em andamento'
+          let latestTool: ConversationActivityEvent | null = null
+          for (let idx = mainEvents.length - 1; idx >= 0; idx -= 1) {
+            const ev = mainEvents[idx]
+            if (activeTurn?.turn_id && ev.turnId && ev.turnId !== activeTurn.turn_id) continue
+            if (
+              ev.type?.startsWith('context.') ||
+              ev.type?.startsWith('agent.') ||
+              ev.kind === 'message' ||
+              ev.kind === 'agent' ||
+              ev.type === 'process.exited'
+            ) {
+              continue
+            }
+            if (ev.kind === 'tool' || ev.type === 'tool.started' || ev.type === 'tool.progressed') {
+              latestTool = ev
+              break
+            }
+          }
+          if (
+            latestTool &&
+            (latestTool.state === 'working' ||
+              latestTool.state === 'waiting_tool' ||
+              latestTool.type === 'tool.started' ||
+              latestTool.type === 'tool.progressed')
+          ) {
+            const raw = (
+              latestTool.description ||
+              latestTool.summary ||
+              latestTool.label ||
+              latestTool.toolName ||
+              ''
+            ).trim()
+            subtitle = raw ? raw.slice(0, 88) : 'Executando ferramenta…'
+          } else if (subCount > 0) {
+            subtitle = `${subCount} ${subCount === 1 ? 'subagente trabalhando' : 'subagentes trabalhando'}`
+          } else if (silentSec >= 20) {
+            subtitle = `Aguardando resposta do modelo (${formatLiveDuration(silentSec)})`
+          } else {
+            subtitle = 'Em andamento'
+          }
         }
       }
     } else if (
@@ -288,22 +497,19 @@ export function ChatLiveStatusBar({
       convState === 'waiting_user'
     ) {
       tone = 'waiting'
-      title = pendingApprovalCount > 0 ? 'Aguardando sua aprovação' : 'Aguardando sua resposta'
-      subtitle =
-        pendingApprovalCount > 0
-          ? 'Confirme a solicitação acima para continuar'
-          : 'Responda à solicitação acima para continuar'
+      title = 'Sua vez'
+      subtitle = userTurnSubtitle(subCount, pendingApprovalCount)
     } else if (
       latestState === 'failed' ||
       latestState === 'paused' ||
       convState === 'failed' ||
       convState === 'paused' ||
-      (hasExplicitReconciliation && latestState !== 'completed')
+      (hasExplicitReconciliation && !isLatestCompleted)
     ) {
       tone = 'error'
       const isPaused = latestState === 'paused' || convState === 'paused' || hasExplicitReconciliation
       title = isPaused ? 'Execução pausada' : 'Parou com erro'
-      const reason = resolveTerminalErrorReason(events, latestTurn?.turn_id)
+      const reason = resolveTerminalErrorReason(mainEvents, latestTurn?.turn_id)
       subtitle =
         reason ||
         (isPaused
@@ -318,18 +524,24 @@ export function ChatLiveStatusBar({
       tone = 'cancelled'
       title = 'Execução interrompida'
       subtitle = 'Envie uma mensagem para continuar'
-    } else if (subCount > 0) {
-      tone = 'running'
-      title = 'Subagentes trabalhando'
-      subtitle = `${subCount} ${subCount === 1 ? 'subagente ativo' : 'subagentes ativos'} em segundo plano`
+    } else if (isLatestCompleted || (latestTurn !== null && isConvCompleted)) {
+      tone = 'waiting'
+      title = 'Sua vez'
+      subtitle = userTurnSubtitle(subCount, 0)
     }
 
-    return { tone, title, subtitle, elapsedText }
-  }, [activeTurn, conversation, detail, events, fallbackStartMs, isClockSynced, mode, nowMs, pendingApprovalCount, running, stopping, subCount, waitingUser])
+    return { tone, title, subtitle, elapsedText, showReleaseToBackground }
+  }, [activeTurn, conversation, detail, fallbackStartMs, hasActiveBackgroundWait, isClockSynced, mainEvents, mode, nowMs, onReleaseToBackground, pendingApprovalCount, running, stopping, subCount, waitingUser])
 
   if (!derived) return null
 
-  const { tone, title, subtitle, elapsedText } = derived
+  const { tone, title, subtitle, elapsedText, showReleaseToBackground } = derived
+  const isMainFinished = !running && !stopping
+  const subagentChipLabel = isMainFinished
+    ? subagentDisplayMode === 'inline'
+      ? `${subCount} ${subCount === 1 ? 'subagente' : 'subagentes'}`
+      : `${subCount} em 2º plano`
+    : `${subCount} ${subCount === 1 ? 'subagente' : 'subagentes'}`
 
   return (
     <div
@@ -361,10 +573,48 @@ export function ChatLiveStatusBar({
         )}
       </div>
       <div className="chat-live-status__right">
+        {showReleaseToBackground && (
+          <button
+            type="button"
+            className="chat-live-status__action-btn"
+            data-testid="release-to-background-btn"
+            disabled={releasingToBackground}
+            onClick={() => void onReleaseToBackground?.()}
+            title="Liberar o chat agora e deixar os subagentes rodando em segundo plano"
+          >
+            {releasingToBackground ? 'Movendo…' : 'Jogar pro 2º plano'}
+          </button>
+        )}
         {connection === 'degraded' && (
           <span className="chat-live-status__chip is-warn" data-testid="chat-live-status-reconnecting">
             Reconectando…
           </span>
+        )}
+        {effectiveStalled > 0 && (
+          <button
+            type="button"
+            className="chat-live-status__chip is-stalled"
+            data-testid="chat-live-status-stalled"
+            onClick={onOpenAgentMap}
+            title="Subagente sem atividade — clique para abrir o Mapa de Agentes"
+          >
+            <span aria-hidden="true">⚠</span>
+            <span>{effectiveStalled} sem atividade</span>
+          </button>
+        )}
+        {effectiveFailed > 0 && (
+          <button
+            type="button"
+            className="chat-live-status__chip is-failed"
+            data-testid="chat-live-status-failed"
+            onClick={onOpenAgentMap}
+            title="Subagente com falha — clique para abrir o Mapa de Agentes"
+          >
+            <span aria-hidden="true">⚠</span>
+            <span>
+              {effectiveFailed} {effectiveFailed === 1 ? 'falhou' : 'falharam'}
+            </span>
+          </button>
         )}
         {subCount > 0 && (
           <button
@@ -375,9 +625,7 @@ export function ChatLiveStatusBar({
             title="Abrir Mapa de Agentes (Alt+Shift+A)"
           >
             <span className="chat-live-status__chip-dot" aria-hidden="true" />
-            <span>
-              {subCount} {subCount === 1 ? 'subagente' : 'subagentes'}
-            </span>
+            <span>{subagentChipLabel}</span>
           </button>
         )}
         {elapsedText && (

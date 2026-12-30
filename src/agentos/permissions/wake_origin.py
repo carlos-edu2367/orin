@@ -28,8 +28,13 @@ from collections.abc import Mapping
 from agentos.code_mode.models import CodePermissionMode, normalize_permission_mode
 
 WAKE_SUBAGENT_FINISHED = "subagent_finished"
+WAKE_SUBAGENT_HEALTH_ALERT = "subagent_health_alert"
 WAKE_PERSON_MESSAGE = "person_message"
-WAKE_KINDS: frozenset[str] = frozenset({WAKE_SUBAGENT_FINISHED, WAKE_PERSON_MESSAGE})
+WAKE_KINDS: frozenset[str] = frozenset({
+    WAKE_SUBAGENT_FINISHED,
+    WAKE_SUBAGENT_HEALTH_ALERT,
+    WAKE_PERSON_MESSAGE,
+})
 # Turn keys only the worker's hydration may set; anything else that carries them has them stripped first.
 WAKE_TURN_KEYS: tuple[str, ...] = ("wake_person_authority", "wake_person_message")
 
@@ -46,7 +51,7 @@ def clean_wake_origin(raw: object) -> dict[str, object] | None:
     except Exception:  # noqa: BLE001 - an unknown mode is not a wake origin
         return None
     authority = raw.get("person_authority") is True and mode == CodePermissionMode.FULL_AUTONOMY.value
-    if kind == WAKE_SUBAGENT_FINISHED and not authority:
+    if kind in {WAKE_SUBAGENT_FINISHED, WAKE_SUBAGENT_HEALTH_ALERT} and not authority:
         return None
     if kind == WAKE_PERSON_MESSAGE and mode == CodePermissionMode.FULL_AUTONOMY.value and not authority:
         mode = CodePermissionMode.ACCEPT_EDITS.value
@@ -129,6 +134,7 @@ __all__ = [
     "WAKE_KINDS",
     "WAKE_PERSON_MESSAGE",
     "WAKE_SUBAGENT_FINISHED",
+    "WAKE_SUBAGENT_HEALTH_ALERT",
     "WAKE_TURN_KEYS",
     "clean_wake_origin",
     "lower_mode",

@@ -50,11 +50,20 @@
   background: var(--orin-warn-bg);
 }
 
-.chat-live-status.is-waiting {
-  border-color: var(--orin-accent-border);
+.chat-live-status.is-waiting-background {
+  border-color: var(--orin-border-strong);
   background: linear-gradient(
     90deg,
-    var(--orin-accent-bg) 0%,
+    var(--orin-info-bg) 0%,
+    var(--orin-surface-2) 42%
+  );
+}
+
+.chat-live-status.is-waiting {
+  border-color: var(--orin-success-border);
+  background: linear-gradient(
+    90deg,
+    var(--orin-success-bg) 0%,
     var(--orin-surface-2) 42%
   );
 }
@@ -110,9 +119,16 @@ body.reduce-motion .chat-live-status.is-running .chat-live-status__dot {
   background: var(--orin-warn);
 }
 
+.chat-live-status.is-waiting-background .chat-live-status__dot {
+  background: var(--orin-info);
+  box-shadow: 0 0 0 3px var(--orin-info-bg);
+  animation: none;
+}
+
 .chat-live-status.is-waiting .chat-live-status__dot {
-  background: var(--orin-accent);
-  box-shadow: 0 0 0 3px var(--orin-accent-bg);
+  background: var(--orin-success);
+  box-shadow: 0 0 0 3px var(--orin-success-bg);
+  animation: none;
 }
 
 .chat-live-status.is-error .chat-live-status__dot {
@@ -136,8 +152,12 @@ body.reduce-motion .chat-live-status.is-running .chat-live-status__dot {
   color: var(--orin-warn);
 }
 
+.chat-live-status.is-waiting-background .chat-live-status__title {
+  color: var(--orin-info);
+}
+
 .chat-live-status.is-waiting .chat-live-status__title {
-  color: var(--orin-accent);
+  color: var(--orin-success);
 }
 
 .chat-live-status.is-error .chat-live-status__title {
@@ -193,6 +213,64 @@ body.reduce-motion .chat-live-status.is-running .chat-live-status__dot {
 .chat-live-status__chip.is-subagents:hover {
   border-color: var(--orin-warn);
   background: var(--orin-surface-hover);
+}
+
+.chat-live-status__chip.is-stalled {
+  cursor: pointer;
+  border-color: var(--orin-warn-border);
+  background: var(--orin-warn-bg);
+  color: var(--orin-warn);
+}
+
+.chat-live-status__chip.is-stalled:hover {
+  border-color: var(--orin-warn);
+  background: var(--orin-surface-hover);
+}
+
+.chat-live-status__chip.is-failed {
+  cursor: pointer;
+  border-color: var(--orin-danger-border);
+  background: var(--orin-danger-bg);
+  color: var(--orin-danger);
+}
+
+.chat-live-status__chip.is-failed:hover {
+  border-color: var(--orin-danger);
+  background: var(--orin-surface-hover);
+}
+
+.chat-live-status__action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  color: var(--orin-text-primary);
+  font-family: var(--orin-font-sans);
+  font-size: var(--orin-font-caption, 11px);
+  font-weight: var(--orin-font-weight-semibold, 600);
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.chat-live-status__action-btn:hover:not(:disabled) {
+  border-color: var(--orin-accent);
+  background: var(--orin-surface-hover);
+}
+
+.chat-live-status__action-btn:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.chat-live-status__action-btn:focus-visible,
+.chat-live-status__chip:focus-visible {
+  outline: 2px solid var(--orin-accent);
+  outline-offset: 2px;
 }
 
 .chat-live-status__chip-dot {

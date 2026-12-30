@@ -1563,6 +1563,14 @@ def goal_turn_context(store: Any, turn: Mapping[str, Any]) -> str | None:
     return start_directive(locale=locale, objective=str(run.inputs.get("objetivo") or ""), language=language)
 
 
+def goal_is_running(store: Any, turn: Mapping[str, Any]) -> bool:
+    """Whether the turn's conversation has a ``/goal`` running, continuations included."""
+    if getattr(store, "_engine", None) is None:
+        return False
+    controller = GoalController.from_store(store)
+    return controller._active(str(turn.get("conversation_id") or ""), str(turn.get("user_id") or "") or None) is not None
+
+
 def after_turn_handler(store: Any, turn: Mapping[str, Any], result_state: str, context: AfterTurnContext) -> None:
     """The handler ``after_turn.py`` registers: ``/goal`` continuation. A store without an engine has no goals."""
     if getattr(store, "_engine", None) is None:

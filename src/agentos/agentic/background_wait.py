@@ -11,6 +11,7 @@ import time
 from collections.abc import Mapping
 from typing import Any, Callable
 
+from . import subagent_bridge
 from .background_agents import BACKGROUND_AGENTS, format_subagent_notifications
 
 PROCESS_POLL_SECONDS = 0.25
@@ -41,6 +42,11 @@ def _process_finished(toolset: Any) -> bool:
         return False
 
 
+def has_pending_awaited_processes(toolset: Any) -> bool:
+    """Whether this turn has synchronous awaited shell jobs still running or newly finished."""
+    return bool(awaited_processes(toolset)) or _process_finished(toolset)
+
+
 def has_pending_background_work(conversation_id: str, toolset: Any, *, since_monotonic: float | None) -> bool:
     """Something the turn should wait for or report before it ends."""
     if conversation_id and (
@@ -48,7 +54,7 @@ def has_pending_background_work(conversation_id: str, toolset: Any, *, since_mon
         or BACKGROUND_AGENTS.has_unnotified(conversation_id, since_monotonic=since_monotonic)
     ):
         return True
-    return bool(awaited_processes(toolset)) or _process_finished(toolset)
+    return has_pending_awaited_processes(toolset)
 
 
 def waiting_labels(conversation_id: str, toolset: Any) -> list[str]:
@@ -141,6 +147,18 @@ def wait_for_background_work(
     extra_wake: Callable[[], bool] | None = None,
 ) -> None:
     """Return when a subagent or awaited job finishes, on cancel or a queued message, or at the deadline."""
+    with subagent_bridge.waiting(str(conversation_id or "")):
+        _wait_for_background_work(conversation_id, toolset, timeout=timeout, cancelled=cancelled, extra_wake=extra_wake)
+
+
+def _wait_for_background_work(
+    conversation_id: str,
+    toolset: Any,
+    *,
+    timeout: float,
+    cancelled: Callable[[], bool],
+    extra_wake: Callable[[], bool] | None,
+) -> None:
     effective_timeout = max(0.0, float(timeout))
     if not (conversation_id and BACKGROUND_AGENTS.running(conversation_id)):
         procs = awaited_processes(toolset)
@@ -154,7 +172,11 @@ def wait_for_background_work(
     deadline = time.monotonic() + effective_timeout
 
     def wake() -> bool:
-        return bool(extra_wake is not None and extra_wake()) or _process_finished(toolset)
+        return (
+            bool(extra_wake is not None and extra_wake())
+            or bool(conversation_id and BACKGROUND_AGENTS.is_release_requested(conversation_id))
+            or _process_finished(toolset)
+        )
 
     while True:
         if cancelled() or wake():

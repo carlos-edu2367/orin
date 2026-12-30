@@ -3,7 +3,7 @@ import { memo, type ReactNode } from 'react'
 import { ORIN_EASE_SNAPPY } from '../../styles/motion'
 import type { ApiClient } from '../../api/client'
 import type { CodePermissionMode } from '../../api/codeMode'
-import type { ConversationMessage, ConversationMode } from '../../api/conversations'
+import type { ConversationMessage, ConversationMode, SubagentDisplayMode } from '../../api/conversations'
 import type { ProviderModel, ProviderName } from '../../api/providers'
 import type { PulseMascotFamily } from '../../api/pulses'
 import { OrinMascot } from '../../components/OrinMascot'
@@ -19,7 +19,11 @@ import { MarkdownMessage } from './MarkdownMessage'
 import { MessageAttachments } from './MessageAttachments'
 import { MessageCommandChip } from './MessageCommandChip'
 import { PulseProactiveMessageExtras } from './PulseProactiveMessageExtras'
-import { isInternalSystemMessage } from './internalMessages'
+import {
+  isInternalSystemMessage,
+  parseSubagentSystemNotification,
+  type SubagentNotificationItem,
+} from './internalMessages'
 import { TurnTimeline } from './TurnTimeline'
 import type { TurnTimelineItem } from './turnTimelineFold'
 import type { UserQuestionAnswer } from './UserQuestionCard'
@@ -96,6 +100,8 @@ export type ChatMessageRowProps = {
   pulseId?: string | null
   onProactiveActionResolved?: () => void
   hideWorkDuration?: boolean
+  subagentDisplayMode?: SubagentDisplayMode
+  onInspectSubagent?: (agentId: string) => void
   pulseAvatar?: {
     family: PulseMascotFamily
     preset: PulseAvatarPreset
@@ -158,9 +164,20 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   pulseId = null,
   onProactiveActionResolved,
   hideWorkDuration = false,
+  subagentDisplayMode,
+  onInspectSubagent,
 }: ChatMessageRowProps) {
   const { t } = useI18n()
   const reduceMotion = useReducedMotion()
+  const subagentNotices = parseSubagentSystemNotification(item)
+  if (subagentNotices && subagentNotices.length > 0) {
+    return (
+      <SubagentSystemNoticeRow
+        notices={subagentNotices}
+        onInspectSubagent={onInspectSubagent}
+      />
+    )
+  }
   if (isInternalSystemMessage(item)) {
     return null
   }
@@ -228,6 +245,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           onRetryMcpTool={onRetryMcpTool}
           onOpenBrowserTab={onOpenBrowserTab}
           browserHumanHandoffEnabled={browserHumanHandoffEnabled}
+          subagentDisplayMode={subagentDisplayMode}
         />
         {missingFinalContent.length > 0 && (
           <MarkdownMessage
@@ -390,3 +408,162 @@ export const ChatMessageRow = memo(function ChatMessageRow({
     </motion.article>
   )
 })
+
+function formatSubagentIdleDuration(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return 'algum tempo'
+  const rounded = Math.round(seconds)
+  if (rounded < 60) return `${rounded}s`
+  const mins = Math.floor(rounded / 60)
+  const rem = rounded % 60
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins} min`
+}
+
+function isAlertSubagentNotice(notice: SubagentNotificationItem): boolean {
+  return (
+    notice.kind === 'health_alert' ||
+    notice.status === 'failed' ||
+    notice.status === 'stalled' ||
+    notice.status === 'stalled_critical' ||
+    notice.status === 'dead_worker'
+  )
+}
+
+function SubagentSystemNoticeRow({
+  notices,
+  onInspectSubagent,
+}: {
+  notices: readonly SubagentNotificationItem[]
+  onInspectSubagent?: (agentId: string) => void
+}) {
+  const hasAlert = notices.some(isAlertSubagentNotice)
+  const hasDanger = notices.some(
+    (notice) =>
+      notice.status === 'failed' ||
+      notice.status === 'dead_worker' ||
+      notice.status === 'stalled_critical',
+  )
+  const tone: 'normal' | 'warn' | 'danger' = hasAlert ? (hasDanger ? 'danger' : 'warn') : 'normal'
+
+  if (!hasAlert) {
+    if (notices.length === 1) {
+      const only = notices[0]
+      return (
+        <div
+          className="subagent-system-notice subagent-system-notice--normal"
+          data-testid="subagent-system-notice"
+          data-notice-tone={tone}
+          role="status"
+        >
+          <button
+            type="button"
+            className="subagent-system-notice__trigger"
+            data-testid={`subagent-notice-item-${only.agentId}`}
+            title={only.summary || `Inspecionar subagente ${only.name}`}
+            onClick={() => onInspectSubagent?.(only.agentId)}
+          >
+            <span className="subagent-system-notice__glyph" aria-hidden="true">
+              ◦
+            </span>
+            <span className="subagent-system-notice__label">
+              Subagente <strong>{only.name}</strong> terminou
+            </span>
+          </button>
+        </div>
+      )
+    }
+
+    return (
+      <div
+        className="subagent-system-notice subagent-system-notice--normal"
+        data-testid="subagent-system-notice"
+        data-notice-tone={tone}
+        role="status"
+      >
+        <span className="subagent-system-notice__glyph" aria-hidden="true">
+          ◦
+        </span>
+        <span className="subagent-system-notice__label">
+          {notices.length} subagentes terminaram:
+        </span>
+        <span className="subagent-system-notice__links">
+          {notices.map((notice, idx) => (
+            <span key={`${notice.agentId}-${idx}`} className="subagent-system-notice__link-wrap">
+              {idx > 0 && <span className="subagent-system-notice__comma" aria-hidden="true">, </span>}
+              <button
+                type="button"
+                className="subagent-system-notice__name-btn"
+                data-testid={`subagent-notice-item-${notice.agentId}`}
+                title={notice.summary || `Inspecionar subagente ${notice.name}`}
+                onClick={() => onInspectSubagent?.(notice.agentId)}
+              >
+                {notice.name}
+              </button>
+            </span>
+          ))}
+        </span>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className={`subagent-system-notice subagent-system-notice--${tone}`}
+      data-testid="subagent-system-notice"
+      data-notice-tone={tone}
+      role="status"
+    >
+      <div className="subagent-system-notice__list">
+        {notices.map((notice, idx) => {
+          const isStalled =
+            notice.status === 'stalled' || notice.status === 'stalled_critical'
+          const isFailed =
+            notice.status === 'failed' || notice.status === 'dead_worker'
+          const itemTone = isFailed || notice.status === 'stalled_critical'
+            ? 'danger'
+            : isStalled
+              ? 'warn'
+              : 'normal'
+          let messageText: ReactNode
+          if (isStalled) {
+            const idleLabel = formatSubagentIdleDuration(notice.idleSeconds)
+            const toolSuffix = notice.currentTool ? ` (${notice.currentTool})` : ''
+            messageText = (
+              <>
+                Subagente <strong>{notice.name}</strong> sem atividade há {idleLabel}
+                {toolSuffix} — Main acionado
+              </>
+            )
+          } else if (isFailed) {
+            messageText = (
+              <>
+                Subagente <strong>{notice.name}</strong> falhou — Main acionado
+              </>
+            )
+          } else {
+            messageText = (
+              <>
+                Subagente <strong>{notice.name}</strong> terminou
+              </>
+            )
+          }
+
+          return (
+            <button
+              key={`${notice.agentId}-${idx}`}
+              type="button"
+              className={`subagent-system-notice__trigger is-${itemTone}`}
+              data-testid={`subagent-notice-item-${notice.agentId}`}
+              title={notice.summary || `Inspecionar subagente ${notice.name}`}
+              onClick={() => onInspectSubagent?.(notice.agentId)}
+            >
+              <span className="subagent-system-notice__glyph" aria-hidden="true">
+                {isStalled || isFailed ? '⚠' : '◦'}
+              </span>
+              <span className="subagent-system-notice__label">{messageText}</span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}

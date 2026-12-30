@@ -311,6 +311,11 @@ class SendConversationAgentMessageRequest(_RequestModel):
     message: str = Field(min_length=1, max_length=8000)
 
 
+class UpdateSubagentModeRequest(_RequestModel):
+    mode: str = Field(pattern="^(background|inline)$")
+    release_waiting: bool | None = None
+
+
 class CompactConversationRequest(_RequestModel):
     instructions: str | None = Field(default=None, max_length=4000)
 
@@ -2120,6 +2125,183 @@ def create_app(services: ApiServices) -> FastAPI:
                 payload.message,
             )
             return JSONResponse(_jsonable(result), status_code=202)
+
+        return await run_in_threadpool(_sync)
+
+    @app.get("/v1/conversations/{conversation_id}/subagents/mode")
+    async def get_conversation_subagents_mode(
+        conversation_id: str,
+        request: Request,
+    ) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            from agentos.agentic.background_watchdog import build_subagent_mode_status, get_subagent_mode
+
+            principal = principal_for(request)
+            services.security.authorize(
+                principal,
+                action="conversation.read",
+                resource_id=conversation_id,
+                purpose="conversation.read",
+            )
+            conversation_header(conversation_id, principal)
+            app_port = require_port(services.conversation_application)
+            engine = getattr(getattr(app_port, "store", app_port), "_engine", None)
+            mode = get_subagent_mode(conversation_id, engine=engine)
+            return JSONResponse(
+                _jsonable(build_subagent_mode_status(conversation_id, mode=mode, engine=engine)),
+                status_code=200,
+            )
+
+        return await run_in_threadpool(_sync)
+
+    @app.put("/v1/conversations/{conversation_id}/subagents/mode")
+    async def put_conversation_subagents_mode(
+        conversation_id: str,
+        payload: UpdateSubagentModeRequest,
+        request: Request,
+    ) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            from agentos.agentic.background_agents import BACKGROUND_AGENTS
+            from agentos.agentic.background_watchdog import build_subagent_mode_status, set_subagent_mode
+
+            principal = principal_for(request, mutable=True)
+            services.security.authorize(
+                principal,
+                action="conversation.send",
+                resource_id=conversation_id,
+                purpose="conversation.send",
+            )
+            conversation_header(conversation_id, principal)
+            app_port = require_port(services.conversation_application)
+            engine = getattr(getattr(app_port, "store", app_port), "_engine", None)
+            mode = set_subagent_mode(conversation_id, payload.mode, engine=engine)
+            should_release = (
+                payload.release_waiting is True
+                or (payload.release_waiting is None and mode == "background")
+            )
+            released_wait = False
+            if mode == "inline" and payload.release_waiting is not True:
+                BACKGROUND_AGENTS.clear_release_request(conversation_id)
+            elif should_release:
+                released_wait = BACKGROUND_AGENTS.request_release_to_background(conversation_id)
+            return JSONResponse(
+                _jsonable(
+                    build_subagent_mode_status(
+                        conversation_id,
+                        mode=mode,
+                        released_wait=released_wait,
+                        engine=engine,
+                    )
+                ),
+                status_code=200,
+            )
+
+        return await run_in_threadpool(_sync)
+
+    @app.post("/v1/conversations/{conversation_id}/subagents/check-health")
+    async def check_conversation_subagents_health(
+        conversation_id: str,
+        request: Request,
+    ) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            from agentos.agentic.background_watchdog import check_conversation_now
+
+            principal = principal_for(request, mutable=True)
+            services.security.authorize(
+                principal,
+                action="conversation.send",
+                resource_id=conversation_id,
+                purpose="conversation.send",
+            )
+            conversation_header(conversation_id, principal)
+            app_port = require_port(services.conversation_application)
+            engine = getattr(getattr(app_port, "store", app_port), "_engine", None)
+            report = check_conversation_now(conversation_id, engine=engine)
+            return JSONResponse(_jsonable(report), status_code=200)
+
+        return await run_in_threadpool(_sync)
+
+    @app.get("/v1/conversations/{conversation_id}/agents/{agent_id}/transcript")
+    async def get_conversation_agent_transcript(
+        conversation_id: str,
+        agent_id: str,
+        request: Request,
+        limit: int = 60,
+        before_id: int | None = None,
+        after_id: int | None = None,
+        event_id: int | None = None,
+    ) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request)
+            services.security.authorize(
+                principal,
+                action="conversation.read",
+                resource_id=conversation_id,
+                purpose="conversation.read",
+            )
+            app_port = require_port(services.conversation_application)
+            ws_base = services.managed_root_for(principal.user_id)
+            result = app_port.get_agent_transcript(  # type: ignore[union-attr]
+                conversation_id,
+                principal.user_id,
+                agent_id,
+                limit=max(1, min(200, int(limit))),
+                before_id=before_id,
+                after_id=after_id,
+                event_id=event_id,
+                workspace_root=ws_base,
+            )
+            return JSONResponse(_jsonable(result), status_code=200)
+
+        return await run_in_threadpool(_sync)
+
+    @app.get("/v1/conversations/{conversation_id}/background-tasks")
+    async def list_conversation_background_tasks(
+        conversation_id: str,
+        request: Request,
+    ) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request)
+            services.security.authorize(
+                principal,
+                action="conversation.read",
+                resource_id=conversation_id,
+                purpose="conversation.read",
+            )
+            app_port = require_port(services.conversation_application)
+            ws_base = services.managed_root_for(principal.user_id)
+            result = app_port.list_background_tasks(  # type: ignore[union-attr]
+                conversation_id,
+                principal.user_id,
+                workspace_root=ws_base,
+            )
+            return JSONResponse(_jsonable(result), status_code=200)
+
+        return await run_in_threadpool(_sync)
+
+    @app.post("/v1/conversations/{conversation_id}/background-tasks/{pid}/stop")
+    async def stop_conversation_background_task(
+        conversation_id: str,
+        pid: int,
+        request: Request,
+    ) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request, mutable=True)
+            services.security.authorize(
+                principal,
+                action="conversation.cancel",
+                resource_id=conversation_id,
+                purpose="conversation.cancel",
+            )
+            app_port = require_port(services.conversation_application)
+            ws_base = services.managed_root_for(principal.user_id)
+            result = app_port.stop_background_task(  # type: ignore[union-attr]
+                conversation_id,
+                principal.user_id,
+                pid,
+                workspace_root=ws_base,
+            )
+            return JSONResponse(_jsonable(result), status_code=200)
 
         return await run_in_threadpool(_sync)
 

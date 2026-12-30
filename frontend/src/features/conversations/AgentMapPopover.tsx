@@ -1,15 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { parseServerTime } from '../../lib/serverTime'
 import type { ApiClient } from '../../api/client'
 import {
+  checkConversationSubagentHealth,
   getConversationOverview,
   listAgentRuns,
   listConversationAgentMessages,
-  resumeSubagent,
-  sendConversationAgentMessage,
-  stopConversationAgent,
+  listConversationBackgroundTasks,
+  stopConversationBackgroundTask,
   type AgentRunItem,
+  type BackgroundProcessItem,
   type ConversationAgentMessage,
   type ConversationOverview,
+  type SubagentDisplayMode,
+  type SubagentHealthStatus,
 } from '../../api/conversations'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import type { ContextUsage, ConversationActivityEvent, TodoItem } from './activityTypes'
@@ -19,6 +23,7 @@ import {
   publishRunningSubagents,
   RUNNING_AGENT_STATES,
 } from './liveSubagentsStore'
+import { SubagentInspectorModal } from './SubagentInspectorModal'
 import './AgentMapPopover.css'
 
 export type AgentMapControlProps = {
@@ -33,21 +38,32 @@ export type AgentMapControlProps = {
   liveEvents?: readonly ConversationActivityEvent[]
   /** Increment to open the popover declaratively (e.g. from ChatLiveStatusBar). */
   openSignal?: number
+  /** Open the popover directly inspecting a specific subagent. */
+  externalOpenAgentId?: string | null
+  /** Called after externalOpenAgentId has been handled. */
+  onExternalOpenHandled?: () => void
+  /** Current subagent display mode ('background' | 'inline'). */
+  subagentDisplayMode?: SubagentDisplayMode
+  /** Quick toggle between background and inline display mode. */
+  onToggleSubagentDisplayMode?: () => void
 }
 
 type AgentMapTab = 'agents' | 'tasks'
-type AgentFilterMode = 'all' | 'active'
+type AgentFilterMode = 'recent' | 'active' | 'all'
 type TaskFilterMode = 'all' | 'in_progress' | 'pending' | 'completed'
-type DetailSubTab = 'prompt' | 'execution' | 'result'
 
 type UnifiedSubagentNode = {
   agentId: string
   name: string
   subagentType: string
   parentAgentId: string | null
+  turnId: string | null
   provider: string | null
   modelId: string | null
   state: string
+  health: SubagentHealthStatus
+  stalled: boolean
+  idleSeconds: number | null
   isRunning: boolean
   taskDigest: string
   currentTool: string | null
@@ -57,11 +73,15 @@ type UnifiedSubagentNode = {
   outputTokens: number | null
   resultRef: string | null
   createdAt: string | null
+  lastActivityAt: string | null
+  lastWatchdogAlertAt: string | null
   depth: number
 }
 
 const HEX_HASH_RE = /^(?:sha256:)?[0-9a-f]{32,64}$/i
 const GENERIC_REPLY_SUMMARY_RE = /^recebeu a resposta de\b/i
+const GENERIC_SENT_SUMMARY_RE = /^enviou uma tarefa\b/i
+const RECENT_INACTIVE_CAP = 6
 
 function cleanReadableDescription(value: string | null | undefined): string {
   const trimmed = typeof value === 'string' ? value.trim() : ''
@@ -69,10 +89,54 @@ function cleanReadableDescription(value: string | null | undefined): string {
   return trimmed
 }
 
+function extractFirstLineSnippet(value: string | null | undefined, maxLen = 160): string {
+  const clean = cleanReadableDescription(value)
+  if (!clean) return ''
+  const collapsed = clean.replace(/\s+/g, ' ').trim()
+  if (collapsed.length <= maxLen) return collapsed
+  return `${collapsed.slice(0, maxLen - 1).trimEnd()}…`
+}
+
+function extractMessageSentTargetId(
+  ev: ConversationActivityEvent,
+  mainAgentIds: ReadonlySet<string>,
+): string | null {
+  const rawTo =
+    ev.payload?.to_agent_id ??
+    ev.payload?.toAgentId ??
+    (ev as { to_agent_id?: unknown; toAgentId?: unknown }).to_agent_id ??
+    (ev as { to_agent_id?: unknown; toAgentId?: unknown }).toAgentId
+  if (typeof rawTo === 'string' && rawTo.trim()) {
+    return rawTo.trim()
+  }
+  if (ev.agentId && !mainAgentIds.has(ev.agentId) && !isMainAgentId(ev.agentId)) {
+    return ev.agentId
+  }
+  return null
+}
+
+function isRedundantTypeBadge(name: string, subagentType: string): boolean {
+  const normType = subagentType.trim().toLowerCase()
+  if (!normType) return true
+  const normName = name.trim().toLowerCase()
+  if (!normName) return false
+  if (normName === normType) return true
+  if (normName.startsWith(`${normType}-`)) {
+    const suffix = normName.slice(normType.length + 1)
+    if (/^\d+$/.test(suffix)) return true
+  }
+  return false
+}
+
+function hasMeasuredRect(rect: DOMRect | null | undefined): rect is DOMRect {
+  if (!rect) return false
+  return rect.width > 0 || rect.height > 0 || rect.top > 0 || rect.bottom > 0
+}
+
 function formatMessageClock(iso: string | null | undefined): string {
   if (!iso) return ''
   try {
-    const dt = new Date(iso)
+    const dt = new Date(parseServerTime(iso))
     if (Number.isNaN(dt.getTime())) return ''
     return ` · ${dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
   } catch {
@@ -131,14 +195,71 @@ function isStateRunning(state: string | null | undefined): boolean {
   return isAgentStateRunning(state)
 }
 
-function statusCategory(state: string | null | undefined): 'running' | 'completed' | 'failed' | 'idle' {
+const TERMINAL_STATES = new Set([
+  'completed',
+  'completed_with_caveats',
+  'succeeded',
+  'success',
+  'done',
+  'finished',
+  'failed',
+  'error',
+  'blocked',
+  'cancelled',
+  'canceled',
+  'stopped',
+])
+
+function isTerminalState(state: string | null | undefined): boolean {
+  return TERMINAL_STATES.has(String(state ?? '').trim().toLowerCase())
+}
+
+function deriveHealth(
+  explicit: SubagentHealthStatus | undefined,
+  state: string | null | undefined,
+  stalledFlag: boolean | undefined,
+): SubagentHealthStatus {
   const s = String(state ?? '').trim().toLowerCase()
-  if (RUNNING_AGENT_STATES.has(s)) return 'running'
+  const terminal = isTerminalState(s)
+  if (explicit) {
+    if (terminal && (explicit === 'stalled' || explicit === 'healthy' || explicit === 'slow')) {
+      if (s === 'failed' || s === 'error' || s === 'blocked') return 'failed'
+      if (s === 'cancelled' || s === 'canceled' || s === 'stopped') return 'stopped'
+      return 'completed'
+    }
+    return explicit
+  }
+  if (!terminal && (stalledFlag || s === 'stalled')) return 'stalled'
+  if (RUNNING_AGENT_STATES.has(s)) return 'healthy'
+  if (s === 'failed' || s === 'error' || s === 'blocked') return 'failed'
   if (s === 'completed' || s === 'completed_with_caveats' || s === 'succeeded' || s === 'done' || s === 'finished') {
     return 'completed'
   }
-  if (s === 'failed' || s === 'error' || s === 'cancelled' || s === 'canceled' || s === 'blocked' || s === 'stopped') {
-    return 'failed'
+  if (s === 'cancelled' || s === 'canceled' || s === 'stopped') return 'stopped'
+  return 'idle'
+}
+
+function nodeTone(
+  state: string | null | undefined,
+  health?: SubagentHealthStatus,
+): 'running' | 'slow' | 'stalled' | 'failed' | 'completed' | 'stopped' | 'idle' {
+  const s = String(state ?? '').trim().toLowerCase()
+  if (health === 'stalled' || s === 'stalled') return 'stalled'
+  if (health === 'failed' || s === 'failed' || s === 'error') return 'failed'
+  if (health === 'slow') return 'slow'
+  if (RUNNING_AGENT_STATES.has(s) || health === 'healthy') return 'running'
+  if (
+    health === 'completed' ||
+    s === 'completed' ||
+    s === 'completed_with_caveats' ||
+    s === 'succeeded' ||
+    s === 'done' ||
+    s === 'finished'
+  ) {
+    return 'completed'
+  }
+  if (health === 'stopped' || s === 'cancelled' || s === 'canceled' || s === 'stopped') {
+    return 'stopped'
   }
   return 'idle'
 }
@@ -161,6 +282,8 @@ function stateLabel(state: string | null | undefined): string {
       return 'Aguardando resposta'
     case 'waiting_agent':
       return 'Aguardando subagente'
+    case 'stalled':
+      return 'Sem atividade'
     case 'completed':
     case 'completed_with_caveats':
     case 'succeeded':
@@ -172,7 +295,7 @@ function stateLabel(state: string | null | undefined): string {
     case 'cancelled':
     case 'canceled':
     case 'stopped':
-      return 'Interrompido'
+      return 'Parado'
     default:
       return s || 'Ocioso'
   }
@@ -186,11 +309,86 @@ function formatDuration(seconds: number | null | undefined): string {
   return `${mins}m ${secs}s`
 }
 
+function formatIdleShort(seconds: number | null | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return '0s'
+  if (seconds < 60) return `${Math.round(seconds)}s`
+  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))}m`
+  const hours = Math.floor(seconds / 3600)
+  const mins = Math.floor((seconds % 3600) / 60)
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
+}
+
 function formatCompactTokens(tokens: number | null | undefined): string {
   if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return '—'
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`
   if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`
   return String(tokens)
+}
+
+function shortModelName(modelId: string | null | undefined): string {
+  if (!modelId) return ''
+  const parts = modelId.split('/')
+  return parts[parts.length - 1] || modelId
+}
+
+function orderTreePreOrder(items: readonly UnifiedSubagentNode[]): UnifiedSubagentNode[] {
+  if (items.length <= 1) return [...items]
+  const byId = new Map<string, UnifiedSubagentNode>()
+  for (const item of items) {
+    byId.set(item.agentId, item)
+  }
+
+  const childrenMap = new Map<string | null, UnifiedSubagentNode[]>()
+  for (const item of items) {
+    const parentKey =
+      item.parentAgentId && item.parentAgentId !== item.agentId && byId.has(item.parentAgentId)
+        ? item.parentAgentId
+        : null
+    const list = childrenMap.get(parentKey)
+    if (list) list.push(item)
+    else childrenMap.set(parentKey, [item])
+  }
+
+  const sortSiblings = (a: UnifiedSubagentNode, b: UnifiedSubagentNode) => {
+    const aActive = a.isRunning || a.health === 'stalled'
+    const bActive = b.isRunning || b.health === 'stalled'
+    if (aActive !== bActive) return aActive ? -1 : 1
+    if (a.health === 'stalled' && b.health !== 'stalled') return -1
+    if (b.health === 'stalled' && a.health !== 'stalled') return 1
+    const ta = a.createdAt ? parseServerTime(a.createdAt) : 0
+    const tb = b.createdAt ? parseServerTime(b.createdAt) : 0
+    return tb - ta
+  }
+
+  for (const list of childrenMap.values()) {
+    list.sort(sortSiblings)
+  }
+
+  const ordered: UnifiedSubagentNode[] = []
+  const visited = new Set<string>()
+
+  const visit = (node: UnifiedSubagentNode, depth: number) => {
+    if (visited.has(node.agentId)) return
+    visited.add(node.agentId)
+    ordered.push({ ...node, depth: Math.min(depth, 3) })
+    const kids = childrenMap.get(node.agentId) ?? []
+    for (const child of kids) {
+      visit(child, depth + 1)
+    }
+  }
+
+  for (const root of childrenMap.get(null) ?? []) {
+    visit(root, 0)
+  }
+
+  // Fallback for any disconnected cycle
+  for (const item of items) {
+    if (!visited.has(item.agentId)) {
+      visit(item, 0)
+    }
+  }
+
+  return ordered
 }
 
 function TreeIcon() {
@@ -206,14 +404,24 @@ function TreeIcon() {
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      <circle cx="4" cy="3.5" r="1.75" />
-      <circle cx="12" cy="8" r="1.75" />
-      <circle cx="12" cy="13" r="1.75" />
-      <path d="M4 5.3V13h6.2" />
-      <path d="M4 8h6.2" />
+      <circle cx="3.5" cy="8" r="1.75" />
+      <circle cx="12.5" cy="4" r="1.75" />
+      <circle cx="12.5" cy="12" r="1.75" />
+      <path d="M5.3 8H8.2V4h2.5" />
+      <path d="M8.2 8v4h2.5" />
     </svg>
   )
 }
+
+/** Width of the panel while it inspects a subagent (`.agent-map-popover.is-inspecting`). */
+const WIDEST_PANEL = 820
+/** Gap between trigger top and popover bottom (`bottom: calc(100% + 10px)` in AgentMapPopover.css). */
+const POPOVER_GAP_Y = 10
+/** Breathing room below the top clip boundary of the conversation area. */
+const POPOVER_TOP_CLEARANCE = 8
+/** Usable minimum height and upper ceiling for the popover (and nested inspector). */
+const MIN_PANEL_HEIGHT = 160
+const MAX_PANEL_HEIGHT = 680
 
 export function AgentMapPopover({
   client,
@@ -226,34 +434,47 @@ export function AgentMapPopover({
   todos = [],
   liveEvents = [],
   openSignal = 0,
+  externalOpenAgentId = null,
+  onExternalOpenHandled,
+  subagentDisplayMode,
+  onToggleSubagentDisplayMode,
 }: AgentMapControlProps) {
   const [open, setOpen] = useState(false)
   const [activeTab, setActiveTab] = useState<AgentMapTab>('agents')
-  const [agentFilter, setAgentFilter] = useState<AgentFilterMode>('all')
+  const [agentFilter, setAgentFilter] = useState<AgentFilterMode>('recent')
   const [taskFilter, setTaskFilter] = useState<TaskFilterMode>('all')
   const [search, setSearch] = useState('')
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null)
-  const [detailSubTab, setDetailSubTab] = useState<DetailSubTab>('prompt')
   const [overview, setOverview] = useState<ConversationOverview | null>(null)
   const [runs, setRuns] = useState<AgentRunItem[]>([])
+  const [backgroundProcesses, setBackgroundProcesses] = useState<BackgroundProcessItem[]>([])
+  const [expandedLogPids, setExpandedLogPids] = useState<ReadonlySet<number>>(() => new Set())
+  const [stoppingPids, setStoppingPids] = useState<ReadonlySet<number>>(() => new Set())
   const [agentMessagesState, setAgentMessagesState] = useState<{ agentId: string | null; prompt: string }>({
     agentId: null,
     prompt: '',
   })
   const [messagesReloadTick, setMessagesReloadTick] = useState(0)
   const [loading, setLoading] = useState(false)
-  const [actionBusy, setActionBusy] = useState(false)
-  const [feedback, setFeedback] = useState<{ text: string; isError?: boolean } | null>(null)
-  const [messageInput, setMessageInput] = useState('')
+  const [checkingHealth, setCheckingHealth] = useState(false)
+  const [healthFeedback, setHealthFeedback] = useState<{ text: string; tone: 'ok' | 'warn' | 'error' } | null>(null)
+  const [bgFeedback, setBgFeedback] = useState<{ text: string; isError?: boolean } | null>(null)
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null)
+
   const [prevConversationId, setPrevConversationId] = useState(conversationId)
   if (conversationId !== prevConversationId) {
     setPrevConversationId(conversationId)
     setSelectedAgentId(null)
-    setFeedback(null)
+    setHealthFeedback(null)
+    setBgFeedback(null)
     setOverview(null)
     setRuns([])
+    setBackgroundProcesses([])
+    setExpandedLogPids(new Set())
+    setAgentFilter('recent')
+    setSearch('')
   }
+
   const [prevOpenSignal, setPrevOpenSignal] = useState(openSignal)
   if (openSignal !== prevOpenSignal) {
     setPrevOpenSignal(openSignal)
@@ -261,15 +482,37 @@ export function AgentMapPopover({
       setOpen(true)
     }
   }
+
+  const [prevExternalAgentId, setPrevExternalAgentId] = useState<string | null>(null)
+  const normalizedExternalId = typeof externalOpenAgentId === 'string' && externalOpenAgentId.trim()
+    ? externalOpenAgentId.trim()
+    : null
+  if (normalizedExternalId !== prevExternalAgentId) {
+    setPrevExternalAgentId(normalizedExternalId)
+    if (normalizedExternalId) {
+      setOpen(true)
+      setActiveTab('agents')
+      setSelectedAgentId(normalizedExternalId)
+    }
+  }
+
+  useEffect(() => {
+    if (normalizedExternalId) {
+      onExternalOpenHandled?.()
+    }
+  }, [normalizedExternalId, onExternalOpenHandled])
+
   const agentPromptText = agentMessagesState.agentId === selectedAgentId
     ? agentMessagesState.prompt
     : ''
 
   const anchorRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const mountedRef = useRef(true)
   const activeConversationRef = useRef(conversationId)
   const runsInFlightRef = useRef(false)
   const overviewInFlightRef = useRef(false)
+  const bgTasksInFlightRef = useRef(false)
 
   useEffect(() => {
     mountedRef.current = true
@@ -282,20 +525,27 @@ export function AgentMapPopover({
     activeConversationRef.current = conversationId
     runsInFlightRef.current = false
     overviewInFlightRef.current = false
+    bgTasksInFlightRef.current = false
   }, [conversationId])
 
   const hasRunningRuns = useMemo(
-    () => runs.some((run) => !isMainAgentId(run.agent_id) && isStateRunning(run.state)),
+    () =>
+      runs.some(
+        (run) =>
+          !isMainAgentId(run.agent_id) &&
+          (isStateRunning(run.state) || run.stalled || run.health === 'stalled'),
+      ),
     [runs],
   )
 
   const loadSnapshot = useCallback(
-    (includeOverview: boolean) => {
+    (includeDetails: boolean) => {
       if (!conversationId) return
       const targetConversationId = conversationId
-      const shouldFetchOverview = includeOverview && !overviewInFlightRef.current
+      const shouldFetchOverview = includeDetails && !overviewInFlightRef.current
       const shouldFetchRuns = !runsInFlightRef.current
-      if (!shouldFetchOverview && !shouldFetchRuns) return
+      const shouldFetchBg = includeDetails && !bgTasksInFlightRef.current
+      if (!shouldFetchOverview && !shouldFetchRuns && !shouldFetchBg) return
 
       if (shouldFetchOverview) {
         overviewInFlightRef.current = true
@@ -331,6 +581,23 @@ export function AgentMapPopover({
             }
           })
       }
+
+      if (shouldFetchBg) {
+        bgTasksInFlightRef.current = true
+        listConversationBackgroundTasks(client, targetConversationId)
+          .then((bgRes) => {
+            if (!mountedRef.current || activeConversationRef.current !== targetConversationId) return
+            setBackgroundProcesses(bgRes.processes)
+          })
+          .catch(() => {
+            // Graceful fallback if endpoint returns 404 or is unavailable.
+          })
+          .finally(() => {
+            if (activeConversationRef.current === targetConversationId) {
+              bgTasksInFlightRef.current = false
+            }
+          })
+      }
     },
     [client, conversationId],
   )
@@ -341,10 +608,12 @@ export function AgentMapPopover({
     setLoading(true)
     runsInFlightRef.current = true
     overviewInFlightRef.current = true
+    bgTasksInFlightRef.current = true
     try {
-      const [ovRes, runsRes] = await Promise.allSettled([
+      const [ovRes, runsRes, bgRes] = await Promise.allSettled([
         getConversationOverview(client, targetConversationId),
         listAgentRuns(client, targetConversationId),
+        listConversationBackgroundTasks(client, targetConversationId),
       ])
       if (!mountedRef.current || activeConversationRef.current !== targetConversationId) return
       if (ovRes.status === 'fulfilled') {
@@ -354,16 +623,20 @@ export function AgentMapPopover({
         setRuns(runsRes.value.runs)
         publishRunningSubagents(targetConversationId, runsRes.value.runs)
       }
+      if (bgRes.status === 'fulfilled') {
+        setBackgroundProcesses(bgRes.value.processes)
+      }
     } finally {
       if (activeConversationRef.current === targetConversationId) {
         runsInFlightRef.current = false
         overviewInFlightRef.current = false
+        bgTasksInFlightRef.current = false
         if (mountedRef.current) setLoading(false)
       }
     }
   }, [client, conversationId])
 
-  // Initial / transition load: closed popover fetches only lightweight /agent-runs (never /overview);
+  // Initial / transition load: closed popover fetches only lightweight /agent-runs (never /overview or /background-tasks);
   // does NOT re-trigger just because hasRunningRuns flipped after a fetch.
   useEffect(() => {
     if (!conversationId) return
@@ -384,7 +657,7 @@ export function AgentMapPopover({
     }
   }, [conversationId, hasRunningRuns, loadSnapshot, open, running])
 
-  // Load full inbound prompt history when inspecting a subagent
+  // Load full inbound prompt history when inspecting a subagent (also powers safe fallback for older endpoints)
   useEffect(() => {
     if (!open || !selectedAgentId || selectedAgentId === '__main__') {
       return
@@ -407,7 +680,7 @@ export function AgentMapPopover({
     }
   }, [client, conversationId, messagesReloadTick, open, selectedAgentId])
 
-  // Keyboard shortcuts: Alt+Shift+A toggles popover; Escape navigates back or closes
+  // Keyboard shortcuts: Alt+Shift+A toggles popover; Escape navigates back or closes (never leaks to chat)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isKeyboardCaptureEvent(event)) return
@@ -421,7 +694,6 @@ export function AgentMapPopover({
         event.stopPropagation()
         if (selectedAgentId) {
           setSelectedAgentId(null)
-          setFeedback(null)
         } else {
           setOpen(false)
         }
@@ -433,10 +705,10 @@ export function AgentMapPopover({
         setOpen(false)
       }
     }
-    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('pointerdown', onPointerDown)
     return () => {
-      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('pointerdown', onPointerDown)
     }
   }, [open, selectedAgentId])
@@ -445,12 +717,6 @@ export function AgentMapPopover({
   const subagents = useMemo<UnifiedSubagentNode[]>(() => {
     const byId = new Map<string, UnifiedSubagentNode>()
     const overviewAgents = overview?.agents ?? []
-    const latestInboundPreview = new Map<string, string>()
-    for (const msg of overview?.messages ?? []) {
-      if (!msg?.to_agent_id) continue
-      const cleanPreview = cleanReadableDescription(msg.preview)
-      if (cleanPreview) latestInboundPreview.set(msg.to_agent_id, cleanPreview)
-    }
 
     const mainAgentIds = new Set<string>(
       overviewAgents
@@ -465,6 +731,66 @@ export function AgentMapPopover({
         .map((a) => a.agent_id),
     )
 
+    // Track task text candidates separately so role copy from overview never overrides the actual task.
+    // Precedence: run.description -> latest agent.message_sent label -> start of latest inbound message
+    // (or non-hash run.task_digest / non-generic live summary) -> overview role only as last resort.
+    const runDescriptionByAgent = new Map<string, string>()
+    const runTaskDigestByAgent = new Map<string, string>()
+    const latestSentLabelByAgent = new Map<string, string>()
+    const latestSentMessageByAgent = new Map<string, { text: string; ts: number }>()
+    const latestInboundPreviewByAgent = new Map<string, { text: string; ts: number }>()
+    const latestLiveSummaryByAgent = new Map<string, string>()
+    const roleDescByAgent = new Map<string, string>()
+
+    for (const msg of overview?.messages ?? []) {
+      if (!msg?.to_agent_id) continue
+      const cleanPreview = extractFirstLineSnippet(msg.preview)
+      if (!cleanPreview) continue
+      const ts = msg.occurred_at ? parseServerTime(msg.occurred_at) : 0
+      const prev = latestInboundPreviewByAgent.get(msg.to_agent_id)
+      if (!prev || ts >= prev.ts) {
+        latestInboundPreviewByAgent.set(msg.to_agent_id, { text: cleanPreview, ts })
+      }
+    }
+
+    for (const ev of liveEvents) {
+      const isMessageSent = ev.type === 'agent.message_sent' || ev.type === 'AGENT_MESSAGE_SENT'
+      if (isMessageSent) {
+        const targetId = extractMessageSentTargetId(ev, mainAgentIds)
+        if (targetId && !mainAgentIds.has(targetId) && !isMainAgentId(targetId)) {
+          const sentLabel =
+            cleanReadableDescription(typeof ev.payload?.label === 'string' ? ev.payload.label : '') ||
+            cleanReadableDescription(ev.label)
+          if (sentLabel) {
+            latestSentLabelByAgent.set(targetId, sentLabel)
+          }
+          const sentMessage =
+            extractFirstLineSnippet(typeof ev.payload?.preview === 'string' ? ev.payload.preview : '') ||
+            extractFirstLineSnippet(typeof ev.payload?.message === 'string' ? ev.payload.message : '') ||
+            extractFirstLineSnippet(ev.content)
+          if (sentMessage) {
+            const ts = ev.occurredAt ? parseServerTime(ev.occurredAt) : 0
+            const prev = latestSentMessageByAgent.get(targetId)
+            if (!prev || ts >= prev.ts) {
+              latestSentMessageByAgent.set(targetId, { text: sentMessage, ts })
+            }
+          }
+        }
+      }
+
+      const aid = ev.agentId
+      if (aid && !mainAgentIds.has(aid) && !isMainAgentId(aid)) {
+        const summaryClean = cleanReadableDescription(ev.summary)
+        if (
+          summaryClean &&
+          !GENERIC_SENT_SUMMARY_RE.test(summaryClean) &&
+          !GENERIC_REPLY_SUMMARY_RE.test(summaryClean)
+        ) {
+          latestLiveSummaryByAgent.set(aid, summaryClean)
+        }
+      }
+    }
+
     for (const agent of overviewAgents) {
       if (mainAgentIds.has(agent.agent_id) || isMainAgentId(agent.agent_id)) continue
       const toolCount = (overview?.tools ?? [])
@@ -474,9 +800,13 @@ export function AgentMapPopover({
         agent.role && agent.role !== 'general' && agent.role !== 'subagent'
           ? cleanReadableDescription(agent.role)
           : ''
+      if (roleDesc) {
+        roleDescByAgent.set(agent.agent_id, roleDesc)
+      }
+      const derivedHealth = deriveHealth(undefined, agent.state, false)
       byId.set(agent.agent_id, {
         agentId: agent.agent_id,
-        name: agent.name || agent.agent_id,
+        name: cleanReadableDescription(agent.name) || agent.agent_id,
         subagentType: agent.role && agent.role.length <= 24 ? agent.role : 'subagent',
         parentAgentId:
           agent.parent_agent_id &&
@@ -484,11 +814,15 @@ export function AgentMapPopover({
           !isMainAgentId(agent.parent_agent_id)
             ? agent.parent_agent_id
             : null,
+        turnId: null,
         provider: agent.provider || null,
         modelId: agent.model_id || null,
         state: agent.state || 'idle',
-        isRunning: isStateRunning(agent.state),
-        taskDigest: latestInboundPreview.get(agent.agent_id) || roleDesc,
+        health: derivedHealth,
+        stalled: derivedHealth === 'stalled',
+        idleSeconds: null,
+        isRunning: isStateRunning(agent.state) || derivedHealth === 'stalled',
+        taskDigest: '',
         currentTool: null,
         toolCalls: toolCount,
         elapsedSeconds: null,
@@ -496,6 +830,8 @@ export function AgentMapPopover({
         outputTokens: agent.token_usage?.output_tokens ?? null,
         resultRef: null,
         createdAt: null,
+        lastActivityAt: null,
+        lastWatchdogAlertAt: null,
         depth: 0,
       })
     }
@@ -509,21 +845,36 @@ export function AgentMapPopover({
         !isMainAgentId(run.parent_agent_id)
           ? run.parent_agent_id
           : null
-      const readableDigest =
-        cleanReadableDescription(run.task_digest) ||
-        latestInboundPreview.get(run.agent_id) ||
-        cleanReadableDescription(existing?.taskDigest) ||
-        ''
+      const runDescription = cleanReadableDescription(run.description)
+      if (runDescription) {
+        runDescriptionByAgent.set(run.agent_id, runDescription)
+      }
+      const runDigest = cleanReadableDescription(run.task_digest)
+      if (runDigest) {
+        runTaskDigestByAgent.set(run.agent_id, runDigest)
+      }
+      const resolvedState = run.state || existing?.state || 'idle'
+      const resolvedHealth = deriveHealth(run.health, resolvedState, run.stalled)
+      const resolvedStalled = !isTerminalState(resolvedState) && (resolvedHealth === 'stalled' || run.stalled === true)
+      const resolvedName =
+        cleanReadableDescription(run.name) ||
+        cleanReadableDescription(existing?.name) ||
+        cleanReadableDescription(run.subagent_type) ||
+        run.agent_id
       byId.set(run.agent_id, {
         agentId: run.agent_id,
-        name: existing?.name || run.subagent_type || run.agent_id,
+        name: resolvedName,
         subagentType: run.subagent_type || existing?.subagentType || 'subagent',
         parentAgentId: normalizedParent ?? existing?.parentAgentId ?? null,
+        turnId: run.turn_id ?? existing?.turnId ?? null,
         provider: run.provider ?? existing?.provider ?? null,
         modelId: run.model_id ?? existing?.modelId ?? null,
-        state: run.state || existing?.state || 'idle',
-        isRunning: isStateRunning(run.state || existing?.state),
-        taskDigest: readableDigest,
+        state: resolvedState,
+        health: resolvedHealth,
+        stalled: resolvedStalled,
+        idleSeconds: run.idle_seconds ?? existing?.idleSeconds ?? null,
+        isRunning: isStateRunning(resolvedState) || resolvedStalled,
+        taskDigest: '',
         currentTool: run.current_tool ?? existing?.currentTool ?? null,
         toolCalls: Math.max(run.tool_calls || 0, existing?.toolCalls || 0),
         elapsedSeconds: run.elapsed_seconds ?? existing?.elapsedSeconds ?? null,
@@ -531,6 +882,8 @@ export function AgentMapPopover({
         outputTokens: run.output_tokens || existing?.outputTokens || null,
         resultRef: run.result_ref ?? existing?.resultRef ?? null,
         createdAt: run.created_at ?? existing?.createdAt ?? null,
+        lastActivityAt: run.last_activity_at ?? existing?.lastActivityAt ?? null,
+        lastWatchdogAlertAt: run.last_watchdog_alert_at ?? existing?.lastWatchdogAlertAt ?? null,
         depth: 0,
       })
     }
@@ -542,9 +895,10 @@ export function AgentMapPopover({
       if (!ev.parentAgentId && !byId.has(aid)) continue
       const existing = byId.get(aid)
       const nextState = ev.state || existing?.state || 'idle'
+      const nextHealth = existing ? existing.health : deriveHealth(undefined, nextState, false)
       byId.set(aid, {
         agentId: aid,
-        name: existing?.name || ev.agentName || aid,
+        name: existing?.name || cleanReadableDescription(ev.agentName) || aid,
         subagentType: existing?.subagentType || 'subagent',
         parentAgentId:
           ev.parentAgentId &&
@@ -552,14 +906,15 @@ export function AgentMapPopover({
           !isMainAgentId(ev.parentAgentId)
             ? ev.parentAgentId
             : (existing?.parentAgentId ?? null),
+        turnId: existing?.turnId ?? null,
         provider: existing?.provider ?? null,
         modelId: existing?.modelId ?? null,
         state: existing?.state || nextState,
+        health: nextHealth,
+        stalled: existing?.stalled ?? nextHealth === 'stalled',
+        idleSeconds: existing?.idleSeconds ?? null,
         isRunning: existing ? existing.isRunning : isStateRunning(nextState),
-        taskDigest:
-          cleanReadableDescription(existing?.taskDigest) ||
-          cleanReadableDescription(ev.summary) ||
-          '',
+        taskDigest: '',
         currentTool: existing?.currentTool ?? (isStateRunning(nextState) ? (ev.toolName ?? null) : null),
         toolCalls: existing?.toolCalls ?? 0,
         elapsedSeconds: existing?.elapsedSeconds ?? null,
@@ -567,43 +922,132 @@ export function AgentMapPopover({
         outputTokens: existing?.outputTokens ?? null,
         resultRef: existing?.resultRef ?? null,
         createdAt: existing?.createdAt ?? ev.occurredAt ?? null,
+        lastActivityAt: existing?.lastActivityAt ?? ev.occurredAt ?? null,
+        lastWatchdogAlertAt: existing?.lastWatchdogAlertAt ?? null,
         depth: 0,
       })
     }
 
-    // Compute tree depth safely (cycle-guarded) and sort running-first, then newest
-    const all = Array.from(byId.values())
-    for (const item of all) {
-      let d = 0
-      let cur = item.parentAgentId
-      const seen = new Set<string>([item.agentId])
-      while (cur && byId.has(cur) && !seen.has(cur) && d < 3) {
-        seen.add(cur)
-        d += 1
-        cur = byId.get(cur)?.parentAgentId ?? null
-      }
-      item.depth = d
+    for (const [aid, node] of byId.entries()) {
+      const sentMsg = latestSentMessageByAgent.get(aid)
+      const ovMsg = latestInboundPreviewByAgent.get(aid)
+      const latestMessageStart =
+        sentMsg && ovMsg
+          ? (sentMsg.ts >= ovMsg.ts ? sentMsg.text : ovMsg.text)
+          : (sentMsg?.text || ovMsg?.text || '')
+      node.taskDigest =
+        runDescriptionByAgent.get(aid) ||
+        latestSentLabelByAgent.get(aid) ||
+        latestMessageStart ||
+        runTaskDigestByAgent.get(aid) ||
+        latestLiveSummaryByAgent.get(aid) ||
+        roleDescByAgent.get(aid) ||
+        ''
     }
 
-    all.sort((a, b) => {
-      if (a.isRunning !== b.isRunning) return a.isRunning ? -1 : 1
-      const ta = a.createdAt ? Date.parse(a.createdAt) : 0
-      const tb = b.createdAt ? Date.parse(b.createdAt) : 0
+    return orderTreePreOrder(Array.from(byId.values()))
+  }, [liveEvents, overview, runs])
+
+  // Determine the "current round + active" subset so long sessions stay clean by default.
+  const recentRoundIds = useMemo<ReadonlySet<string>>(() => {
+    const keep = new Set<string>()
+    if (subagents.length === 0) return keep
+
+    const byTimeDesc = [...subagents].sort((a, b) => {
+      const ta = a.createdAt ? parseServerTime(a.createdAt) : 0
+      const tb = b.createdAt ? parseServerTime(b.createdAt) : 0
       return tb - ta
     })
 
-    return all
-  }, [liveEvents, overview, runs])
+    // Always include active or stalled subagents
+    for (const item of subagents) {
+      if (item.isRunning || item.health === 'stalled') {
+        keep.add(item.agentId)
+      }
+    }
+
+    // Determine latest turn_id (from the most recent subagent run or overview turns)
+    let latestTurnId: string | null = null
+    for (const item of byTimeDesc) {
+      if (item.turnId) {
+        latestTurnId = item.turnId
+        break
+      }
+    }
+    const overviewTurns = overview?.turns
+    if (!latestTurnId && overviewTurns && overviewTurns.length > 0) {
+      latestTurnId = overviewTurns[overviewTurns.length - 1].turn_id || null
+    }
+
+    let inactiveAdded = 0
+    if (latestTurnId) {
+      for (const item of byTimeDesc) {
+        if (keep.has(item.agentId)) continue
+        if (item.turnId === latestTurnId) {
+          keep.add(item.agentId)
+          inactiveAdded += 1
+          if (inactiveAdded >= RECENT_INACTIVE_CAP) break
+        }
+      }
+    }
+
+    // If no turn_id matched any inactive run (e.g. runs without turn_id), include up to 6 most recent
+    if (inactiveAdded === 0 && keep.size < RECENT_INACTIVE_CAP) {
+      for (const item of byTimeDesc) {
+        if (keep.has(item.agentId)) continue
+        keep.add(item.agentId)
+        inactiveAdded += 1
+        if (inactiveAdded >= RECENT_INACTIVE_CAP) break
+      }
+    }
+
+    // Keep parent nodes of any included child so tree branches remain connected
+    const byId = new Map(subagents.map((s) => [s.agentId, s]))
+    for (const id of Array.from(keep)) {
+      let cur = byId.get(id)?.parentAgentId ?? null
+      let guard = 0
+      while (cur && byId.has(cur) && guard < 4) {
+        keep.add(cur)
+        cur = byId.get(cur)?.parentAgentId ?? null
+        guard += 1
+      }
+    }
+
+    return keep
+  }, [overview, subagents])
+
+  const hiddenOldCount = useMemo(
+    () => Math.max(0, subagents.length - recentRoundIds.size),
+    [recentRoundIds.size, subagents.length],
+  )
 
   const runningSubagentsCount = useMemo(
     () => subagents.filter((a) => a.isRunning).length,
     [subagents],
   )
 
+  const stalledSubagentsCount = useMemo(
+    () => subagents.filter((a) => a.health === 'stalled' || a.stalled).length,
+    [subagents],
+  )
+
+  const recentFailedCount = useMemo(
+    () =>
+      subagents.filter(
+        (a) =>
+          (a.health === 'failed' || a.state === 'failed' || a.state === 'error') &&
+          recentRoundIds.has(a.agentId),
+      ).length,
+    [recentRoundIds, subagents],
+  )
+
+  const alertSubagentsCount = stalledSubagentsCount + recentFailedCount
+
   const filteredSubagents = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return subagents.filter((item) => {
+    const visible = subagents.filter((item) => {
       if (agentFilter === 'active' && !item.isRunning) return false
+      if (agentFilter === 'recent' && !q && !recentRoundIds.has(item.agentId)) return false
       if (!q) return true
       return (
         item.name.toLowerCase().includes(q)
@@ -613,7 +1057,23 @@ export function AgentMapPopover({
         || item.agentId.toLowerCase().includes(q)
       )
     })
-  }, [agentFilter, search, subagents])
+    return orderTreePreOrder(visible)
+  }, [agentFilter, recentRoundIds, search, subagents])
+
+  const sortedProcesses = useMemo(() => {
+    return [...backgroundProcesses].sort((a, b) => {
+      if (a.status === 'running' && b.status !== 'running') return -1
+      if (b.status === 'running' && a.status !== 'running') return 1
+      const ta = a.started_at ? parseServerTime(a.started_at) : 0
+      const tb = b.started_at ? parseServerTime(b.started_at) : 0
+      return tb - ta
+    })
+  }, [backgroundProcesses])
+
+  const runningProcessesCount = useMemo(
+    () => sortedProcesses.filter((p) => p.status === 'running').length,
+    [sortedProcesses],
+  )
 
   const taskStats = useMemo(() => {
     const total = todos.length
@@ -659,7 +1119,7 @@ export function AgentMapPopover({
     if (inboundMessages.length > 0) {
       return inboundMessages[inboundMessages.length - 1].preview
     }
-    return cleanReadableDescription(selectedNode?.taskDigest) || 'Prompt de delegação indisponível.'
+    return cleanReadableDescription(selectedNode?.taskDigest) || ''
   }, [agentPromptText, conversationTitle, overview?.messages, overview?.title, selectedAgentId, selectedNode?.taskDigest])
 
   const selectedReplyText = useMemo(() => {
@@ -674,11 +1134,8 @@ export function AgentMapPopover({
     if (liveReply && (!latestOvReply || liveReply.length > latestOvReply.length)) {
       return liveReply
     }
-    if (latestOvReply) return latestOvReply
-    return selectedNode?.isRunning
-      ? 'Subagente ainda em execução — a resposta aparecerá aqui ao concluir.'
-      : 'Nenhuma resposta final registrada.'
-  }, [liveEvents, overview?.activity_count, overview?.messages, selectedAgentId, selectedNode?.isRunning])
+    return latestOvReply
+  }, [liveEvents, overview?.activity_count, overview?.messages, selectedAgentId])
 
   const copyText = useCallback(async (text: string, tag: string) => {
     try {
@@ -692,52 +1149,89 @@ export function AgentMapPopover({
     }
   }, [])
 
-  const handleStopAgent = useCallback(async (agentId: string) => {
-    setActionBusy(true)
-    setFeedback(null)
+  const handleCheckHealth = useCallback(async () => {
+    if (checkingHealth || !conversationId) return
+    setCheckingHealth(true)
+    setHealthFeedback(null)
     try {
-      await stopConversationAgent(client, conversationId, agentId)
-      setFeedback({ text: 'Sinal de parada enviado ao subagente.' })
+      const res = await checkConversationSubagentHealth(client, conversationId)
+      if (!mountedRef.current) return
+      const stalledCount = res.stalled.length
+      const deadCount = res.dead.length
+      if (stalledCount > 0 || deadCount > 0) {
+        const parts: string[] = []
+        if (stalledCount > 0) {
+          parts.push(`${stalledCount} sem atividade`)
+        }
+        if (deadCount > 0) {
+          parts.push(`${deadCount} encerrado(s) inesperadamente`)
+        }
+        setHealthFeedback({
+          text: `Alerta de saúde: ${parts.join(' e ')}.`,
+          tone: 'warn',
+        })
+      } else if (res.checked === 0) {
+        setHealthFeedback({
+          text: 'Nenhum subagente ativo para verificar no momento.',
+          tone: 'ok',
+        })
+      } else {
+        setHealthFeedback({
+          text: `Tudo saudável (${res.checked} ${res.checked === 1 ? 'subagente verificado' : 'subagentes verificados'}).`,
+          tone: 'ok',
+        })
+      }
       void refreshData()
     } catch {
-      setFeedback({ text: 'Não foi possível parar o subagente.', isError: true })
+      if (mountedRef.current) {
+        setHealthFeedback({
+          text: 'Não foi possível verificar a saúde dos subagentes agora.',
+          tone: 'error',
+        })
+      }
     } finally {
-      setActionBusy(false)
+      if (mountedRef.current) setCheckingHealth(false)
     }
-  }, [client, conversationId, refreshData])
+  }, [checkingHealth, client, conversationId, refreshData])
 
-  const handleResumeAgent = useCallback(async (agentId: string) => {
-    setActionBusy(true)
-    setFeedback(null)
-    try {
-      await resumeSubagent(client, conversationId, agentId)
-      setFeedback({ text: 'Subagente retomado.' })
-      void refreshData()
-    } catch {
-      setFeedback({ text: 'Não foi possível retomar o subagente.', isError: true })
-    } finally {
-      setActionBusy(false)
-    }
-  }, [client, conversationId, refreshData])
+  const handleStopBackgroundProcess = useCallback(
+    async (pid: number) => {
+      setBgFeedback(null)
+      setStoppingPids((prev) => {
+        const next = new Set(prev)
+        next.add(pid)
+        return next
+      })
+      try {
+        await stopConversationBackgroundTask(client, conversationId, pid)
+        if (!mountedRef.current) return
+        setBgFeedback({ text: `Sinal de parada enviado ao processo PID ${pid}.` })
+        void refreshData()
+      } catch {
+        if (mountedRef.current) {
+          setBgFeedback({ text: `Não foi possível parar o processo PID ${pid}.`, isError: true })
+        }
+      } finally {
+        if (mountedRef.current) {
+          setStoppingPids((prev) => {
+            const next = new Set(prev)
+            next.delete(pid)
+            return next
+          })
+        }
+      }
+    },
+    [client, conversationId, refreshData],
+  )
 
-  const handleSendAgentMessage = useCallback(async (event: FormEvent) => {
-    event.preventDefault()
-    const clean = messageInput.trim()
-    if (!clean || !selectedAgentId || selectedAgentId === '__main__') return
-    setActionBusy(true)
-    setFeedback(null)
-    try {
-      await sendConversationAgentMessage(client, conversationId, selectedAgentId, clean)
-      setMessageInput('')
-      setFeedback({ text: 'Instrução entregue ao subagente.' })
-      setMessagesReloadTick((tick) => tick + 1)
-      void refreshData()
-    } catch {
-      setFeedback({ text: 'Não foi possível enviar mensagem ao subagente.', isError: true })
-    } finally {
-      setActionBusy(false)
-    }
-  }, [client, conversationId, messageInput, refreshData, selectedAgentId])
+  const toggleProcessLog = useCallback((pid: number) => {
+    setExpandedLogPids((prev) => {
+      const next = new Set(prev)
+      if (next.has(pid)) next.delete(pid)
+      else next.add(pid)
+      return next
+    })
+  }, [])
 
   const activeTaskSummary = taskStats.inProgressItem
     ? (taskStats.inProgressItem.activeForm || taskStats.inProgressItem.active_form || taskStats.inProgressItem.content)
@@ -746,16 +1240,30 @@ export function AgentMapPopover({
   const triggerTooltip = useMemo(() => {
     const parts = ['Mapa de agentes e tarefas (Alt+Shift+A)']
     if (runningSubagentsCount > 0) {
-      parts.push(`${runningSubagentsCount} agente(s) em execução`)
+      parts.push(`${runningSubagentsCount} ativo(s)`)
     } else if (subagents.length > 0) {
       parts.push(`${subagents.length} subagente(s)`)
+    }
+    if (stalledSubagentsCount > 0) {
+      parts.push(`${stalledSubagentsCount} sem atividade`)
+    }
+    if (recentFailedCount > 0) {
+      parts.push(`${recentFailedCount} com falha`)
     }
     if (taskStats.total > 0) {
       const suffix = activeTaskSummary ? ` (${activeTaskSummary.slice(0, 60)})` : ''
       parts.push(`Tarefas: ${taskStats.completed}/${taskStats.total}${suffix}`)
     }
     return parts.join(' · ')
-  }, [activeTaskSummary, runningSubagentsCount, subagents.length, taskStats.completed, taskStats.total])
+  }, [
+    activeTaskSummary,
+    recentFailedCount,
+    runningSubagentsCount,
+    stalledSubagentsCount,
+    subagents.length,
+    taskStats.completed,
+    taskStats.total,
+  ])
 
   const triggerBadge = useMemo(() => {
     if (runningSubagentsCount > 0) return { label: String(runningSubagentsCount), cls: '' }
@@ -781,11 +1289,95 @@ export function AgentMapPopover({
     [todos],
   )
 
+  const triggerAlertClass = recentFailedCount > 0
+    ? ' has-failed'
+    : stalledSubagentsCount > 0
+      ? ' has-stalled'
+      : ''
+
+  const isInspectingSubagent = Boolean(selectedAgentId && selectedAgentId !== '__main__')
+
+  // The panel opens from a button in the middle of the composer: keep it inside the composer's width (or its right
+  // side is cut and the chat scrolls sideways) and cap its height to the real free space below the conversation's
+  // top clip boundary (`.canvas-stage` / `.chat` / `.chat > .chat__body`) so it never goes under the pinned tabs bar.
+  useLayoutEffect(() => {
+    if (!open) return
+    const place = () => {
+      const panel = panelRef.current
+      const anchor = anchorRef.current
+      if (!panel || !anchor) return
+      const composerEl = anchor.closest('.composer')
+      const room = (composerEl ?? document.documentElement).getBoundingClientRect()
+      const button = anchor.getBoundingClientRect()
+      // Decided by the widest state, never by the current width: it may still be growing into the inspector.
+      const opensToTheRight = room.width === 0 || room.right - button.left >= WIDEST_PANEL
+      panel.style.maxWidth = room.width > 0 ? `${room.width}px` : ''
+      panel.style.left = opensToTheRight ? '0px' : 'auto'
+      panel.style.right = opensToTheRight ? 'auto' : `${button.right - room.right}px`
+
+      if (hasMeasuredRect(button)) {
+        const clipHost = anchor.closest('.canvas-stage, .home__stage, .chat')
+        const chatRoot = anchor.closest('.chat')
+        let chatBody: Element | null = null
+        if (chatRoot) {
+          for (const child of Array.from(chatRoot.children)) {
+            if (child.classList.contains('chat__body')) {
+              chatBody = child
+              break
+            }
+          }
+        }
+
+        let topBoundary = 0
+        const clipRect = clipHost?.getBoundingClientRect()
+        if (hasMeasuredRect(clipRect)) {
+          topBoundary = Math.max(topBoundary, clipRect.top)
+        }
+        const bodyRect = chatBody?.getBoundingClientRect()
+        if (hasMeasuredRect(bodyRect)) {
+          topBoundary = Math.max(topBoundary, bodyRect.top)
+        }
+
+        const availableHeight = Math.floor(
+          button.top - POPOVER_GAP_Y - topBoundary - POPOVER_TOP_CLEARANCE,
+        )
+        const clampedHeight = Math.min(
+          MAX_PANEL_HEIGHT,
+          Math.max(MIN_PANEL_HEIGHT, availableHeight),
+        )
+        panel.style.maxHeight = `${clampedHeight}px`
+      } else {
+        panel.style.maxHeight = ''
+      }
+    }
+    place()
+    window.addEventListener('resize', place)
+    let observer: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(place)
+      const anchor = anchorRef.current
+      const composerEl = anchor?.closest('.composer')
+      const chatFootEl = anchor?.closest('.chat__foot')
+      const clipHost = anchor?.closest('.canvas-stage, .home__stage, .chat')
+      const targets = new Set<Element>()
+      if (composerEl) targets.add(composerEl)
+      if (chatFootEl) targets.add(chatFootEl)
+      if (clipHost) targets.add(clipHost)
+      for (const target of targets) {
+        observer.observe(target)
+      }
+    }
+    return () => {
+      window.removeEventListener('resize', place)
+      observer?.disconnect()
+    }
+  }, [open])
+
   return (
     <div className="agent-map-anchor" ref={anchorRef}>
       <button
         type="button"
-        className={`agent-map-trigger${open ? ' is-open' : ''}${runningSubagentsCount > 0 ? ' has-running' : ''}`}
+        className={`agent-map-trigger${open ? ' is-open' : ''}${runningSubagentsCount > 0 ? ' has-running' : ''}${triggerAlertClass}`}
         data-testid="agent-map-trigger"
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -793,7 +1385,15 @@ export function AgentMapPopover({
         title={triggerTooltip}
         onClick={() => setOpen((prev) => !prev)}
       >
-        {runningSubagentsCount > 0 && <span className="agent-map-trigger__dot" aria-hidden="true" />}
+        {alertSubagentsCount > 0 ? (
+          <span
+            className={`agent-map-trigger__dot${recentFailedCount > 0 ? ' is-failed' : ' is-stalled'}`}
+            data-testid="agent-map-alert-dot"
+            aria-hidden="true"
+          />
+        ) : runningSubagentsCount > 0 ? (
+          <span className="agent-map-trigger__dot" aria-hidden="true" />
+        ) : null}
         <TreeIcon />
         <span>Agentes</span>
         {triggerBadge && (
@@ -801,479 +1401,723 @@ export function AgentMapPopover({
             {triggerBadge.label}
           </span>
         )}
+        {alertSubagentsCount > 0 && (
+          <span
+            className={`agent-map-trigger__alert-pill${recentFailedCount > 0 ? ' is-failed' : ' is-stalled'}`}
+            data-testid="agent-map-alert-badge"
+            title={
+              recentFailedCount > 0
+                ? `${recentFailedCount} subagente(s) com falha`
+                : `${stalledSubagentsCount} subagente(s) sem atividade`
+            }
+          >
+            !
+          </span>
+        )}
       </button>
 
       {open && (
         <div
-          className="agent-map-popover"
+          ref={panelRef}
+          className={`agent-map-popover${isInspectingSubagent ? ' is-inspecting' : ''}`}
           role="dialog"
           aria-label="Mapa de agentes e tarefas da sessão"
           data-testid="agent-map-popover"
         >
-          <div className="agent-map-popover__head">
-            <div className="agent-map-popover__head-left">
-              {selectedAgentId ? (
-                <>
+          {isInspectingSubagent && selectedAgentId ? (
+            <SubagentInspectorModal
+              key={`${conversationId}:${selectedAgentId}`}
+              client={client}
+              conversationId={conversationId}
+              agentId={selectedAgentId}
+              node={selectedNode}
+              fallbackPrompt={selectedPromptText}
+              fallbackResult={selectedReplyText}
+              fallbackActivities={selectedActivities}
+              onBack={() => setSelectedAgentId(null)}
+              onClose={() => {
+                setSelectedAgentId(null)
+                setOpen(false)
+              }}
+              onDataChanged={() => void refreshData()}
+              onMessagesChanged={() => setMessagesReloadTick((tick) => tick + 1)}
+            />
+          ) : selectedAgentId === '__main__' ? (
+            <>
+              <div className="agent-map-popover__head">
+                <div className="agent-map-popover__head-left">
                   <button
                     type="button"
                     className="agent-map-icon-btn"
                     data-testid="agent-map-back"
-                    onClick={() => {
-                      setSelectedAgentId(null)
-                      setFeedback(null)
-                    }}
+                    onClick={() => setSelectedAgentId(null)}
                   >
-                    ← Voltar
+                    ← Voltar para a árvore
                   </button>
                   <span className="agent-map-detail-title">
                     <span
-                      className={`agent-map-dot agent-map-dot--${
-                        selectedAgentId === '__main__'
-                          ? (running ? 'running' : 'completed')
-                          : statusCategory(selectedNode?.state)
-                      }`}
+                      className={`agent-map-dot agent-map-dot--${running ? 'running' : 'completed'}`}
                       aria-hidden="true"
                     />
-                    <span>
-                      {selectedAgentId === '__main__'
-                        ? (conversationTitle || overview?.title || 'Main')
-                        : (selectedNode?.name || selectedAgentId)}
-                    </span>
+                    <span>{conversationTitle || overview?.title || 'Main'}</span>
                   </span>
-                </>
-              ) : (
-                <div className="agent-map-popover__tabs" role="tablist" aria-label="Visão do mapa de agentes">
+                </div>
+                <div className="agent-map-popover__head-actions">
                   <button
                     type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'agents'}
-                    data-testid="agent-map-tab-agents"
-                    className={`agent-map-popover__tab${activeTab === 'agents' ? ' is-active' : ''}`}
-                    onClick={() => setActiveTab('agents')}
+                    className="agent-map-icon-btn"
+                    aria-label="Atualizar mapa de agentes"
+                    title="Atualizar"
+                    onClick={() => void refreshData()}
                   >
-                    <span>Agentes</span>
-                    <span className={`agent-map-popover__tab-pill${runningSubagentsCount > 0 ? ' is-running' : ''}`}>
-                      {subagents.length}
-                    </span>
+                    {loading ? '…' : '↻'}
                   </button>
                   <button
                     type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'tasks'}
-                    data-testid="agent-map-tab-tasks"
-                    className={`agent-map-popover__tab${activeTab === 'tasks' ? ' is-active' : ''}`}
-                    onClick={() => setActiveTab('tasks')}
+                    className="agent-map-icon-btn"
+                    aria-label="Fechar mapa de agentes"
+                    title="Fechar (Esc)"
+                    onClick={() => {
+                      setSelectedAgentId(null)
+                      setOpen(false)
+                    }}
                   >
-                    <span>Tarefas</span>
-                    <span
-                      className={`agent-map-popover__tab-pill${
-                        taskStats.inProgress > 0
-                          ? ' is-running'
-                          : taskStats.total > 0 && taskStats.completed === taskStats.total
-                            ? ' is-done'
-                            : ''
-                      }`}
-                      data-testid="agent-map-tasks-pill"
-                    >
-                      {taskStats.completed}/{taskStats.total}
-                    </span>
+                    ×
                   </button>
                 </div>
-              )}
-            </div>
+              </div>
 
-            <div className="agent-map-popover__head-actions">
-              <button
-                type="button"
-                className="agent-map-icon-btn"
-                aria-label="Atualizar mapa de agentes"
-                title="Atualizar"
-                onClick={() => void refreshData()}
-              >
-                {loading ? '…' : '↻'}
-              </button>
-              <button
-                type="button"
-                className="agent-map-icon-btn"
-                aria-label="Fechar mapa de agentes"
-                title="Fechar (Esc)"
-                onClick={() => setOpen(false)}
-              >
-                ×
-              </button>
-            </div>
-          </div>
-
-          <div className="agent-map-popover__body">
-            {selectedAgentId ? (
-              <>
+              <div className="agent-map-popover__body">
                 <div className="agent-map-facts">
                   <div className="agent-map-fact">
                     <span className="agent-map-fact__label">Status</span>
                     <span className="agent-map-fact__value">
-                      {selectedAgentId === '__main__'
-                        ? (running ? 'Em execução' : stateLabel(overview?.state || 'idle'))
-                        : stateLabel(selectedNode?.state)}
+                      {running ? 'Em execução' : 'Aguardando você'}
                     </span>
                   </div>
                   <div className="agent-map-fact">
                     <span className="agent-map-fact__label">Modelo</span>
-                    <span className="agent-map-fact__value">
-                      {selectedAgentId === '__main__' ? mainModelDisplay : (selectedNode?.modelId || 'herdado')}
-                    </span>
+                    <span className="agent-map-fact__value">{shortModelName(mainModelDisplay)}</span>
                   </div>
                   <div className="agent-map-fact">
                     <span className="agent-map-fact__label">Ações</span>
                     <span className="agent-map-fact__value">
-                      {selectedAgentId === '__main__'
-                        ? String(overview?.activity_count ?? liveEvents.length)
-                        : String(selectedNode?.toolCalls ?? selectedActivities.length)}
+                      {String(overview?.activity_count ?? liveEvents.length)}
                     </span>
                   </div>
                   <div className="agent-map-fact">
                     <span className="agent-map-fact__label">Duração</span>
                     <span className="agent-map-fact__value">
-                      {selectedAgentId === '__main__'
-                        ? formatDuration(overview?.duration_seconds)
-                        : formatDuration(selectedNode?.elapsedSeconds)}
+                      {formatDuration(overview?.duration_seconds)}
                     </span>
                   </div>
                 </div>
 
-                <div className="agent-map-subtabs" role="tablist" aria-label="Detalhes do agente">
-                  {(['prompt', 'execution', 'result'] as const).map((sub) => (
+                <div className="agent-map-box">
+                  <div className="agent-map-box__head">
+                    <span>Atividades recentes do Main</span>
+                  </div>
+                  {selectedActivities.length === 0 ? (
+                    <p className="agent-map-empty">Nenhuma atividade detalhada registrada para o Main.</p>
+                  ) : (
+                    <ul className="agent-map-activity-list">
+                      {selectedActivities.map((act, idx) => (
+                        <li key={act.eventId || `${act.cursor}-${idx}`} className="agent-map-activity-item">
+                          <span className="agent-map-activity-item__summary">
+                            {act.toolName ? `${act.toolName}: ` : ''}{act.summary}
+                          </span>
+                          <span className="agent-map-activity-item__state">{stateLabel(act.state)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="agent-map-popover__head">
+                <div className="agent-map-popover__head-left">
+                  <span className="agent-map-popover__title">
+                    <TreeIcon />
+                    <span>Mapa de agentes</span>
+                  </span>
+
+                  {subagentDisplayMode && (
+                    onToggleSubagentDisplayMode ? (
+                      <button
+                        type="button"
+                        className="agent-map-mode-pill is-interactive"
+                        data-testid="agent-map-mode-toggle"
+                        title="Alternar modo de execução dos subagentes (2º plano / No chat)"
+                        onClick={onToggleSubagentDisplayMode}
+                      >
+                        {subagentDisplayMode === 'inline' ? 'No chat' : '2º plano'}
+                      </button>
+                    ) : (
+                      <span className="agent-map-mode-pill" data-testid="agent-map-mode-pill">
+                        {subagentDisplayMode === 'inline' ? 'No chat' : '2º plano'}
+                      </span>
+                    )
+                  )}
+
+                  <div className="agent-map-popover__tabs" role="tablist" aria-label="Visão do mapa de agentes">
                     <button
-                      key={sub}
                       type="button"
                       role="tab"
-                      aria-selected={detailSubTab === sub}
-                      data-testid={`agent-map-detail-${sub}`}
-                      className={`agent-map-filter-btn${detailSubTab === sub ? ' is-active' : ''}`}
-                      onClick={() => setDetailSubTab(sub)}
+                      aria-selected={activeTab === 'agents'}
+                      data-testid="agent-map-tab-agents"
+                      className={`agent-map-popover__tab${activeTab === 'agents' ? ' is-active' : ''}`}
+                      onClick={() => setActiveTab('agents')}
                     >
-                      {sub === 'prompt' ? 'Prompt' : sub === 'execution' ? `Execução (${selectedActivities.length})` : 'Resposta'}
+                      <span>Agentes</span>
+                      <span className={`agent-map-popover__tab-pill${runningSubagentsCount > 0 ? ' is-running' : ''}`}>
+                        {subagents.length}
+                      </span>
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'tasks'}
+                      data-testid="agent-map-tab-tasks"
+                      className={`agent-map-popover__tab${activeTab === 'tasks' ? ' is-active' : ''}`}
+                      onClick={() => setActiveTab('tasks')}
+                    >
+                      <span>Tarefas</span>
+                      <span
+                        className={`agent-map-popover__tab-pill${
+                          taskStats.inProgress > 0
+                            ? ' is-running'
+                            : taskStats.total > 0 && taskStats.completed === taskStats.total
+                              ? ' is-done'
+                              : ''
+                        }`}
+                        data-testid="agent-map-tasks-pill"
+                      >
+                        {taskStats.completed}/{taskStats.total}
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
-                {detailSubTab === 'prompt' && (
-                  <div className="agent-map-box">
-                    <div className="agent-map-box__head">
-                      <span>Tarefa / prompt enviado</span>
-                      <button
-                        type="button"
-                        className="agent-map-icon-btn"
-                        onClick={() => void copyText(selectedPromptText, 'prompt')}
-                      >
-                        {copiedNotice === 'prompt' ? 'Copiado' : 'Copiar'}
-                      </button>
-                    </div>
-                    <pre className="agent-map-pre" data-testid="agent-map-prompt-body">{selectedPromptText}</pre>
-                  </div>
-                )}
+                <div className="agent-map-popover__head-actions">
+                  <button
+                    type="button"
+                    className="agent-map-health-btn"
+                    data-testid="agent-map-check-health"
+                    disabled={checkingHealth}
+                    onClick={() => void handleCheckHealth()}
+                  >
+                    {checkingHealth ? 'Verificando…' : 'Verificar saúde'}
+                  </button>
+                  <button
+                    type="button"
+                    className="agent-map-icon-btn"
+                    aria-label="Atualizar mapa de agentes"
+                    title="Atualizar"
+                    onClick={() => void refreshData()}
+                  >
+                    {loading ? '…' : '↻'}
+                  </button>
+                  <button
+                    type="button"
+                    className="agent-map-icon-btn"
+                    aria-label="Fechar mapa de agentes"
+                    title="Fechar (Esc)"
+                    onClick={() => setOpen(false)}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
 
-                {detailSubTab === 'execution' && (
-                  <div className="agent-map-box">
-                    <div className="agent-map-box__head">
-                      <span>
-                        {selectedNode?.currentTool
-                          ? `Executando agora: ${selectedNode.currentTool}`
-                          : 'Atividades recentes'}
-                      </span>
-                    </div>
-                    {selectedActivities.length === 0 ? (
-                      <p className="agent-map-empty">Nenhuma atividade detalhada registrada para este agente.</p>
-                    ) : (
-                      <ul className="agent-map-activity-list">
-                        {selectedActivities.map((act, idx) => (
-                          <li key={act.eventId || `${act.cursor}-${idx}`} className="agent-map-activity-item">
-                            <span className="agent-map-activity-item__summary">
-                              {act.toolName ? `${act.toolName}: ` : ''}{act.summary}
-                            </span>
-                            <span className="agent-map-activity-item__state">{stateLabel(act.state)}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )}
-
-                {detailSubTab === 'result' && (
-                  <div className="agent-map-box">
-                    <div className="agent-map-box__head">
-                      <span title={selectedNode?.resultRef || undefined}>
-                        {selectedNode?.resultRef
-                          ? `Relatório (${selectedNode.resultRef.split('/').pop()})`
-                          : 'Última resposta ao Main'}
-                      </span>
-                      <button
-                        type="button"
-                        className="agent-map-icon-btn"
-                        onClick={() => void copyText(selectedReplyText, 'reply')}
-                      >
-                        {copiedNotice === 'reply' ? 'Copiado' : 'Copiar'}
-                      </button>
-                    </div>
-                    <pre className="agent-map-pre" data-testid="agent-map-result-body">{selectedReplyText}</pre>
-                  </div>
-                )}
-
-                {selectedNode && (
-                  <div className="agent-map-actions-bar">
-                    <div className="agent-map-actions-row">
-                      {selectedNode.isRunning ? (
-                        <button
-                          type="button"
-                          className="agent-map-btn agent-map-btn--danger"
-                          disabled={actionBusy}
-                          onClick={() => void handleStopAgent(selectedNode.agentId)}
-                        >
-                          Parar agente
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="agent-map-btn agent-map-btn--primary"
-                          disabled={actionBusy}
-                          onClick={() => void handleResumeAgent(selectedNode.agentId)}
-                        >
-                          Retomar agente
-                        </button>
-                      )}
-                    </div>
-                    {selectedNode.isRunning && (
-                      <form className="agent-map-msg-form" onSubmit={(e) => void handleSendAgentMessage(e)}>
-                        <input
-                          type="text"
-                          className="agent-map-msg-input"
-                          placeholder="Enviar instrução ao subagente em andamento…"
-                          value={messageInput}
-                          onChange={(e) => setMessageInput(e.target.value)}
-                          disabled={actionBusy}
-                        />
-                        <button
-                          type="submit"
-                          className="agent-map-btn agent-map-btn--primary"
-                          disabled={actionBusy || !messageInput.trim()}
-                        >
-                          Enviar
-                        </button>
-                      </form>
-                    )}
-                    {feedback && (
-                      <p className={`agent-map-feedback${feedback.isError ? ' is-error' : ''}`} role="status">
-                        {feedback.text}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </>
-            ) : activeTab === 'agents' ? (
-              <>
-                <button
-                  type="button"
-                  className="agent-map-main-row"
-                  data-testid="agent-map-main-row"
-                  onClick={() => {
-                    setSelectedAgentId('__main__')
-                    setDetailSubTab('execution')
-                  }}
+              {healthFeedback && (
+                <div
+                  className={`agent-map-health-banner is-${healthFeedback.tone}`}
+                  role="status"
+                  data-testid="agent-map-health-feedback"
                 >
-                  <span className={`agent-map-dot agent-map-dot--${running ? 'running' : 'completed'}`} aria-hidden="true" />
-                  <div className="agent-map-main-row__info">
-                    <div className="agent-map-main-row__title-line">
-                      <span className="agent-map-main-row__title">
-                        {conversationTitle || overview?.title || 'Sessão atual'}
-                      </span>
-                      <span className="agent-map-badge agent-map-badge--main">Main</span>
-                    </div>
-                    <span className="agent-map-meta">
-                      {mainModelDisplay}{contextText ? ` · ${contextText}` : ''}
-                    </span>
-                  </div>
-                  <span className="agent-map-chevron" aria-hidden="true">›</span>
-                </button>
-
-                <div className="agent-map-controls">
-                  <div className="agent-map-filter-group" role="group" aria-label="Filtrar subagentes">
-                    <button
-                      type="button"
-                      className={`agent-map-filter-btn${agentFilter === 'active' ? ' is-active' : ''}`}
-                      onClick={() => setAgentFilter('active')}
-                    >
-                      Ativos ({runningSubagentsCount})
-                    </button>
-                    <button
-                      type="button"
-                      className={`agent-map-filter-btn${agentFilter === 'all' ? ' is-active' : ''}`}
-                      onClick={() => setAgentFilter('all')}
-                    >
-                      Todos ({subagents.length})
-                    </button>
-                  </div>
-                  <input
-                    type="search"
-                    className="agent-map-search"
-                    placeholder="Filtrar subagentes…"
-                    aria-label="Filtrar subagentes"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                  />
+                  <span>{healthFeedback.text}</span>
+                  <button
+                    type="button"
+                    className="agent-map-banner-close"
+                    aria-label="Dispensar aviso"
+                    onClick={() => setHealthFeedback(null)}
+                  >
+                    ×
+                  </button>
                 </div>
+              )}
 
-                {filteredSubagents.length === 0 ? (
-                  <p className="agent-map-empty">
-                    {subagents.length === 0
-                      ? 'Nenhum subagente criado nesta conversa ainda.'
-                      : 'Nenhum subagente corresponde ao filtro atual.'}
-                  </p>
-                ) : (
-                  <ul className="agent-map-tree-list" data-testid="agent-map-tree-list">
-                    {filteredSubagents.map((node) => (
-                      <li key={node.agentId} style={node.depth > 0 ? { marginLeft: `${node.depth * 14}px` } : undefined}>
+              <div className="agent-map-popover__body">
+                {activeTab === 'agents' ? (
+                  <>
+                    {/* Horizontal Tree: Main (left) -> connectors -> Subagents (right) */}
+                    <div className="agent-map-htree" data-testid="agent-map-horizontal-tree">
+                      <div className="agent-map-htree__root">
                         <button
                           type="button"
-                          className={`agent-map-node-btn${node.isRunning ? ' is-running' : ''}`}
-                          data-testid={`agent-map-node-${node.agentId}`}
-                          onClick={() => {
-                            setSelectedAgentId(node.agentId)
-                            setDetailSubTab('prompt')
-                            setFeedback(null)
-                          }}
+                          className={`agent-map-main-card${running ? ' is-running' : ''}`}
+                          data-testid="agent-map-main-row"
+                          onClick={() => setSelectedAgentId('__main__')}
                         >
-                          <div className="agent-map-node-btn__body">
-                            <div className="agent-map-node-btn__head">
-                              <span className={`agent-map-dot agent-map-dot--${statusCategory(node.state)}`} aria-hidden="true" />
-                              <span className="agent-map-node-btn__name">{node.name}</span>
-                              <span className="agent-map-badge">{node.subagentType}</span>
-                            </div>
-                            {node.taskDigest && (
-                              <span className="agent-map-node-btn__task">{node.taskDigest}</span>
-                            )}
-                            <span className="agent-map-meta">
-                              {stateLabel(node.state)}
-                              {node.modelId ? ` · ${node.modelId}` : ''}
-                              {node.toolCalls > 0 ? ` · ${node.toolCalls} ações` : ''}
-                              {node.elapsedSeconds !== null ? ` · ${formatDuration(node.elapsedSeconds)}` : ''}
+                          <div className="agent-map-main-card__head">
+                            <span
+                              className={`agent-map-dot agent-map-dot--${running ? 'running' : 'completed'}`}
+                              aria-hidden="true"
+                            />
+                            <span className="agent-map-badge agent-map-badge--main">Main</span>
+                            <span className="agent-map-main-card__state">
+                              {running ? 'Rodando' : 'Livre'}
                             </span>
-                            {node.isRunning && node.currentTool && (
-                              <span className="agent-map-node-btn__tool">
-                                Rodando: {node.currentTool}
+                          </div>
+                          <div className="agent-map-main-card__title">
+                            {conversationTitle || overview?.title || 'Sessão atual'}
+                          </div>
+                          <div className="agent-map-main-card__meta">
+                            <span className="agent-map-main-card__model" title={mainModelDisplay}>
+                              {shortModelName(mainModelDisplay)}
+                            </span>
+                            {contextText && (
+                              <span className="agent-map-main-card__context">{contextText}</span>
+                            )}
+                          </div>
+                          {contextUsage && contextUsage.limit_tokens > 0 && (
+                            <div className="agent-map-mini-bar" aria-hidden="true">
+                              <div
+                                className="agent-map-mini-bar__fill"
+                                style={{ width: `${Math.min(100, Math.max(0, Math.round(contextUsage.percentage)))}%` }}
+                              />
+                            </div>
+                          )}
+                          <div className="agent-map-main-card__counts">
+                            {subagents.length === 0
+                              ? 'Sem subagentes'
+                              : `${runningSubagentsCount} ativo${runningSubagentsCount === 1 ? '' : 's'} · ${subagents.length} total`}
+                          </div>
+                        </button>
+                      </div>
+
+                      {filteredSubagents.length > 0 && (
+                        <div className="agent-map-htree__stem" aria-hidden="true" />
+                      )}
+
+                      <div className="agent-map-htree__branches">
+                        <div className="agent-map-controls">
+                          <div className="agent-map-filter-group" role="group" aria-label="Filtrar subagentes">
+                            <button
+                              type="button"
+                              className={`agent-map-filter-btn${agentFilter === 'active' ? ' is-active' : ''}`}
+                              onClick={() => setAgentFilter('active')}
+                            >
+                              Ativos ({runningSubagentsCount})
+                            </button>
+                            <button
+                              type="button"
+                              className={`agent-map-filter-btn${agentFilter === 'all' ? ' is-active' : ''}`}
+                              onClick={() => setAgentFilter('all')}
+                            >
+                              Todos ({subagents.length})
+                            </button>
+                            {hiddenOldCount > 0 && agentFilter === 'recent' && (
+                              <button
+                                type="button"
+                                className="agent-map-filter-btn is-highlight"
+                                data-testid="agent-map-show-all-btn"
+                                onClick={() => setAgentFilter('all')}
+                              >
+                                Mostrar todos ({subagents.length})
+                              </button>
+                            )}
+                            {hiddenOldCount > 0 && agentFilter === 'all' && (
+                              <button
+                                type="button"
+                                className="agent-map-filter-btn"
+                                data-testid="agent-map-show-recent-btn"
+                                onClick={() => setAgentFilter('recent')}
+                              >
+                                Só rodada atual
+                              </button>
+                            )}
+                          </div>
+                          {(subagents.length > 4 || search.length > 0) && (
+                            <input
+                              type="search"
+                              className="agent-map-search"
+                              placeholder="Filtrar subagentes…"
+                              aria-label="Filtrar subagentes"
+                              value={search}
+                              onChange={(e) => setSearch(e.target.value)}
+                            />
+                          )}
+                        </div>
+
+                        {filteredSubagents.length === 0 ? (
+                          <div className="agent-map-branches-empty">
+                            <p className="agent-map-empty">
+                              {subagents.length === 0
+                                ? 'Nenhum subagente criado nesta conversa ainda.'
+                                : 'Nenhum subagente corresponde ao filtro atual.'}
+                            </p>
+                          </div>
+                        ) : (
+                          <ul
+                            className={`agent-map-tree-list${filteredSubagents.length === 1 ? ' is-single' : ''}`}
+                            data-testid="agent-map-tree-list"
+                          >
+                            {filteredSubagents.map((node) => {
+                              const tone = nodeTone(node.state, node.health)
+                              const statusBadgeLabel =
+                                tone === 'stalled'
+                                  ? `Sem atividade${node.idleSeconds && node.idleSeconds > 0 ? ` há ${formatIdleShort(node.idleSeconds)}` : ''}`
+                                  : tone === 'failed'
+                                    ? 'Falhou'
+                                    : tone === 'slow'
+                                      ? `Lento${node.idleSeconds && node.idleSeconds > 0 ? ` (${formatIdleShort(node.idleSeconds)})` : ''}`
+                                      : tone === 'completed'
+                                        ? 'Concluído'
+                                        : tone === 'stopped'
+                                          ? 'Parado'
+                                          : null
+                              return (
+                                <li
+                                  key={node.agentId}
+                                  className={`agent-map-tree-item${node.depth > 0 ? ' is-nested' : ''}`}
+                                  data-depth={node.depth}
+                                  style={
+                                    node.depth > 0
+                                      ? ({ '--node-depth': node.depth } as CSSProperties)
+                                      : undefined
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    className={`agent-map-node-btn is-tone-${tone}${node.isRunning ? ' is-running' : ''}`}
+                                    data-testid={`agent-map-node-${node.agentId}`}
+                                    data-health={node.health}
+                                    onClick={() => setSelectedAgentId(node.agentId)}
+                                  >
+                                    <div className="agent-map-node-btn__body">
+                                      <div className="agent-map-node-btn__head">
+                                        <span className={`agent-map-dot agent-map-dot--${tone}`} aria-hidden="true" />
+                                        <span className="agent-map-node-btn__name">{node.name}</span>
+                                        {!isRedundantTypeBadge(node.name, node.subagentType) && (
+                                          <span className="agent-map-badge">{node.subagentType}</span>
+                                        )}
+                                        {statusBadgeLabel && (
+                                          <span className={`agent-map-status-pill is-${tone}`}>
+                                            {statusBadgeLabel}
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      {node.taskDigest && (
+                                        <span className="agent-map-node-btn__task">{node.taskDigest}</span>
+                                      )}
+
+                                      <div className="agent-map-node-btn__foot">
+                                        <span className="agent-map-meta">
+                                          {node.toolCalls > 0 ? `${node.toolCalls} ${node.toolCalls === 1 ? 'ação' : 'ações'}` : stateLabel(node.state)}
+                                          {node.elapsedSeconds !== null ? ` · ${formatDuration(node.elapsedSeconds)}` : ''}
+                                          {node.modelId ? ` · ${shortModelName(node.modelId)}` : ''}
+                                          {(tone === 'stalled' || tone === 'slow') && node.idleSeconds && node.idleSeconds > 0
+                                            ? ` · ocioso ${formatIdleShort(node.idleSeconds)}`
+                                            : ''}
+                                        </span>
+                                        <span className="agent-map-node-btn__hint" aria-hidden="true">
+                                          Clique para acompanhar →
+                                        </span>
+                                      </div>
+
+                                      {node.isRunning && node.currentTool && (
+                                        <span className="agent-map-node-btn__tool">
+                                          Rodando: {node.currentTool}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </button>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* SEPARATE section below Main (NO connector line to the agent tree!) */}
+                    <section
+                      className="agent-map-bg-section"
+                      data-testid="agent-map-background-section"
+                      aria-label="Tarefas e processos em segundo plano"
+                    >
+                      <div className="agent-map-bg-section__head">
+                        <span className="agent-map-bg-section__title">
+                          Tarefas e processos em segundo plano
+                        </span>
+                        <span className="agent-map-bg-section__summary">
+                          {runningProcessesCount > 0
+                            ? `${runningProcessesCount} processo${runningProcessesCount === 1 ? '' : 's'} rodando`
+                            : `${sortedProcesses.length} processo${sortedProcesses.length === 1 ? '' : 's'}`}
+                          {' · '}
+                          {taskStats.completed}/{taskStats.total} tarefas
+                        </span>
+                      </div>
+
+                      {bgFeedback && (
+                        <p
+                          className={`agent-map-feedback${bgFeedback.isError ? ' is-error' : ''}`}
+                          role="status"
+                        >
+                          {bgFeedback.text}
+                        </p>
+                      )}
+
+                      <div className="agent-map-bg-grid">
+                        {/* Background processes */}
+                        <div className="agent-map-bg-block" data-testid="agent-map-bg-processes">
+                          <div className="agent-map-bg-block__label">Processos em segundo plano</div>
+                          {sortedProcesses.length === 0 ? (
+                            <p className="agent-map-bg-empty">Nenhum processo em segundo plano ativo.</p>
+                          ) : (
+                            <ul className="agent-map-proc-list">
+                              {sortedProcesses.map((proc) => {
+                                const procTone =
+                                  proc.status === 'running'
+                                    ? 'running'
+                                    : proc.status === 'stopped'
+                                      ? 'stopped'
+                                      : proc.exit_code === 0
+                                        ? 'completed'
+                                        : 'failed'
+                                const logOpen = expandedLogPids.has(proc.pid)
+                                const isStopping = stoppingPids.has(proc.pid)
+                                return (
+                                  <li
+                                    key={proc.pid}
+                                    className="agent-map-proc-item"
+                                    data-testid={`agent-map-bg-process-${proc.pid}`}
+                                  >
+                                    <div className="agent-map-proc-item__row">
+                                      <span className={`agent-map-dot agent-map-dot--${procTone}`} aria-hidden="true" />
+                                      <div className="agent-map-proc-item__info">
+                                        <span className="agent-map-proc-item__label">
+                                          {proc.label || proc.command || `Processo ${proc.pid}`}
+                                        </span>
+                                        <span className="agent-map-proc-item__meta">
+                                          PID {proc.pid}
+                                          {proc.status === 'running'
+                                            ? ' · Rodando'
+                                            : proc.status === 'stopped'
+                                              ? ' · Parado'
+                                              : ` · Saiu (${proc.exit_code ?? '?'})`}
+                                          {proc.label && proc.command && proc.command !== proc.label
+                                            ? ` · ${proc.command}`
+                                            : ''}
+                                        </span>
+                                      </div>
+                                      <div className="agent-map-proc-item__actions">
+                                        {proc.tail && (
+                                          <button
+                                            type="button"
+                                            className="agent-map-mini-btn"
+                                            data-testid={`agent-map-bg-log-toggle-${proc.pid}`}
+                                            onClick={() => toggleProcessLog(proc.pid)}
+                                          >
+                                            {logOpen ? 'Ocultar log' : 'Ver log'}
+                                          </button>
+                                        )}
+                                        {proc.status === 'running' && (
+                                          <button
+                                            type="button"
+                                            className="agent-map-mini-btn is-danger"
+                                            data-testid={`agent-map-bg-stop-${proc.pid}`}
+                                            disabled={isStopping}
+                                            onClick={() => void handleStopBackgroundProcess(proc.pid)}
+                                          >
+                                            {isStopping ? 'Parando…' : 'Parar'}
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                    {logOpen && proc.tail && (
+                                      <pre
+                                        className="agent-map-proc-log"
+                                        data-testid={`agent-map-bg-log-${proc.pid}`}
+                                      >
+                                        {proc.tail}
+                                      </pre>
+                                    )}
+                                  </li>
+                                )
+                              })}
+                            </ul>
+                          )}
+                        </div>
+
+                        {/* Session todos checklist */}
+                        <div className="agent-map-bg-block" data-testid="agent-map-bg-todos">
+                          <div className="agent-map-bg-block__head">
+                            <span className="agent-map-bg-block__label">Tarefas da sessão</span>
+                            {taskStats.total > 0 && (
+                              <span className="agent-map-bg-block__pct">
+                                {taskStats.completed}/{taskStats.total} ({taskStats.pct}%)
                               </span>
                             )}
                           </div>
-                          <span className="agent-map-chevron" aria-hidden="true">›</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
-            ) : (
-              <>
-                {todos.length === 0 ? (
-                  <p className="agent-map-empty" data-testid="agent-map-tasks-empty">
-                    Nenhuma tarefa registrada nesta conversa.
-                  </p>
+                          {todos.length === 0 ? (
+                            <p className="agent-map-bg-empty">Nenhuma tarefa registrada nesta conversa.</p>
+                          ) : (
+                            <>
+                              <div
+                                className="agent-map-progress"
+                                role="progressbar"
+                                aria-valuenow={taskStats.pct}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                              >
+                                <div
+                                  className={`agent-map-progress__fill${taskStats.completed === taskStats.total ? ' is-done' : ''}`}
+                                  style={{ width: `${taskStats.pct}%` }}
+                                />
+                              </div>
+                              <ul className="agent-map-bg-todo-list">
+                                {todos.slice(0, 6).map((todo, idx) => {
+                                  const key = todo.id || `${idx}-${todo.content}`
+                                  const mark = todo.status === 'completed' ? '[✓]' : todo.status === 'in_progress' ? '[•]' : '[ ]'
+                                  return (
+                                    <li
+                                      key={key}
+                                      className="agent-map-bg-todo-item"
+                                      data-todo-status={todo.status}
+                                    >
+                                      <span className="agent-map-task-item__mark" aria-hidden="true">{mark}</span>
+                                      <span className="agent-map-bg-todo-item__text">{todo.content}</span>
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                              {todos.length > 6 && (
+                                <button
+                                  type="button"
+                                  className="agent-map-mini-btn"
+                                  onClick={() => setActiveTab('tasks')}
+                                >
+                                  Ver todas ({todos.length})
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </section>
+                  </>
                 ) : (
                   <>
-                    <div className="agent-map-tasks-summary">
-                      <div className="agent-map-tasks-summary__head">
-                        <span>
-                          Tarefas ({taskStats.completed}/{taskStats.total} concluídas · {taskStats.pct}%)
-                        </span>
-                        <button
-                          type="button"
-                          className="agent-map-icon-btn"
-                          onClick={() => void copyText(tasksMarkdown, 'tasks')}
-                        >
-                          {copiedNotice === 'tasks' ? 'Copiado' : 'Copiar'}
-                        </button>
-                      </div>
-                      <div className="agent-map-progress" role="progressbar" aria-valuenow={taskStats.pct} aria-valuemin={0} aria-valuemax={100}>
-                        <div
-                          className={`agent-map-progress__fill${taskStats.completed === taskStats.total ? ' is-done' : ''}`}
-                          style={{ width: `${taskStats.pct}%` }}
-                        />
-                      </div>
-                    </div>
+                    {todos.length === 0 ? (
+                      <p className="agent-map-empty" data-testid="agent-map-tasks-empty">
+                        Nenhuma tarefa registrada nesta conversa.
+                      </p>
+                    ) : (
+                      <>
+                        <div className="agent-map-tasks-summary">
+                          <div className="agent-map-tasks-summary__head">
+                            <span>
+                              Tarefas ({taskStats.completed}/{taskStats.total} concluídas · {taskStats.pct}%)
+                            </span>
+                            <button
+                              type="button"
+                              className="agent-map-icon-btn"
+                              onClick={() => void copyText(tasksMarkdown, 'tasks')}
+                            >
+                              {copiedNotice === 'tasks' ? 'Copiado' : 'Copiar'}
+                            </button>
+                          </div>
+                          <div className="agent-map-progress" role="progressbar" aria-valuenow={taskStats.pct} aria-valuemin={0} aria-valuemax={100}>
+                            <div
+                              className={`agent-map-progress__fill${taskStats.completed === taskStats.total ? ' is-done' : ''}`}
+                              style={{ width: `${taskStats.pct}%` }}
+                            />
+                          </div>
+                        </div>
 
-                    {activeTaskSummary && (
-                      <div className="agent-map-tasks-live" data-testid="agent-map-tasks-live">
-                        <span className="agent-map-dot agent-map-dot--running" aria-hidden="true" />
-                        <span className="agent-map-tasks-live__text">
-                          <strong>Em andamento:</strong> {activeTaskSummary}
-                        </span>
-                      </div>
+                        {activeTaskSummary && (
+                          <div className="agent-map-tasks-live" data-testid="agent-map-tasks-live">
+                            <span className="agent-map-dot agent-map-dot--running" aria-hidden="true" />
+                            <span className="agent-map-tasks-live__text">
+                              <strong>Em andamento:</strong> {activeTaskSummary}
+                            </span>
+                          </div>
+                        )}
+
+                        {distinctTaskStates > 1 && (
+                          <div className="agent-map-filter-group" role="group" aria-label="Filtrar tarefas por status">
+                            <button
+                              type="button"
+                              className={`agent-map-filter-btn${taskFilter === 'all' ? ' is-active' : ''}`}
+                              onClick={() => setTaskFilter('all')}
+                            >
+                              Todas ({taskStats.total})
+                            </button>
+                            {taskStats.inProgress > 0 && (
+                              <button
+                                type="button"
+                                className={`agent-map-filter-btn${taskFilter === 'in_progress' ? ' is-active' : ''}`}
+                                onClick={() => setTaskFilter('in_progress')}
+                              >
+                                Em andamento ({taskStats.inProgress})
+                              </button>
+                            )}
+                            {taskStats.pending > 0 && (
+                              <button
+                                type="button"
+                                className={`agent-map-filter-btn${taskFilter === 'pending' ? ' is-active' : ''}`}
+                                onClick={() => setTaskFilter('pending')}
+                              >
+                                Pendentes ({taskStats.pending})
+                              </button>
+                            )}
+                            {taskStats.completed > 0 && (
+                              <button
+                                type="button"
+                                className={`agent-map-filter-btn${taskFilter === 'completed' ? ' is-active' : ''}`}
+                                onClick={() => setTaskFilter('completed')}
+                              >
+                                Concluídas ({taskStats.completed})
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        <ul className="agent-map-tasks-list" data-testid="agent-map-tasks-list">
+                          {filteredTasks.map((todo, idx) => {
+                            const key = todo.id || `${idx}-${todo.content}`
+                            const activeLabel = todo.activeForm || todo.active_form
+                            const mark = todo.status === 'completed' ? '[✓]' : todo.status === 'in_progress' ? '[•]' : '[ ]'
+                            return (
+                              <li
+                                key={key}
+                                className="agent-map-task-item"
+                                data-testid="agent-map-task-item"
+                                data-todo-status={todo.status}
+                              >
+                                <span className="agent-map-task-item__mark" aria-hidden="true">{mark}</span>
+                                <div className="agent-map-task-item__copy">
+                                  <span className="agent-map-task-item__text">{todo.content}</span>
+                                  {todo.status === 'in_progress' && activeLabel && activeLabel !== todo.content && (
+                                    <span className="agent-map-task-item__active">{activeLabel}</span>
+                                  )}
+                                </div>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </>
                     )}
-
-                    {distinctTaskStates > 1 && (
-                      <div className="agent-map-filter-group" role="group" aria-label="Filtrar tarefas por status">
-                        <button
-                          type="button"
-                          className={`agent-map-filter-btn${taskFilter === 'all' ? ' is-active' : ''}`}
-                          onClick={() => setTaskFilter('all')}
-                        >
-                          Todas ({taskStats.total})
-                        </button>
-                        {taskStats.inProgress > 0 && (
-                          <button
-                            type="button"
-                            className={`agent-map-filter-btn${taskFilter === 'in_progress' ? ' is-active' : ''}`}
-                            onClick={() => setTaskFilter('in_progress')}
-                          >
-                            Em andamento ({taskStats.inProgress})
-                          </button>
-                        )}
-                        {taskStats.pending > 0 && (
-                          <button
-                            type="button"
-                            className={`agent-map-filter-btn${taskFilter === 'pending' ? ' is-active' : ''}`}
-                            onClick={() => setTaskFilter('pending')}
-                          >
-                            Pendentes ({taskStats.pending})
-                          </button>
-                        )}
-                        {taskStats.completed > 0 && (
-                          <button
-                            type="button"
-                            className={`agent-map-filter-btn${taskFilter === 'completed' ? ' is-active' : ''}`}
-                            onClick={() => setTaskFilter('completed')}
-                          >
-                            Concluídas ({taskStats.completed})
-                          </button>
-                        )}
-                      </div>
-                    )}
-
-                    <ul className="agent-map-tasks-list" data-testid="agent-map-tasks-list">
-                      {filteredTasks.map((todo, idx) => {
-                        const key = todo.id || `${idx}-${todo.content}`
-                        const activeLabel = todo.activeForm || todo.active_form
-                        const mark = todo.status === 'completed' ? '[✓]' : todo.status === 'in_progress' ? '[•]' : '[ ]'
-                        return (
-                          <li
-                            key={key}
-                            className="agent-map-task-item"
-                            data-testid="agent-map-task-item"
-                            data-todo-status={todo.status}
-                          >
-                            <span className="agent-map-task-item__mark" aria-hidden="true">{mark}</span>
-                            <div className="agent-map-task-item__copy">
-                              <span className="agent-map-task-item__text">{todo.content}</span>
-                              {todo.status === 'in_progress' && activeLabel && activeLabel !== todo.content && (
-                                <span className="agent-map-task-item__active">{activeLabel}</span>
-                              )}
-                            </div>
-                          </li>
-                        )
-                      })}
-                    </ul>
                   </>
                 )}
-              </>
-            )}
-          </div>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

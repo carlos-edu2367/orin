@@ -2713,6 +2713,10 @@ class ChatWorker:
             outcome = session.resume_interrupted_subagent(run.agent_id, run_in_background=True)
             if outcome.status != "succeeded":
                 raise RuntimeError(outcome.content or outcome.summary)
+            if hasattr(session, "_ensure_background_wakers"):
+                session._ensure_background_wakers(run.conversation_id)
+            if hasattr(session, "_subagent_waker"):
+                BACKGROUND_AGENTS.on_finish(run.conversation_id, session._subagent_waker(run.conversation_id))
             return True
         except Exception:
             _LOGGER.warning("direct subagent resume failed for %s; reverting to interrupted", agent_id, exc_info=True)

@@ -129,7 +129,6 @@
         ".characters-section__btn",
         ".schedules-action-btn",
         ".session-context-popover__btn",
-        ".agent-map-btn",
         ".agent-msg-box__btn",
         ".agent-msg-box__trigger",
         ".btw-card__action-btn",
@@ -168,7 +167,12 @@
         ".workspace-file-preview__close",
         ".workspace-folder__button",
         ".connections-ref13__add-server-btn",
-        ".session-context-popover__trigger"
+        ".session-context-popover__trigger",
+        ".agent-map-health-btn",
+        ".agent-map-mini-btn",
+        ".chat-live-status__action-btn",
+        ".subagent-inspector__btn",
+        ".subagent-inspector__mini-btn"
       ],
       "properties": [
         "background",
@@ -214,7 +218,6 @@
         ".vcp-btn--danger-ghost",
         ".memory-review__btn--danger",
         ".characters-section__btn--danger",
-        ".agent-map-btn--danger",
         ".pipelines-btn--danger",
         ".merge-card__action--danger",
         ".pulse-studio__danger-btn",
@@ -231,7 +234,8 @@
         ".plugin-card__remove",
         ".agents-studio__danger-link",
         ".rewind-picker__main",
-        ".workspace-folder__risk-action"
+        ".workspace-folder__risk-action",
+        ".subagent-inspector__btn--danger"
       ]
     },
     "button-primary": {
@@ -245,7 +249,6 @@
         ".memory-review__btn--primary",
         ".characters-section__btn--primary",
         ".session-context-popover__btn--primary",
-        ".agent-map-btn--primary",
         ".agent-msg-box__btn--primary",
         ".composer__dictation-btn--primary",
         ".composer__action--send",
@@ -260,7 +263,8 @@
         ".projects-gallery__new-btn",
         ".skills-ref12__create-btn",
         ".connections-ref13__add-btn",
-        ".rewind-time-machine__restore-btn"
+        ".rewind-time-machine__restore-btn",
+        ".subagent-inspector__btn--primary"
       ],
       "properties": [
         "background",
@@ -309,7 +313,9 @@
         ".quota-popover__close",
         ".unified-settings__close-btn",
         ".update-banner__close",
-        ".workspace-navigation__mobile-trigger"
+        ".workspace-navigation__mobile-trigger",
+        ".agent-map-banner-close",
+        ".subagent-inspector__icon-btn"
       ],
       "properties": [
         "background",
@@ -423,7 +429,9 @@
         ".chat-header-workbench-btn",
         ".chat-header-pulse-settings-btn",
         ".chat-header-more-btn",
-        ".project-navigation__new-code-btn"
+        ".project-navigation__new-code-btn",
+        ".agent-map-mode-pill",
+        ".composer__subagent-mode"
       ],
       "properties": [
         "background",
@@ -599,7 +607,7 @@
         ".memory-inspector__textarea",
         ".memory-ref11__search-input",
         ".skills-ref12__search-input",
-        ".agent-map-msg-input",
+        ".subagent-inspector__msg-input",
         ".agent-msg-box__input",
         ".code-workbench__url-input",
         ".discord-inspector__input",
@@ -818,7 +826,9 @@
         ".cli-account-switcher__recent-toggle",
         ".live-task-card__toggle",
         ".rewind-time-machine__file-card-toggle",
-        ".remote-access-card__advanced-toggle"
+        ".remote-access-card__advanced-toggle",
+        ".subagent-inspector__mission-toggle",
+        ".subagent-inspector__thought-toggle"
       ],
       "reason": "Linhas e cabecalhos expansiveis (acordeoes, blocos de pensamento, lotes de ferramentas e detalhes recolhiveis) cuja superficie vem do conteiner pai."
     },
@@ -830,7 +840,7 @@
         ".pulse-initiative-card__snooze-item",
         ".cli-account-switcher__option",
         ".vcp-device-option",
-        ".agent-map-main-row",
+        ".agent-map-main-card",
         ".agent-map-node-btn",
         ".workspace-file-card__main",
         ".unified-settings__search-result",
@@ -839,7 +849,8 @@
         ".profile-menu__button",
         ".schedules-table__title-trigger",
         ".pulse-proactive-toast__open-area",
-        ".scene-hud__agent-btn"
+        ".scene-hud__agent-btn",
+        ".subagent-system-notice__trigger"
       ],
       "reason": "Itens clicaveis de menus, paletas, listas, tabelas, arvores e areas de clique em toasts que ocupam a linha inteira ou herdam a superficie do conteiner."
     },
@@ -863,7 +874,8 @@
         ".providers-ref14__manage-btn",
         ".security-ref15__preview-diff-btn",
         ".security-ref15__review-link",
-        ".cli-setup-card__subtle-btn"
+        ".cli-setup-card__subtle-btn",
+        ".subagent-system-notice__name-btn"
       ],
       "reason": "Botoes com aparencia de link ou acao textual inline (sem fundo nem borda proprios na regra-base) que devem acompanhar apenas os tokens do tema."
     },

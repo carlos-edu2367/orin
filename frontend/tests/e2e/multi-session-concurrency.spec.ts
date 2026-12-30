@@ -325,6 +325,21 @@ test('Multi-session concurrency & parallel subagents tree render distinct branch
       return
     }
 
+    if (request.method() === 'GET' && pathname === '/v1/conversations/conv-parallel-1/subagents/mode') {
+      await fulfillJson(route, {
+        conversation_id: 'conv-parallel-1',
+        mode: 'inline',
+        default_mode: 'background',
+        has_active_wait: false,
+        running_subagents: 1,
+        stalled_subagents: 0,
+        failed_subagents: 0,
+        watchdog_active: false,
+        last_watchdog_check_at: null,
+      })
+      return
+    }
+
     if (pathname.endsWith('/events')) {
       await route.fulfill({
         status: 200,
@@ -393,4 +408,351 @@ test('Multi-session concurrency & parallel subagents tree render distinct branch
   if (processEnv.ORIN_MULTI_SESSION_MOBILE_SHOT) {
     await page.screenshot({ path: processEnv.ORIN_MULTI_SESSION_MOBILE_SHOT, fullPage: false })
   }
+})
+
+test('Background subagent mode hides parallel subagent cards from chat, keeps main answer last, and shows active count on Agentes button', async ({
+  page,
+}) => {
+  await installCsrfMeta(page)
+
+  const mainAnswerText = 'Deixei dois subagentes auditando os módulos em segundo plano; pode continuar conversando aqui.'
+
+  await page.route('**/v1/**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const { pathname } = url
+
+    if (request.method() === 'GET' && pathname === '/v1/conversations') {
+      await fulfillJson(route, {
+        items: [
+          {
+            conversation_id: 'conv-bg-subagents',
+            title: 'Auditoria em Segundo Plano',
+            state: 'completed',
+            mode: 'code',
+          },
+        ],
+      })
+      return
+    }
+
+    if (request.method() === 'GET' && pathname === '/v1/projects/sidebar') {
+      await fulfillJson(route, { items: [] })
+      return
+    }
+
+    if (request.method() === 'GET' && pathname === '/v1/conversations/conv-bg-subagents') {
+      await fulfillJson(route, {
+        conversation_id: 'conv-bg-subagents',
+        title: 'Auditoria em Segundo Plano',
+        state: 'completed',
+        provider: 'openrouter',
+        model_id: 'qwen/qwen3.8-max-0902',
+        mode: 'code',
+        permission_mode: 'accept_edits',
+        project_id: null,
+        workspace: {
+          mode: 'local_folder',
+          path: 'C:/Projetos/orin',
+          folder_name: 'orin',
+          status: 'available',
+        },
+        messages: [
+          {
+            message_id: 'msg-bg-u1',
+            turn_id: 'turn-bg-1',
+            role: 'user',
+            content: 'Audite autenticação e banco em segundo plano sem poluir o chat.',
+            status: 'completed',
+            retryable: false,
+            attachments: [],
+            command: null,
+          },
+          {
+            message_id: 'msg-bg-a1',
+            turn_id: 'turn-bg-1',
+            role: 'assistant',
+            content: mainAnswerText,
+            status: 'completed',
+            retryable: false,
+            attachments: [],
+            command: null,
+          },
+        ],
+        turns: [
+          {
+            turn_id: 'turn-bg-1',
+            state: 'completed',
+            created_at: '2026-10-17T12:00:00.000Z',
+            started_at: '2026-10-17T12:00:01.000Z',
+            finished_at: '2026-10-17T12:00:06.000Z',
+            scheduled_by_schedule_id: null,
+            code_mode: 'code',
+          },
+        ],
+        activities: [
+          {
+            event_id: 'ev-bg-main-read',
+            cursor: '1',
+            turn_id: 'turn-bg-1',
+            agent_id: 'agent:main',
+            event_type: 'tool.finished',
+            summary: 'Leu pyproject.toml',
+            occurred_at: '2026-10-17T12:00:01.000Z',
+            payload: {
+              tool_name: 'read_file',
+              tool_kind: 'filesystem',
+              status: 'succeeded',
+              path: 'pyproject.toml',
+            },
+          },
+          {
+            event_id: 'ev-bg-main-text',
+            cursor: '2',
+            turn_id: 'turn-bg-1',
+            agent_id: 'agent:main',
+            event_type: 'assistant.delta',
+            summary: 'Respondendo',
+            occurred_at: '2026-10-17T12:00:02.000Z',
+            payload: {
+              message_id: 'msg-bg-a1',
+              content: mainAnswerText,
+            },
+          },
+          {
+            event_id: 'ev-bg-sub1-tool',
+            cursor: '3',
+            turn_id: 'turn-bg-1',
+            agent_id: 'agent:sub-bg-1',
+            parent_agent_id: 'agent:main',
+            event_type: 'tool.started',
+            summary: 'Lendo src/agentos/api/auth.py',
+            occurred_at: '2026-10-17T12:00:03.000Z',
+            payload: {
+              agent_name: 'explore-auth',
+              tool_name: 'read_file',
+              tool_kind: 'filesystem',
+              status: 'running',
+              path: 'src/agentos/api/auth.py',
+              invocation_id: 'inv-bg-sub-1',
+            },
+          },
+          {
+            event_id: 'ev-bg-sub2-tool',
+            cursor: '4',
+            turn_id: 'turn-bg-1',
+            agent_id: 'agent:sub-bg-2',
+            parent_agent_id: 'agent:main',
+            event_type: 'tool.started',
+            summary: 'Buscando consultas em src/agentos/storage/',
+            occurred_at: '2026-10-17T12:00:04.000Z',
+            payload: {
+              agent_name: 'explore-db',
+              tool_name: 'search_files',
+              tool_kind: 'filesystem',
+              status: 'running',
+              path: 'src/agentos/storage/',
+              invocation_id: 'inv-bg-sub-2',
+            },
+          },
+        ],
+        has_older_activities: false,
+        oldest_activity_id: 1,
+        activity_cursor: '4',
+      })
+      return
+    }
+
+    if (request.method() === 'GET' && pathname === '/v1/conversations/conv-bg-subagents/subagents/mode') {
+      await fulfillJson(route, {
+        conversation_id: 'conv-bg-subagents',
+        mode: 'background',
+        default_mode: 'background',
+        has_active_wait: false,
+        running_subagents: 2,
+        stalled_subagents: 0,
+        failed_subagents: 0,
+        watchdog_active: true,
+        last_watchdog_check_at: '2026-10-17T12:00:05.000Z',
+      })
+      return
+    }
+
+    if (request.method() === 'GET' && pathname === '/v1/conversations/conv-bg-subagents/agent-runs') {
+      await fulfillJson(route, {
+        conversation_id: 'conv-bg-subagents',
+        runs: [
+          {
+            agent_id: 'agent:main',
+            user_id: 'user-1',
+            conversation_id: 'conv-bg-subagents',
+            turn_id: 'turn-bg-1',
+            parent_agent_id: null,
+            subagent_type: 'main',
+            provider: 'openrouter',
+            model_id: 'qwen/qwen3.8-max-0902',
+            effort: null,
+            state: 'completed',
+            task_digest: 'Principal',
+            history_path: null,
+            worktree_path: null,
+            pipeline_run_id: null,
+            last_activity_at: '2026-10-17T12:00:06.000Z',
+            elapsed_seconds: 5,
+            current_tool: null,
+            tool_calls: 1,
+            input_tokens: 100,
+            output_tokens: 50,
+            cost_usd: null,
+            result_ref: null,
+            created_at: '2026-10-17T12:00:01.000Z',
+            finished_at: '2026-10-17T12:00:06.000Z',
+            stalled: false,
+            merge_state: null,
+            health: 'completed',
+            name: 'Main',
+          },
+          {
+            agent_id: 'agent:sub-bg-1',
+            user_id: 'user-1',
+            conversation_id: 'conv-bg-subagents',
+            turn_id: 'turn-bg-1',
+            parent_agent_id: 'agent:main',
+            subagent_type: 'explore',
+            provider: 'openrouter',
+            model_id: 'qwen/qwen3.8-max-0902',
+            effort: null,
+            state: 'running',
+            task_digest: 'Auditar autenticação',
+            history_path: null,
+            worktree_path: null,
+            pipeline_run_id: null,
+            last_activity_at: '2026-10-17T12:00:05.000Z',
+            elapsed_seconds: 4,
+            current_tool: 'read_file',
+            tool_calls: 2,
+            input_tokens: 80,
+            output_tokens: 30,
+            cost_usd: null,
+            result_ref: null,
+            created_at: '2026-10-17T12:00:02.000Z',
+            finished_at: null,
+            stalled: false,
+            merge_state: null,
+            health: 'healthy',
+            name: 'explore-auth',
+            description: 'Auditar autenticação',
+          },
+          {
+            agent_id: 'agent:sub-bg-2',
+            user_id: 'user-1',
+            conversation_id: 'conv-bg-subagents',
+            turn_id: 'turn-bg-1',
+            parent_agent_id: 'agent:main',
+            subagent_type: 'explore',
+            provider: 'openrouter',
+            model_id: 'qwen/qwen3.8-max-0902',
+            effort: null,
+            state: 'running',
+            task_digest: 'Auditar storage SQLite',
+            history_path: null,
+            worktree_path: null,
+            pipeline_run_id: null,
+            last_activity_at: '2026-10-17T12:00:05.000Z',
+            elapsed_seconds: 3,
+            current_tool: 'search_files',
+            tool_calls: 1,
+            input_tokens: 70,
+            output_tokens: 25,
+            cost_usd: null,
+            result_ref: null,
+            created_at: '2026-10-17T12:00:03.000Z',
+            finished_at: null,
+            stalled: false,
+            merge_state: null,
+            health: 'healthy',
+            name: 'explore-db',
+            description: 'Auditar storage SQLite',
+          },
+        ],
+      })
+      return
+    }
+
+    if (request.method() === 'GET' && pathname === '/v1/settings/code-mode') {
+      await fulfillJson(route, {
+        autonomy: 'approval_required',
+        system_notifications: false,
+        monitoring_enabled: true,
+      })
+      return
+    }
+
+    if (request.method() === 'GET' && pathname.startsWith('/v1/providers')) {
+      await fulfillJson(route, {
+        items: [
+          {
+            provider: 'openrouter',
+            model_id: 'qwen/qwen3.8-max-0902',
+            display_name: 'Qwen 3.8 Max',
+            context_window: 128000,
+            capabilities: ['tools'],
+            input_modalities: ['text'],
+            output_modalities: ['text'],
+            pricing: null,
+            is_favorite: true,
+            refreshed_at: null,
+          },
+        ],
+      })
+      return
+    }
+
+    if (pathname.endsWith('/events')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: 'event: heartbeat\ndata: {"cursor":"4"}\n\n',
+      })
+      return
+    }
+
+    await fulfillJson(route, {})
+  })
+
+  await page.setViewportSize({ width: 1280, height: 860 })
+  await page.goto('/chats/conv-bg-subagents')
+
+  // 1. Background mode is active and subagent cards are hidden from the chat thread
+  const modeToggle = page.getByTestId('subagent-mode-toggle')
+  await expect(modeToggle).toHaveAttribute('data-subagent-mode', 'background')
+  await expect(modeToggle).toContainText('2º plano')
+
+  const mainAnswer = page.locator('.chat__thread').getByText(mainAnswerText)
+  await expect(mainAnswer).toBeVisible()
+  await expect(page.getByTestId('parallel-subagents-group')).toHaveCount(0)
+  await expect(page.getByTestId('subagent-task-group')).toHaveCount(0)
+  await expect(page.locator('.chat__thread').getByText('src/agentos/api/auth.py')).toHaveCount(0)
+  await expect(page.locator('.chat__thread').getByText('src/agentos/storage/')).toHaveCount(0)
+
+  // 2. Main assistant response is the last content block in the conversation timeline
+  const timelineBlocks = page.locator(
+    '.chat__thread [data-testid="turn-timeline"] > .turn-timeline__activity, .chat__thread [data-testid="turn-timeline"] > .turn-timeline__thought, .chat__thread [data-testid="turn-timeline"] > .turn-timeline__text',
+  )
+  await expect(timelineBlocks.last()).toHaveClass(/turn-timeline__text/)
+  await expect(timelineBlocks.last()).toContainText(mainAnswerText)
+
+  const lastMessageBubble = page.locator('.chat__thread > .bubble').last()
+  await expect(lastMessageBubble).toHaveClass(/bubble--assistant/)
+  await expect(lastMessageBubble).toContainText(mainAnswerText)
+
+  // 3. Agentes button reflects the exact running subagents count (2)
+  const agentesButton = page.getByTestId('agent-map-trigger')
+  await expect(agentesButton).toBeVisible()
+  await expect(agentesButton).toContainText('Agentes')
+  await expect(agentesButton).toHaveClass(/has-running/)
+  await expect(agentesButton.getByTestId('agent-map-badge')).toHaveText('2')
+
+  // 4. Zero serious or critical accessibility violations
+  await assertNoCriticalOrSeriousViolations(page)
 })

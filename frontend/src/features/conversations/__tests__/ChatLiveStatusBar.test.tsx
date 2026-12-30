@@ -122,8 +122,8 @@ describe('ChatLiveStatusBar', () => {
     expect(liveStatusCss).toContain('animation-iteration-count: infinite !important')
   })
 
-  it('renders discrete idle state when completed and waiting for the user', () => {
-    render(
+  it('renders "Sua vez" in calm green waiting tone when latest turn completed and "Pronto" when conversation has no turns', () => {
+    const { rerender } = render(
       <ChatLiveStatusBar
         conversationId="conv-status-1"
         conversation={makeConversation({ state: 'completed' })}
@@ -135,13 +135,32 @@ describe('ChatLiveStatusBar', () => {
       />,
     )
 
+    expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'waiting')
+    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Sua vez')
+    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent('Aguardando sua resposta')
+    expect(screen.queryByTestId('chat-live-status-clock')).not.toBeInTheDocument()
+    expect(liveStatusCss).toMatch(/\.chat-live-status\.is-waiting\s*\{[\s\S]*--orin-success-border/)
+    expect(liveStatusCss).toMatch(/\.chat-live-status\.is-waiting\s+\.chat-live-status__dot\s*\{[\s\S]*animation:\s*none/)
+
+    // Conversation with no turns yet remains "Pronto"
+    rerender(
+      <ChatLiveStatusBar
+        conversationId="conv-status-1"
+        conversation={makeConversation({ state: 'idle', turns: [] })}
+        activeTurn={null}
+        running={false}
+        stopping={false}
+        mode="idle"
+        events={[]}
+      />,
+    )
+
     expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'idle')
     expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Pronto')
-    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent('Concluído · aguardando você')
-    expect(screen.queryByTestId('chat-live-status-clock')).not.toBeInTheDocument()
+    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent('Aguardando sua mensagem')
   })
 
-  it('highlights waiting_user and pending tool approval clearly', () => {
+  it('highlights waiting_user and pending tool approval with "Sua vez" title', () => {
     const { rerender } = render(
       <ChatLiveStatusBar
         conversationId="conv-status-1"
@@ -156,7 +175,8 @@ describe('ChatLiveStatusBar', () => {
     )
 
     expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'waiting')
-    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Aguardando sua resposta')
+    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Sua vez')
+    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent('Aguardando sua resposta')
 
     rerender(
       <ChatLiveStatusBar
@@ -173,7 +193,10 @@ describe('ChatLiveStatusBar', () => {
     )
 
     expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'waiting')
-    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Aguardando sua aprovação')
+    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Sua vez')
+    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent(
+      'Aguardando sua aprovação · confirme a solicitação acima para continuar',
+    )
   })
 
   it('renders danger tone with explicit error reason on real turn failure or EFFECT_RECONCILIATION_REQUIRED pause', () => {
@@ -250,10 +273,10 @@ describe('ChatLiveStatusBar', () => {
     expect(screen.getByTestId('chat-live-status-reconnecting')).toHaveTextContent('Reconectando…')
   })
 
-  it('shows running subagents status even after main turn finishes when background subagents remain active', () => {
+  it('keeps "Sua vez" in waiting tone with subagent chip when main turn finished while background subagents remain active', () => {
     setRunningSubagentIds('conv-status-1', ['agent:conv-status-1:sub-bg'])
 
-    render(
+    const { rerender } = render(
       <ChatLiveStatusBar
         conversationId="conv-status-1"
         conversation={makeConversation({ state: 'completed' })}
@@ -265,9 +288,261 @@ describe('ChatLiveStatusBar', () => {
       />,
     )
 
+    expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'waiting')
+    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Sua vez')
+    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent(
+      '1 subagente trabalhando por baixo, pode falar comigo',
+    )
+    expect(screen.getByTestId('chat-live-status-subagents')).toHaveTextContent('1 em 2º plano')
+
+    act(() => {
+      setRunningSubagentIds('conv-status-1', ['agent:conv-status-1:sub-1', 'agent:conv-status-1:sub-2'])
+    })
+    rerender(
+      <ChatLiveStatusBar
+        conversationId="conv-status-1"
+        conversation={makeConversation({ state: 'completed' })}
+        activeTurn={null}
+        running={false}
+        stopping={false}
+        mode="idle"
+        events={[]}
+      />,
+    )
+
+    expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'waiting')
+    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Sua vez')
+    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent(
+      '2 subagentes trabalhando por baixo, pode falar comigo',
+    )
+    expect(screen.getByTestId('chat-live-status-subagents')).toHaveTextContent('2 em 2º plano')
+
+    rerender(
+      <ChatLiveStatusBar
+        conversationId="conv-status-1"
+        conversation={makeConversation({ state: 'completed' })}
+        activeTurn={null}
+        running={false}
+        stopping={false}
+        mode="idle"
+        events={[]}
+        subagentDisplayMode="inline"
+      />,
+    )
+    expect(screen.getByTestId('chat-live-status-subagents')).toHaveTextContent('2 subagentes')
+  })
+
+  it('renders calm waiting-background tone when running turn is only waiting on background subagents or processes', () => {
+    const activeTurn = {
+      turn_id: 'turn-bg-wait',
+      state: 'running',
+      created_at: '2026-12-19T10:00:00Z',
+      started_at: '2026-12-19T10:00:00Z',
+      finished_at: null,
+      scheduled_by_schedule_id: null,
+      code_mode: 'code' as const,
+    }
+
+    // 1. Lifecycle waiting_subagents (subagents), even while a child subagent emits tool events
+    const waitingSubagentsEvents: ConversationActivityEvent[] = [
+      {
+        eventId: 'ev-wait-sub',
+        cursor: '1',
+        turnId: 'turn-bg-wait',
+        type: 'turn.started',
+        kind: 'lifecycle',
+        state: 'waiting_agent',
+        agentId: 'agent:conv-status-1:main',
+        summary: 'Aguardando Antigravity',
+        waitingSubagents: true,
+        waitingAgents: ['Antigravity'],
+        payload: { state: 'waiting_subagents', waiting_subagents: true, agents: ['Antigravity'] },
+      },
+      {
+        eventId: 'ev-child-tool',
+        cursor: '2',
+        turnId: 'turn-bg-wait',
+        type: 'tool.started',
+        kind: 'tool',
+        state: 'working',
+        agentId: 'agent:conv-status-1:sub-1',
+        parentAgentId: 'agent:conv-status-1:main',
+        toolName: 'read_file',
+        summary: 'Lendo arquivo no subagente',
+      },
+    ]
+
+    const { rerender } = render(
+      <ChatLiveStatusBar
+        conversationId="conv-status-1"
+        conversation={makeConversation({ state: 'running', turns: [activeTurn] })}
+        activeTurn={activeTurn}
+        running={true}
+        stopping={false}
+        mode="waiting_agent"
+        events={waitingSubagentsEvents}
+      />,
+    )
+
+    expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'waiting-background')
+    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Esperando subagentes')
+    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent('Antigravity · não precisa responder')
+    expect(liveStatusCss).toMatch(/\.chat-live-status\.is-waiting-background\s*\{[\s\S]*--orin-info-bg/)
+
+    // 2. Lifecycle waiting_subagents carrying a background process label
+    const waitingProcessLifecycleEvents: ConversationActivityEvent[] = [
+      {
+        eventId: 'ev-wait-proc-lc',
+        cursor: '3',
+        turnId: 'turn-bg-wait',
+        type: 'turn.started',
+        kind: 'lifecycle',
+        state: 'waiting_agent',
+        agentId: 'agent:conv-status-1:main',
+        summary: 'Aguardando processo 4321 (render)',
+        waitingSubagents: true,
+        waitingAgents: ['processo 4321 (render)'],
+        payload: { state: 'waiting_subagents', waiting_subagents: true, agents: ['processo 4321 (render)'] },
+      },
+    ]
+
+    rerender(
+      <ChatLiveStatusBar
+        conversationId="conv-status-1"
+        conversation={makeConversation({ state: 'running', turns: [activeTurn] })}
+        activeTurn={activeTurn}
+        running={true}
+        stopping={false}
+        mode="waiting_agent"
+        events={waitingProcessLifecycleEvents}
+      />,
+    )
+
+    expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'waiting-background')
+    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Esperando um processo')
+    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent(
+      'processo 4321 (render) · não precisa responder',
+    )
+
+    // 3. Active read_process_output waiting on a process
+    const readProcessEvents: ConversationActivityEvent[] = [
+      {
+        eventId: 'ev-read-proc',
+        cursor: '4',
+        turnId: 'turn-bg-wait',
+        type: 'tool.progressed',
+        kind: 'tool',
+        state: 'waiting_tool',
+        agentId: 'agent:conv-status-1:main',
+        toolName: 'read_process_output',
+        summary: 'Aguardando o processo 9912',
+        payload: { pid: 9912, block: true },
+      },
+    ]
+
+    rerender(
+      <ChatLiveStatusBar
+        conversationId="conv-status-1"
+        conversation={makeConversation({ state: 'running', turns: [activeTurn] })}
+        activeTurn={activeTurn}
+        running={true}
+        stopping={false}
+        mode="terminal"
+        events={readProcessEvents}
+      />,
+    )
+
+    expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'waiting-background')
+    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Esperando um processo')
+    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent('processo 9912 · não precisa responder')
+
+    // 4. Active check_subagent waiting on a subagent
+    const checkSubagentEvents: ConversationActivityEvent[] = [
+      {
+        eventId: 'ev-check-sub',
+        cursor: '5',
+        turnId: 'turn-bg-wait',
+        type: 'tool.started',
+        kind: 'tool',
+        state: 'waiting_tool',
+        agentId: 'agent:conv-status-1:main',
+        toolName: 'check_subagent',
+        summary: 'Aguardando explore-2',
+        payload: { agent_id: 'explore-2' },
+      },
+    ]
+
+    rerender(
+      <ChatLiveStatusBar
+        conversationId="conv-status-1"
+        conversation={makeConversation({ state: 'running', turns: [activeTurn] })}
+        activeTurn={activeTurn}
+        running={true}
+        stopping={false}
+        mode="waiting_agent"
+        events={checkSubagentEvents}
+      />,
+    )
+
+    expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'waiting-background')
+    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Esperando subagentes')
+    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent('explore-2 · não precisa responder')
+
+    // 5. Once the wait tool finishes and main agent resumes normal work, falls back to normal "running"
+    rerender(
+      <ChatLiveStatusBar
+        conversationId="conv-status-1"
+        conversation={makeConversation({ state: 'running', turns: [activeTurn] })}
+        activeTurn={activeTurn}
+        running={true}
+        stopping={false}
+        mode="idle"
+        events={[
+          ...checkSubagentEvents,
+          {
+            eventId: 'ev-check-done',
+            cursor: '6',
+            turnId: 'turn-bg-wait',
+            type: 'tool.finished',
+            kind: 'tool',
+            state: 'completed',
+            agentId: 'agent:conv-status-1:main',
+            toolName: 'check_subagent',
+            summary: 'Recebeu a resposta de explore-2',
+          },
+        ]}
+      />,
+    )
+
     expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'running')
-    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Subagentes trabalhando')
-    expect(screen.getByTestId('chat-live-status-subagents')).toHaveTextContent('1 subagente')
+    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Trabalhando')
+  })
+
+  it('keeps cancelled turn state unchanged', () => {
+    const cancelledTurn = {
+      turn_id: 'turn-cancel',
+      state: 'cancelled',
+      created_at: '2026-12-19T10:00:00Z',
+      started_at: '2026-12-19T10:00:00Z',
+      finished_at: '2026-12-19T10:00:08Z',
+      scheduled_by_schedule_id: null,
+      code_mode: 'code' as const,
+    }
+    render(
+      <ChatLiveStatusBar
+        conversationId="conv-status-1"
+        conversation={makeConversation({ state: 'cancelled', turns: [cancelledTurn] })}
+        activeTurn={null}
+        running={false}
+        stopping={false}
+        mode="cancelled"
+        events={[]}
+      />,
+    )
+
+    expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'cancelled')
+    expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Execução interrompida')
+    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent('Envie uma mensagem para continuar')
   })
 
   it('starts fallback clock at 0s/1s after being idle for several minutes instead of jumping by idle duration', () => {
@@ -286,7 +561,7 @@ describe('ChatLiveStatusBar', () => {
       />,
     )
 
-    expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'idle')
+    expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'waiting')
 
     // Conversation sits idle for 5 full minutes
     act(() => {
