@@ -1,4 +1,4 @@
-import { useState, type DragEvent, type ReactNode } from 'react'
+import { useMemo, useState, type DragEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import type { ApiClient } from '../../api/client'
 import { isPulseOrFriendMode } from '../../api/conversations'
@@ -8,6 +8,11 @@ import {
   SESSION_DRAG_TYPE, displayTitle, isRenaming, pinSession, sessionPath, showSessionToast, startRename, unpinSession,
   useSessionStore, type SessionLiveInfo, type SessionRef,
 } from './sessionStore'
+import {
+  ACTIVE_SESSION_STATES,
+  resolveSessionActivity,
+  useWatchSessionsBackgroundActivity,
+} from './sessionBackgroundActivity'
 
 export function readDraggedSession(event: DragEvent): SessionRef | null {
   try {
@@ -63,10 +68,15 @@ export function PinnedSessionTabs({ client, current = null, fallback = null }: P
   const [dropAt, setDropAt] = useState<number | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)
 
-  const tabs = store.pinned.filter((item) => !store.hidden.includes(item.id))
+  const tabs = useMemo(
+    () => store.pinned.filter((item) => !store.hidden.includes(item.id)),
+    [store.pinned, store.hidden],
+  )
+  const watchedIds = useMemo(() => tabs.map((item) => item.id), [tabs])
   const segments = location.pathname.split('/')
   // The URL changes before the page has loaded the next conversation, so it decides first.
   const activeId = tabs.find((item) => segments.includes(encodeURIComponent(item.id)))?.id ?? current?.id ?? null
+  useWatchSessionsBackgroundActivity(client, watchedIds, { activeConversationId: activeId })
   const currentPinned = current ? tabs.some((item) => item.id === current.id) : true
   const currentRef = current ? { ...current, title: displayTitle(current, store) } : null
 
@@ -143,6 +153,10 @@ export function PinnedSessionTabs({ client, current = null, fallback = null }: P
           const ref = { ...tab, title }
           const active = tab.id === activeId
           const renaming = isRenaming(store, tab.id, 'tab')
+          const rawState = store.states[tab.id] ?? (current?.id === tab.id ? current.state : undefined) ?? 'idle'
+          const activity = resolveSessionActivity(tab.id, rawState, store)
+          const dotState = ACTIVE_SESSION_STATES.has(rawState) ? rawState : activity.state
+          const tabTitle = activity.reason ? `${title} — ${activity.reason}` : title
           const cls = ['session-tab', active && 'is-active', dragging === tab.id && 'is-dragging',
             dropAt === index && 'drop-before', dropAt === index + 1 && index === tabs.length - 1 && 'drop-after'].filter(Boolean).join(' ')
           return (
@@ -152,7 +166,7 @@ export function PinnedSessionTabs({ client, current = null, fallback = null }: P
               role="tab"
               tabIndex={0}
               aria-selected={active}
-              title={title}
+              title={tabTitle}
               data-testid={`session-tab-${tab.id}`}
               data-tab-index={index}
               draggable={!renaming}
@@ -189,8 +203,10 @@ export function PinnedSessionTabs({ client, current = null, fallback = null }: P
                 : <span className="session-tab__title">{title}</span>}
               <span
                 className="session-tab__state"
-                data-state={store.states[tab.id] ?? (current?.id === tab.id ? current.state : undefined) ?? 'idle'}
-                aria-hidden="true"
+                data-state={dotState}
+                {...(activity.reason
+                  ? { title: activity.reason, 'aria-label': activity.reason, role: 'status' }
+                  : { 'aria-hidden': true })}
               />
               <button
                 type="button"

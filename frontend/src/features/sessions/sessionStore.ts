@@ -5,6 +5,30 @@ import { useSyncExternalStore } from 'react'
 import type { ApiClient } from '../../api/client'
 import { isPulseOrFriendMode, type ConversationMode } from '../../api/conversations'
 import { renameConversation } from '../../api/sessionTools'
+import {
+  ACTIVE_SESSION_STATES,
+  clearConversationBackgroundActivity,
+  formatSessionActivityReason,
+  getBackgroundActivityMap,
+  registerSessionSnapshotReader,
+  reportConversationBackgroundActivity,
+  resolveSessionActivity,
+  subscribeBackgroundActivity,
+  useWatchSessionsBackgroundActivity,
+  type ConversationBackgroundActivity,
+  type EffectiveSessionActivity,
+} from './sessionBackgroundActivity'
+
+export {
+  ACTIVE_SESSION_STATES,
+  clearConversationBackgroundActivity,
+  formatSessionActivityReason,
+  reportConversationBackgroundActivity,
+  resolveSessionActivity,
+  useWatchSessionsBackgroundActivity,
+  type ConversationBackgroundActivity,
+  type EffectiveSessionActivity,
+}
 
 export type SessionRef = {
   id: string
@@ -25,6 +49,7 @@ export type SessionStoreSnapshot = {
   pinned: SessionRef[]
   states: Readonly<Record<string, string>>
   titles: Readonly<Record<string, string>>
+  backgroundActivity: Readonly<Record<string, ConversationBackgroundActivity>>
   hidden: readonly string[]
   renaming: { id: string; where: RenameSurface } | null
   confirmDelete: SessionRef | null
@@ -34,13 +59,6 @@ export type SessionStoreSnapshot = {
 export const PINNED_STORAGE_KEY = 'orin.pinned-sessions'
 export const DELETE_UNDO_MS = 6000
 export const SESSION_DRAG_TYPE = 'application/x-orin-session'
-export const ACTIVE_SESSION_STATES: ReadonlySet<string> = new Set([
-  'queued',
-  'starting',
-  'running',
-  'streaming',
-  'cancelling',
-])
 
 function readPinned(): SessionRef[] {
   try {
@@ -77,7 +95,14 @@ function writePinned(pinned: SessionRef[]): void {
 }
 
 let state: SessionStoreSnapshot = {
-  pinned: readPinned(), states: {}, titles: {}, hidden: [], renaming: null, confirmDelete: null, toast: null,
+  pinned: readPinned(),
+  states: {},
+  titles: {},
+  backgroundActivity: getBackgroundActivityMap(),
+  hidden: [],
+  renaming: null,
+  confirmDelete: null,
+  toast: null,
 }
 let syncedStates: Record<string, string> = {}
 const listeners = new Set<() => void>()
@@ -90,6 +115,12 @@ function set(patch: Partial<SessionStoreSnapshot>): void {
   if (patch.pinned) writePinned(patch.pinned)
   for (const listener of listeners) listener()
 }
+
+registerSessionSnapshotReader(() => state)
+subscribeBackgroundActivity((backgroundActivity) => {
+  if (state.backgroundActivity === backgroundActivity) return
+  set({ backgroundActivity })
+})
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
@@ -111,7 +142,17 @@ export function resetSessionStore(): void {
   toastTimer = null
   pendingDelete = null
   syncedStates = {}
-  state = { pinned: readPinned(), states: {}, titles: {}, hidden: [], renaming: null, confirmDelete: null, toast: null }
+  clearConversationBackgroundActivity()
+  state = {
+    pinned: readPinned(),
+    states: {},
+    titles: {},
+    backgroundActivity: getBackgroundActivityMap(),
+    hidden: [],
+    renaming: null,
+    confirmDelete: null,
+    toast: null,
+  }
   for (const listener of listeners) listener()
 }
 
@@ -340,6 +381,7 @@ export function confirmDelete(
   const run = async () => {
     try {
       await remove(ref.id)
+      clearConversationBackgroundActivity(ref.id)
       set({ hidden: state.hidden.filter((id) => id !== ref.id) })
       notifyConversationsUpdated()
     } catch (error) {

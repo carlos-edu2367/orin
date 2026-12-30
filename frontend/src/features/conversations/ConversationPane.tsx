@@ -158,6 +158,7 @@ import {
   updateSessionState,
   useSessionStore,
 } from '../sessions/sessionStore'
+import { reportConversationBackgroundActivity } from '../sessions/sessionBackgroundActivity'
 
 const TOOL_CAPABILITY_NAMES = new Set(['tools', 'tool_use', 'function_calling'])
 const MAX_MESSAGE_CHARACTERS = 16000
@@ -373,12 +374,14 @@ function ConversationPaneInner({
   const [subagentModeLoading, setSubagentModeLoading] = useState(false)
   const [subagentModeStatus, setSubagentModeStatus] = useState<{
     conversationId: string
+    loaded: boolean
     hasActiveWait: boolean
     runningSubagents: number
     stalledSubagents: number
     failedSubagents: number
   }>(() => ({
     conversationId,
+    loaded: false,
     hasActiveWait: false,
     runningSubagents: 0,
     stalledSubagents: 0,
@@ -395,6 +398,7 @@ function ConversationPaneInner({
       ? subagentModeStatus
       : {
           conversationId,
+          loaded: false,
           hasActiveWait: false,
           runningSubagents: 0,
           stalledSubagents: 0,
@@ -1074,6 +1078,7 @@ function ConversationPaneInner({
         setSubagentDisplayModeState({ conversationId, mode: res.mode })
         setSubagentModeStatus({
           conversationId,
+          loaded: true,
           hasActiveWait: res.has_active_wait,
           runningSubagents: res.running_subagents,
           stalledSubagents: res.stalled_subagents,
@@ -1109,6 +1114,7 @@ function ConversationPaneInner({
         setSubagentDisplayModeState({ conversationId, mode: res.mode })
         setSubagentModeStatus({
           conversationId,
+          loaded: true,
           hasActiveWait: res.has_active_wait,
           runningSubagents: res.running_subagents,
           stalledSubagents: res.stalled_subagents,
@@ -1158,6 +1164,40 @@ function ConversationPaneInner({
     storeSubagentHealth.failedIds.size,
     activeSubagentModeStatus.failedSubagents,
   )
+
+  const hasLoadedSubagentStatus = activeSubagentModeStatus.loaded
+  useEffect(() => {
+    if (!conversationId) return
+    if (!hasLoadedSubagentStatus && storeRunningSubagents.size === 0 && storeSubagentHealth.stalledIds.size === 0) {
+      return
+    }
+    let reportedRunningSubagents = activeSubagentModeStatus.runningSubagents
+    let reportedStalledSubagents = Math.max(
+      storeSubagentHealth.stalledIds.size,
+      activeSubagentModeStatus.stalledSubagents,
+    )
+    if (storeRunningSubagents.size > 0) {
+      let runningOnly = 0
+      for (const agentId of storeRunningSubagents) {
+        if (!storeSubagentHealth.stalledIds.has(agentId)) {
+          runningOnly += 1
+        }
+      }
+      reportedRunningSubagents = runningOnly
+      reportedStalledSubagents = storeSubagentHealth.stalledIds.size
+    }
+    reportConversationBackgroundActivity(conversationId, {
+      runningSubagents: reportedRunningSubagents,
+      stalledSubagents: reportedStalledSubagents,
+    })
+  }, [
+    conversationId,
+    hasLoadedSubagentStatus,
+    storeRunningSubagents,
+    storeSubagentHealth.stalledIds,
+    activeSubagentModeStatus.runningSubagents,
+    activeSubagentModeStatus.stalledSubagents,
+  ])
 
   // Turns a root (non-subagent) terminal event already ended; `anyTurn` when such an event names no turn. A plan or
   // permission event the turn moved past (exit_plan_mode then ask_user in the same native turn) does not end it.

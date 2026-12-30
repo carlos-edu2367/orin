@@ -18,6 +18,7 @@ import { SessionActionsHost } from '../sessions/SessionActionsHost'
 import { SessionContextMenu, useSessionMenu } from '../sessions/SessionContextMenu'
 import { SessionNavRow } from '../sessions/SessionNavRow'
 import { ACTIVE_SESSION_STATES, syncSessions, useSessionStore, type SessionLiveInfo } from '../sessions/sessionStore'
+import { resolveSessionActivity, useWatchSessionsBackgroundActivity } from '../sessions/sessionBackgroundActivity'
 import { setVisibleInterval } from '../../lib/visibleInterval'
 import { parseServerTime } from '../../lib/serverTime'
 
@@ -212,6 +213,36 @@ export function WorkspaceNavigation({
       ? projects
       : projects.map((project) => ({ ...project, chats: project.chats.filter((chat) => !sessionStore.hidden.includes(chat.conversation_id)) }))
   ), [projects, sessionStore.hidden])
+  const activeConversationId = useMemo(() => {
+    const chatMatch = location.pathname.match(/\/chats\/([^/]+)/)
+    if (chatMatch?.[1]) {
+      try {
+        return decodeURIComponent(chatMatch[1])
+      } catch {
+        return chatMatch[1]
+      }
+    }
+    if (location.pathname === '/orin-pc' || location.pathname.startsWith('/orin-pc/')) {
+      return new URLSearchParams(location.search).get('conversation')
+    }
+    return null
+  }, [location.pathname, location.search])
+  const visibleConversationIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const chat of visibleChats) {
+      ids.add(chat.conversation_id)
+    }
+    if (!hideProjectChatSublist) {
+      for (const project of visibleProjects) {
+        if (collapsed.has(project.project_id)) continue
+        for (const chat of project.chats) {
+          ids.add(chat.conversation_id)
+        }
+      }
+    }
+    return Array.from(ids)
+  }, [visibleChats, visibleProjects, collapsed, hideProjectChatSublist])
+  useWatchSessionsBackgroundActivity(apiClient, visibleConversationIds, { activeConversationId })
 
   const locationKey = `${location.pathname}${location.search}`
   const [previousLocationKey, setPreviousLocationKey] = useState(locationKey)
@@ -342,19 +373,21 @@ export function WorkspaceNavigation({
   const activeSessionCount = useMemo(() => {
     const activeIds = new Set<string>()
     for (const chat of chats) {
-      if (ACTIVE_SESSION_STATES.has(chat.state)) {
+      const activity = resolveSessionActivity(chat.conversation_id, chat.state, sessionStore)
+      if (ACTIVE_SESSION_STATES.has(activity.state) || activity.hasBackgroundWork) {
         activeIds.add(chat.conversation_id)
       }
     }
     for (const project of projects) {
       for (const chat of project.chats) {
-        if (ACTIVE_SESSION_STATES.has(chat.state)) {
+        const activity = resolveSessionActivity(chat.conversation_id, chat.state, sessionStore)
+        if (ACTIVE_SESSION_STATES.has(activity.state) || activity.hasBackgroundWork) {
           activeIds.add(chat.conversation_id)
         }
       }
     }
     return activeIds.size
-  }, [chats, projects])
+  }, [chats, projects, sessionStore])
 
   useEffect(() => {
     latestReloadRef.current = reload
