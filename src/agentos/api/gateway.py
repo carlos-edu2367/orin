@@ -2259,6 +2259,7 @@ def create_app(services: ApiServices) -> FastAPI:
     async def list_conversation_background_tasks(
         conversation_id: str,
         request: Request,
+        include_tails: bool = True,
     ) -> JSONResponse:
         def _sync() -> JSONResponse:
             principal = principal_for(request)
@@ -2274,6 +2275,7 @@ def create_app(services: ApiServices) -> FastAPI:
                 conversation_id,
                 principal.user_id,
                 workspace_root=ws_base,
+                include_tails=include_tails,
             )
             return JSONResponse(_jsonable(result), status_code=200)
 

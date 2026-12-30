@@ -158,7 +158,10 @@ import {
   updateSessionState,
   useSessionStore,
 } from '../sessions/sessionStore'
-import { reportConversationBackgroundActivity } from '../sessions/sessionBackgroundActivity'
+import {
+  beginConversationLoadPriority,
+  reportConversationBackgroundActivity,
+} from '../sessions/sessionBackgroundActivity'
 
 const TOOL_CAPABILITY_NAMES = new Set(['tools', 'tool_use', 'function_calling'])
 const MAX_MESSAGE_CHARACTERS = 16000
@@ -574,6 +577,11 @@ function ConversationPaneInner({
     shownNoticesRef,
     codeNoticePrefsRef,
   })
+
+  useEffect(() => {
+    if (!loading) return
+    return beginConversationLoadPriority()
+  }, [loading])
 
   useEffect(() => {
     const controller = new AbortController()

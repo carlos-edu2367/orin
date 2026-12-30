@@ -7,6 +7,7 @@ import { isPulseOrFriendMode, type ConversationMode } from '../../api/conversati
 import { renameConversation } from '../../api/sessionTools'
 import {
   ACTIVE_SESSION_STATES,
+  beginConversationLoadPriority,
   clearConversationBackgroundActivity,
   formatSessionActivityReason,
   getBackgroundActivityMap,
@@ -21,6 +22,7 @@ import {
 
 export {
   ACTIVE_SESSION_STATES,
+  beginConversationLoadPriority,
   clearConversationBackgroundActivity,
   formatSessionActivityReason,
   reportConversationBackgroundActivity,

@@ -5046,6 +5046,7 @@ class PostgresChatStore:
         user_id: str,
         *,
         workspace_root: Path | str | None = None,
+        include_tails: bool = True,
     ) -> dict[str, object]:
         from agentos.conversations.subagent_views import list_background_tasks as _list_background_tasks
 
@@ -5054,6 +5055,7 @@ class PostgresChatStore:
             conversation_id,
             user_id,
             workspace_root=workspace_root,
+            include_tails=include_tails,
         )
 
     def stop_background_task(
@@ -5784,11 +5786,13 @@ class ChatApplication:
         user_id: str,
         *,
         workspace_root: Path | str | None = None,
+        include_tails: bool = True,
     ) -> dict[str, object]:
         return self.store.list_background_tasks(
             conversation_id,
             user_id,
             workspace_root=workspace_root,
+            include_tails=include_tails,
         )
 
     def stop_background_task(

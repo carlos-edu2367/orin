@@ -7,6 +7,7 @@ import {
   publishRunningSubagents,
 } from '../../conversations/liveSubagentsStore'
 import {
+  beginConversationLoadPriority,
   clearConversationBackgroundActivity,
   formatSessionActivityReason,
   reportConversationBackgroundActivity,
@@ -15,6 +16,7 @@ import {
 } from '../sessionBackgroundActivity'
 import {
   DELETE_UNDO_MS,
+  beginConversationLoadPriority as reExportedBeginLoadPriority,
   confirmDelete,
   getSessionStore,
   requestDelete,
@@ -90,6 +92,7 @@ describe('sessionBackgroundActivity — formatting and resolution', () => {
   })
 
   it('re-exports the full public contract from sessionStore', () => {
+    expect(reExportedBeginLoadPriority).toBe(beginConversationLoadPriority)
     expect(reExportedFormatReason).toBe(formatSessionActivityReason)
     expect(reExportedResolveActivity).toBe(resolveSessionActivity)
     expect(reExportedReportActivity).toBe(reportConversationBackgroundActivity)
@@ -388,9 +391,10 @@ describe('useWatchSessionsBackgroundActivity', () => {
     vi.restoreAllMocks()
   })
 
-  it('deduplicates polling across simultaneous mounts and cleans up timers on final unmount', async () => {
+  it('deduplicates polling across simultaneous mounts, sends include_tails=false, and cleans up timers on final unmount', async () => {
     let subCalls = 0
     let taskCalls = 0
+    const taskUrls: string[] = []
     const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : String(input)
       if (url.includes('/subagents/mode')) {
@@ -399,6 +403,7 @@ describe('useWatchSessionsBackgroundActivity', () => {
       }
       if (url.includes('/background-tasks')) {
         taskCalls += 1
+        taskUrls.push(url)
         return jsonResponse({ processes: [] })
       }
       return jsonResponse({})
@@ -417,14 +422,21 @@ describe('useWatchSessionsBackgroundActivity', () => {
       await Promise.resolve()
     })
 
+    // Subagent poll runs immediately; /background-tasks is deferred by initial 1.5s delay
     expect(subCalls).toBe(1)
-    expect(taskCalls).toBe(1)
+    expect(taskCalls).toBe(0)
     expect(resolveSessionActivity('conv-1', 'completed').reason).toBe('1 subagente trabalhando')
 
-    // Unmounting A keeps B polling
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500)
+    })
+    expect(taskCalls).toBe(1)
+    expect(taskUrls[0]).toContain('/v1/conversations/conv-1/background-tasks?include_tails=false')
+
+    // Unmounting A keeps B polling at the 10s subagent interval
     mountA.unmount()
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.advanceTimersByTimeAsync(8_500)
     })
     expect(subCalls).toBe(2)
 
@@ -433,13 +445,13 @@ describe('useWatchSessionsBackgroundActivity', () => {
     const subsAfterStop = subCalls
     const tasksAfterStop = taskCalls
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000)
+      await vi.advanceTimersByTimeAsync(90_000)
     })
     expect(subCalls).toBe(subsAfterStop)
     expect(taskCalls).toBe(tasksAfterStop)
   })
 
-  it('tracks active subagents and running/starting/queued processes, ignoring exited ones, and turns off when both finish', async () => {
+  it('tracks active subagents and running/starting/queued processes with 25s active / 60s idle task polling and include_tails=false', async () => {
     let runningSubagents = 1
     let stalledSubagents = 1
     let processes: Array<{ pid: number; status: string }> = [
@@ -452,6 +464,7 @@ describe('useWatchSessionsBackgroundActivity', () => {
       { pid: 107, status: 'completed' },
     ]
     let taskCalls = 0
+    const taskUrls: string[] = []
 
     const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : String(input)
@@ -463,6 +476,7 @@ describe('useWatchSessionsBackgroundActivity', () => {
       }
       if (url.includes('/background-tasks')) {
         taskCalls += 1
+        taskUrls.push(url)
         return jsonResponse({ processes })
       }
       return jsonResponse({})
@@ -473,11 +487,13 @@ describe('useWatchSessionsBackgroundActivity', () => {
       useWatchSessionsBackgroundActivity(client, ['conv-bg']),
     )
 
+    // Wait for initial subagents poll (0ms) and initial tasks poll (1.5s)
     await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(1_500)
     })
 
+    expect(taskCalls).toBe(1)
+    expect(taskUrls[0]).toContain('include_tails=false')
     expect(resolveSessionActivity('conv-bg', 'completed')).toEqual({
       state: 'running',
       reason: '2 subagentes e 3 processos em segundo plano',
@@ -488,7 +504,7 @@ describe('useWatchSessionsBackgroundActivity', () => {
       runningProcesses: 3,
     })
 
-    // Because runningProcesses > 0, /background-tasks polls every 6s (faster turn-off)
+    // Because runningProcesses > 0, /background-tasks polls every 25s (not before)
     runningSubagents = 0
     stalledSubagents = 0
     processes = [
@@ -497,7 +513,12 @@ describe('useWatchSessionsBackgroundActivity', () => {
     ]
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(6_000)
+      await vi.advanceTimersByTimeAsync(24_900)
+    })
+    expect(taskCalls).toBe(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
     })
 
     expect(taskCalls).toBe(2)
@@ -511,141 +532,323 @@ describe('useWatchSessionsBackgroundActivity', () => {
       runningProcesses: 0,
     })
 
-    // Now idle -> /background-tasks slows down to 12s (no call at +6s)
+    // Now idle -> /background-tasks slows down to 60s (no call at +25s or +59.9s)
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(6_000)
+      await vi.advanceTimersByTimeAsync(59_900)
     })
     expect(taskCalls).toBe(2)
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(6_000)
+      await vi.advanceTimersByTimeAsync(100)
     })
     expect(taskCalls).toBe(3)
 
     unmount()
   })
 
-  it('caps watched conversations to 24 (prioritizing activeConversationId) and limits concurrency to 3', async () => {
+  it('caps watched conversations to 24, limits concurrency to 1, and restricts background-tasks polling to top 8 plus active-process tabs', async () => {
     let currentInFlight = 0
     let maxInFlight = 0
     const seenSubagentIds = new Set<string>()
+    const seenTaskIds = new Set<string>()
     const pendingResolvers: Array<() => void> = []
 
-    const fetchImpl = vi.fn<typeof fetch>().mockImplementation((input) => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation((input, init) => {
       const url = typeof input === 'string' ? input : String(input)
-      const match = url.match(/\/v1\/conversations\/([^/]+)\/subagents\/mode/)
-      if (match) seenSubagentIds.add(decodeURIComponent(match[1]))
+      const subMatch = url.match(/\/v1\/conversations\/([^/]+)\/subagents\/mode/)
+      if (subMatch) seenSubagentIds.add(decodeURIComponent(subMatch[1]))
+      const taskMatch = url.match(/\/v1\/conversations\/([^/]+)\/background-tasks/)
+      if (taskMatch) {
+        expect(url).toContain('include_tails=false')
+        seenTaskIds.add(decodeURIComponent(taskMatch[1]))
+      }
       currentInFlight += 1
       maxInFlight = Math.max(maxInFlight, currentInFlight)
-      return new Promise<Response>((resolve) => {
-        pendingResolvers.push(() => {
+      return new Promise<Response>((resolve, reject) => {
+        let settled = false
+        const finish = () => {
+          if (settled) return
+          settled = true
           currentInFlight -= 1
           resolve(
             url.includes('/subagents/mode')
               ? jsonResponse({ running_subagents: 0, stalled_subagents: 0 })
               : jsonResponse({ processes: [] }),
           )
-        })
+        }
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            if (settled) return
+            settled = true
+            currentInFlight -= 1
+            reject(new DOMException('Aborted', 'AbortError'))
+          },
+          { once: true },
+        )
+        pendingResolvers.push(finish)
       })
     })
     const client = new ApiClient({ fetchImpl, maxAttempts: 1 })
+
+    // Mark conversation c-15 (outside top 8) as already having a running process
+    reportConversationBackgroundActivity('c-15', { runningProcesses: 1 })
 
     const thirtyIds = Array.from({ length: 30 }, (_, idx) => `c-${idx + 1}`)
     const { unmount } = renderHook(() =>
       useWatchSessionsBackgroundActivity(client, thirtyIds, { activeConversationId: 'c-30' }),
     )
 
-    // Initial wave respects concurrency cap of 3
-    expect(currentInFlight).toBe(3)
-    expect(maxInFlight).toBe(3)
+    // Strict concurrency cap of 1
+    expect(currentInFlight).toBe(1)
+    expect(maxInFlight).toBe(1)
 
-    // Drain all 24*2 = 48 initial requests without ever exceeding 3 in-flight
-    while (pendingResolvers.length > 0) {
+    // Step through staggered initial schedule (150ms*23 = 3.45s for subagents, 1.5s + 500ms*15 = 9s for c-15 tasks)
+    for (let step = 0; step < 48; step += 1) {
       await act(async () => {
-        const batch = pendingResolvers.splice(0, pendingResolvers.length)
-        for (const done of batch) done()
-        await Promise.resolve()
-        await Promise.resolve()
+        while (pendingResolvers.length > 0) {
+          const done = pendingResolvers.shift()!
+          done()
+          await Promise.resolve()
+          await Promise.resolve()
+        }
+        await vi.advanceTimersByTimeAsync(200)
       })
     }
+    await act(async () => {
+      for (let settle = 0; settle < 10 && pendingResolvers.length > 0; settle += 1) {
+        const done = pendingResolvers.shift()!
+        done()
+        await vi.advanceTimersByTimeAsync(0)
+      }
+    })
 
-    expect(maxInFlight).toBe(3)
+    expect(maxInFlight).toBe(1)
     expect(seenSubagentIds.size).toBe(24)
     expect(seenSubagentIds.has('c-30')).toBe(true)
     expect(seenSubagentIds.has('c-1')).toBe(true)
     expect(seenSubagentIds.has('c-24')).toBe(false)
 
+    // Only top 8 priority tabs (c-30, c-1..c-7) + c-15 (which had runningProcesses > 0) polled /background-tasks
+    expect(seenTaskIds).toEqual(
+      new Set(['c-30', 'c-1', 'c-2', 'c-3', 'c-4', 'c-5', 'c-6', 'c-7', 'c-15']),
+    )
+
     unmount()
   })
 
-  it('pauses polling while document.hidden is true and refreshes when visible again with 1.5s throttle', async () => {
+  it('pauses polling and aborts in-flight background-tasks during beginConversationLoadPriority without counting errors, resuming 350ms after release', async () => {
     let subCalls = 0
-    let runningSubagents = 0
-    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    let taskCalls = 0
+    let abortedTaskCalls = 0
+    let holdSecondTask = false
+    let resolveHeldTask: ((res: Response) => void) | null = null
+
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation((input, init) => {
       const url = typeof input === 'string' ? input : String(input)
       if (url.includes('/subagents/mode')) {
         subCalls += 1
-        return jsonResponse({ running_subagents: runningSubagents, stalled_subagents: 0 })
+        return Promise.resolve(jsonResponse({ running_subagents: 0, stalled_subagents: 0 }))
       }
-      return jsonResponse({ processes: [] })
+      if (url.includes('/background-tasks')) {
+        taskCalls += 1
+        if (holdSecondTask) {
+          holdSecondTask = false
+          return new Promise<Response>((resolve, reject) => {
+            resolveHeldTask = resolve
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                abortedTaskCalls += 1
+                reject(new DOMException('Aborted', 'AbortError'))
+              },
+              { once: true },
+            )
+          })
+        }
+        return Promise.resolve(jsonResponse({ processes: [{ pid: 42, status: 'running' }] }))
+      }
+      return Promise.resolve(jsonResponse({}))
+    })
+    const client = new ApiClient({ fetchImpl, maxAttempts: 1 })
+
+    const { unmount } = renderHook(() =>
+      useWatchSessionsBackgroundActivity(client, ['conv-prio']),
+    )
+
+    // Initial subagent poll (0ms) + first tasks poll (1.5s) establishes 1 running process
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500)
+    })
+    expect(taskCalls).toBe(1)
+    expect(resolveSessionActivity('conv-prio', 'completed').runningProcesses).toBe(1)
+
+    // Next active tasks poll at +25s starts and stays in-flight
+    holdSecondTask = true
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(25_000)
+    })
+    expect(taskCalls).toBe(2)
+    expect(resolveHeldTask).not.toBeNull()
+
+    // Two overlapping conversation loads begin (0 -> 1 -> 2)
+    let releaseA!: () => void
+    let releaseB!: () => void
+    await act(async () => {
+      releaseA = beginConversationLoadPriority()
+      releaseB = beginConversationLoadPriority()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // In-flight /background-tasks request was aborted immediately, preserving runningProcesses without error
+    expect(abortedTaskCalls).toBe(1)
+    expect(resolveSessionActivity('conv-prio', 'completed').runningProcesses).toBe(1)
+
+    const subsPaused = subCalls
+    const tasksPaused = taskCalls
+
+    // While paused, advancing time fires ZERO polls
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    expect(subCalls).toBe(subsPaused)
+    expect(taskCalls).toBe(tasksPaused)
+
+    // Releasing A twice (idempotent) still leaves B holding priority (count=1)
+    await act(async () => {
+      releaseA()
+      releaseA()
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    expect(subCalls).toBe(subsPaused)
+    expect(taskCalls).toBe(tasksPaused)
+
+    // Releasing B (1 -> 0) waits 350ms before resuming
+    await act(async () => {
+      releaseB()
+      await vi.advanceTimersByTimeAsync(349)
+    })
+    expect(subCalls).toBe(subsPaused)
+    expect(taskCalls).toBe(tasksPaused)
+
+    // At 350ms, polling resumes and re-runs both due subagents and the aborted tasks poll
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(subCalls).toBe(subsPaused + 1)
+    expect(taskCalls).toBe(tasksPaused + 1)
+    expect(resolveSessionActivity('conv-prio', 'completed').runningProcesses).toBe(1)
+
+    unmount()
+  })
+
+  it('staggers subagents on window focus/visibility with 8s throttle and never bursts background-tasks', async () => {
+    const subOrder: Array<{ id: string; at: number }> = []
+    let taskCalls = 0
+    const startTime = Date.now()
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : String(input)
+      const subMatch = url.match(/\/v1\/conversations\/([^/]+)\/subagents\/mode/)
+      if (subMatch) {
+        subOrder.push({ id: decodeURIComponent(subMatch[1]), at: Date.now() - startTime })
+        return jsonResponse({ running_subagents: 1, stalled_subagents: 0 })
+      }
+      if (url.includes('/background-tasks')) {
+        taskCalls += 1
+        return jsonResponse({ processes: [] })
+      }
+      return jsonResponse({})
     })
     const client = new ApiClient({ fetchImpl, maxAttempts: 1 })
 
     setDocumentHidden(true)
     const { unmount } = renderHook(() =>
-      useWatchSessionsBackgroundActivity(client, ['conv-vis']),
+      useWatchSessionsBackgroundActivity(client, ['conv-b', 'conv-c'], {
+        activeConversationId: 'conv-a',
+      }),
     )
 
+    // Hidden -> zero calls
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20_000)
+      await vi.advanceTimersByTimeAsync(10_000)
     })
-    expect(subCalls).toBe(0)
+    expect(subOrder).toHaveLength(0)
+    expect(taskCalls).toBe(0)
 
-    // Tab becomes visible -> immediate refresh
-    runningSubagents = 2
+    // Become visible -> conv-a fires at +0ms, conv-b at +250ms, conv-c at +500ms; tasks do NOT burst
     await act(async () => {
       setDocumentHidden(false)
       document.dispatchEvent(new Event('visibilitychange'))
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(subCalls).toBe(1)
-    expect(resolveSessionActivity('conv-vis', 'completed').reason).toBe('2 subagentes trabalhando')
-
-    // Window focus immediately afterwards is throttled (< 1.5s)
+    // Wait until initial tasksNextAt (which was scheduled at mount+1.5s..2.5s and now past due) vs focus:
+    // Let's verify a clean focus refresh AFTER initial polls settle below!
     await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    expect(subOrder.map((item) => item.id)).toEqual(['conv-a', 'conv-b', 'conv-c'])
+    const tasksAfterInitial = taskCalls
+
+    // Window focus within 8s throttle does nothing
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
       window.dispatchEvent(new Event('focus'))
       await Promise.resolve()
+      await Promise.resolve()
     })
-    expect(subCalls).toBe(1)
+    expect(subOrder).toHaveLength(3)
 
-    // Hide again -> timers stop
+    // Advance past 8s throttle (still well below 60s idle task interval) and trigger focus
+    subOrder.length = 0
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100)
+      window.dispatchEvent(new Event('focus'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    // Immediately at focus: only conv-a fired (stagger 0ms); conv-b (+250ms) and conv-c (+500ms) wait
+    expect(subOrder.map((item) => item.id)).toEqual(['conv-a'])
+    expect(taskCalls).toBe(tasksAfterInitial)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+    })
+    expect(subOrder.map((item) => item.id)).toEqual(['conv-a', 'conv-b'])
+    expect(taskCalls).toBe(tasksAfterInitial)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+    })
+    expect(subOrder.map((item) => item.id)).toEqual(['conv-a', 'conv-b', 'conv-c'])
+    // Tasks were NOT reset by window focus
+    expect(taskCalls).toBe(tasksAfterInitial)
+
+    // Hide again -> timers stop completely
+    const subsBeforeHide = subOrder.length
     await act(async () => {
       setDocumentHidden(true)
       document.dispatchEvent(new Event('visibilitychange'))
       await vi.advanceTimersByTimeAsync(25_000)
     })
-    expect(subCalls).toBe(1)
-
-    // Visible again after > 1.5s -> triggers refresh
-    await act(async () => {
-      setDocumentHidden(false)
-      document.dispatchEvent(new Event('visibilitychange'))
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(subCalls).toBe(2)
+    expect(subOrder.length).toBe(subsBeforeHide)
 
     unmount()
   })
 
-  it('tolerates transient network failures, resets after 2 consecutive failures, clears on 404, and ignores partial mocks silently', async () => {
-    let modeBehavior: 'ok' | 'fail' | '404' = 'ok'
+  it('tolerates transient network failures, resets after 2 consecutive failures, applies 120s backoff on 404/410, and ignores partial mocks silently', async () => {
+    let modeBehavior: 'ok' | 'fail' | '404' | '410' = 'ok'
+    let subCalls = 0
     const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : String(input)
       if (url.includes('/subagents/mode')) {
+        subCalls += 1
         if (modeBehavior === 'ok') return jsonResponse({ running_subagents: 2, stalled_subagents: 0 })
         if (modeBehavior === '404') return jsonResponse({ error: { code: 'not_found' } }, 404)
+        if (modeBehavior === '410') return jsonResponse({ error: { code: 'gone' } }, 410)
         throw new Error('network down')
       }
       if (url.includes('/background-tasks')) {
@@ -668,28 +871,44 @@ describe('useWatchSessionsBackgroundActivity', () => {
     // 1st transient failure preserves last known state
     modeBehavior = 'fail'
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.advanceTimersByTimeAsync(10_000)
     })
     expect(resolveSessionActivity('conv-err', 'completed').runningSubagents).toBe(2)
 
     // 2nd consecutive failure resets subagent counts to 0
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.advanceTimersByTimeAsync(10_000)
     })
     expect(resolveSessionActivity('conv-err', 'completed').runningSubagents).toBe(0)
 
-    // Recover then hit 404 -> removes entry completely
+    // Recover then hit 404 -> removes entry completely and backs off for 120s
     modeBehavior = 'ok'
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.advanceTimersByTimeAsync(10_000)
     })
     expect(getSessionStore().backgroundActivity['conv-err']?.runningSubagents).toBe(2)
 
     modeBehavior = '404'
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.advanceTimersByTimeAsync(10_000)
     })
     expect(getSessionStore().backgroundActivity['conv-err']).toBeUndefined()
+    const callsAfter404 = subCalls
+
+    // Must stay silent for 119.9s (even if window focus fires during backoff)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(59_900)
+    })
+    expect(subCalls).toBe(callsAfter404)
+
+    // At 120s backoff expiry, retries once (now returning 410 -> another 120s backoff)
+    modeBehavior = '410'
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    expect(subCalls).toBe(callsAfter404 + 1)
     unmount()
 
     // Partial mock returning undefined from fetchImpl must not throw or leave unhandled rejections

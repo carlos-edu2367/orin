@@ -35,11 +35,18 @@ export type EffectiveSessionActivity = {
 type SessionActivitySnapshot = Pick<SessionStoreSnapshot, 'states' | 'backgroundActivity'>
 
 const MAX_WATCHED_CONVERSATIONS = 24
-const MAX_CONCURRENT_REQUESTS = 3
-const SUBAGENT_POLL_INTERVAL_MS = 5_000
-const TASKS_POLL_IDLE_INTERVAL_MS = 12_000
-const TASKS_POLL_ACTIVE_INTERVAL_MS = 6_000
-const FOCUS_REFRESH_THROTTLE_MS = 1_500
+const MAX_TASKS_WATCHED_CONVERSATIONS = 8
+const MAX_CONCURRENT_REQUESTS = 1
+const SUBAGENT_POLL_INTERVAL_MS = 10_000
+const SUBAGENT_INITIAL_STAGGER_MS = 150
+const TASKS_POLL_ACTIVE_INTERVAL_MS = 25_000
+const TASKS_POLL_IDLE_INTERVAL_MS = 60_000
+const TASKS_INITIAL_DELAY_MS = 1_500
+const TASKS_INITIAL_STAGGER_MS = 500
+const FOCUS_REFRESH_THROTTLE_MS = 8_000
+const FOCUS_REFRESH_STAGGER_MS = 250
+const NOT_FOUND_BACKOFF_MS = 120_000
+const CONVERSATION_LOAD_RESUME_DELAY_MS = 350
 const TRANSIENT_FAILURE_RESET_THRESHOLD = 2
 
 const ACTIVE_PROCESS_STATUSES: ReadonlySet<string> = new Set([
@@ -257,6 +264,8 @@ export function reportConversationBackgroundActivity(
     return
   }
 
+  const prevRunningProcesses = prev?.runningProcesses ?? 0
+
   emitBackgroundActivity({
     ...backgroundActivityMap,
     [id]: {
@@ -266,6 +275,16 @@ export function reportConversationBackgroundActivity(
       updatedAt: Date.now(),
     },
   })
+
+  if (
+    prevRunningProcesses === 0 &&
+    nextRunningProcesses > 0 &&
+    pollEntries.has(id) &&
+    !isDocumentHidden() &&
+    !isPausedForConversationLoad()
+  ) {
+    scheduleNextTick()
+  }
 }
 
 function removeConversationBackgroundActivity(conversationId: string): void {
@@ -291,7 +310,10 @@ export function clearConversationBackgroundActivity(conversationId?: string): vo
   for (const entry of pollEntries.values()) {
     entry.subagentsFailures = 0
     entry.tasksFailures = 0
+    entry.subagentsNotFoundUntil = 0
   }
+  conversationLoadPriorityCount = 0
+  clearLoadPriorityResumeTimer()
   lastResumeRefreshAt = Number.NEGATIVE_INFINITY
   if (Object.keys(backgroundActivityMap).length > 0) {
     emitBackgroundActivity({})
@@ -368,6 +390,7 @@ type PollEntry = {
   client: ApiClient
   subagentsNextAt: number
   tasksNextAt: number
+  subagentsNotFoundUntil: number
   subagentsInFlight: boolean
   tasksInFlight: boolean
   subagentsFailures: number
@@ -379,9 +402,12 @@ type PollEntry = {
 
 const watchers = new Map<symbol, WatcherRegistration>()
 const pollEntries = new Map<string, PollEntry>()
+const loadPriorityAbortedControllers = new WeakSet<AbortController>()
 let watchedOrder: string[] = []
 let inFlightCount = 0
 let scheduleTimer: ReturnType<typeof setTimeout> | null = null
+let loadPriorityResumeTimer: ReturnType<typeof setTimeout> | null = null
+let conversationLoadPriorityCount = 0
 let listenersAttached = false
 let lastResumeRefreshAt = Number.NEGATIVE_INFINITY
 
@@ -393,6 +419,63 @@ function clearScheduleTimer(): void {
   if (scheduleTimer !== null) {
     clearTimeout(scheduleTimer)
     scheduleTimer = null
+  }
+}
+
+function clearLoadPriorityResumeTimer(): void {
+  if (loadPriorityResumeTimer !== null) {
+    clearTimeout(loadPriorityResumeTimer)
+    loadPriorityResumeTimer = null
+  }
+}
+
+function isPausedForConversationLoad(): boolean {
+  return conversationLoadPriorityCount > 0 || loadPriorityResumeTimer !== null
+}
+
+function isTasksPollingEligible(conversationId: string, orderIndex: number): boolean {
+  if (orderIndex < MAX_TASKS_WATCHED_CONVERSATIONS) return true
+  return (backgroundActivityMap[conversationId]?.runningProcesses ?? 0) > 0
+}
+
+/**
+ * Temporarily pauses background activity polling while a conversation snapshot
+ * is loading so critical requests never contend for HTTP/1.1 connection slots.
+ * Aborts any in-flight `/background-tasks` poll without counting failures or
+ * resetting activity counts, and resumes polling 350ms after the last holder
+ * releases.
+ */
+export function beginConversationLoadPriority(): () => void {
+  let released = false
+  const wasZero = conversationLoadPriorityCount === 0
+  conversationLoadPriorityCount += 1
+  clearLoadPriorityResumeTimer()
+
+  if (wasZero) {
+    clearScheduleTimer()
+    for (const entry of pollEntries.values()) {
+      if (entry.tasksInFlight && entry.tasksController) {
+        loadPriorityAbortedControllers.add(entry.tasksController)
+        entry.tasksController.abort()
+      }
+    }
+  }
+
+  return () => {
+    if (released) return
+    released = true
+    conversationLoadPriorityCount = Math.max(0, conversationLoadPriorityCount - 1)
+    if (conversationLoadPriorityCount === 0) {
+      clearLoadPriorityResumeTimer()
+      if (pollEntries.size > 0 && !isDocumentHidden()) {
+        loadPriorityResumeTimer = setTimeout(() => {
+          loadPriorityResumeTimer = null
+          if (conversationLoadPriorityCount === 0 && pollEntries.size > 0 && !isDocumentHidden()) {
+            pumpQueue()
+          }
+        }, CONVERSATION_LOAD_RESUME_DELAY_MS)
+      }
+    }
   }
 }
 
@@ -424,6 +507,7 @@ function disposePollEntry(entry: PollEntry): void {
 function handleVisibilityChange(): void {
   if (isDocumentHidden()) {
     clearScheduleTimer()
+    clearLoadPriorityResumeTimer()
     return
   }
   triggerResumeRefresh()
@@ -464,29 +548,35 @@ function triggerResumeRefresh(): void {
     return
   }
   lastResumeRefreshAt = now
-  for (const entry of pollEntries.values()) {
-    if (!entry.subagentsInFlight && entry.subagentsNextAt > now) {
-      entry.subagentsNextAt = now
+  watchedOrder.forEach((id, idx) => {
+    const entry = pollEntries.get(id)
+    if (!entry) return
+    if (entry.subagentsNotFoundUntil > now) return
+    const targetAt = now + idx * FOCUS_REFRESH_STAGGER_MS
+    if (!entry.subagentsInFlight && entry.subagentsNextAt > targetAt) {
+      entry.subagentsNextAt = targetAt
     }
-    if (!entry.tasksInFlight && entry.tasksNextAt > now) {
-      entry.tasksNextAt = now
-    }
-  }
+  })
   pumpQueue()
 }
 
 function scheduleNextTick(): void {
   clearScheduleTimer()
-  if (pollEntries.size === 0 || isDocumentHidden()) return
+  if (pollEntries.size === 0 || isDocumentHidden() || isPausedForConversationLoad()) return
 
   let earliest = Number.POSITIVE_INFINITY
-  for (const id of watchedOrder) {
+  for (let idx = 0; idx < watchedOrder.length; idx += 1) {
+    const id = watchedOrder[idx]
     const entry = pollEntries.get(id)
     if (!entry) continue
     if (!entry.subagentsInFlight && entry.subagentsNextAt < earliest) {
       earliest = entry.subagentsNextAt
     }
-    if (!entry.tasksInFlight && entry.tasksNextAt < earliest) {
+    if (
+      isTasksPollingEligible(id, idx) &&
+      !entry.tasksInFlight &&
+      entry.tasksNextAt < earliest
+    ) {
       earliest = entry.tasksNextAt
     }
   }
@@ -507,7 +597,9 @@ function findNextDueTask(now: number): { entry: PollEntry; kind: PollKind } | nu
       return { entry, kind: 'subagents' }
     }
   }
-  for (const id of watchedOrder) {
+  for (let idx = 0; idx < watchedOrder.length; idx += 1) {
+    const id = watchedOrder[idx]
+    if (!isTasksPollingEligible(id, idx)) continue
     const entry = pollEntries.get(id)
     if (!entry) continue
     if (!entry.tasksInFlight && entry.tasksNextAt <= now) {
@@ -539,6 +631,14 @@ async function runPollTask(entry: PollEntry, kind: PollKind): Promise<void> {
   if (!client || typeof client.request !== 'function') return
 
   const controller = new AbortController()
+  let slotReleased = false
+  const releaseSlot = () => {
+    if (slotReleased) return
+    slotReleased = true
+    inFlightCount = Math.max(0, inFlightCount - 1)
+  }
+  controller.signal.addEventListener('abort', releaseSlot, { once: true })
+
   if (kind === 'subagents') {
     entry.subagentsInFlight = true
     entry.subagentsController = controller
@@ -547,6 +647,9 @@ async function runPollTask(entry: PollEntry, kind: PollKind): Promise<void> {
     entry.tasksController = controller
   }
   inFlightCount += 1
+
+  let notFound = false
+  let abortedForPriority = false
 
   try {
     if (kind === 'subagents') {
@@ -558,6 +661,7 @@ async function runPollTask(entry: PollEntry, kind: PollKind): Promise<void> {
       })
       if (controller.signal.aborted || pollEntries.get(conversationId) !== entry) return
       entry.subagentsFailures = 0
+      entry.subagentsNotFoundUntil = 0
       reportConversationBackgroundActivity(conversationId, {
         runningSubagents: counts.runningSubagents,
         stalledSubagents: counts.stalledSubagents,
@@ -565,6 +669,7 @@ async function runPollTask(entry: PollEntry, kind: PollKind): Promise<void> {
     } else {
       const runningProcesses = await client.request({
         path: `/v1/conversations/${encodeURIComponent(conversationId)}/background-tasks`,
+        query: { include_tails: 'false' },
         method: 'GET',
         signal: controller.signal,
         parse: parseRunningProcessCount,
@@ -576,11 +681,16 @@ async function runPollTask(entry: PollEntry, kind: PollKind): Promise<void> {
       })
     }
   } catch (error) {
+    if (loadPriorityAbortedControllers.has(controller)) {
+      abortedForPriority = true
+      return
+    }
     if (controller.signal.aborted || isAbortError(error)) return
     if (pollEntries.get(conversationId) !== entry) return
 
     const status = extractErrorStatus(error)
     if (status === 404 || status === 410) {
+      notFound = true
       if (kind === 'subagents') entry.subagentsFailures = 0
       else entry.tasksFailures = 0
       clearPartOrRemove(conversationId, kind)
@@ -601,21 +711,34 @@ async function runPollTask(entry: PollEntry, kind: PollKind): Promise<void> {
       }
     }
   } finally {
-    inFlightCount = Math.max(0, inFlightCount - 1)
+    if (loadPriorityAbortedControllers.delete(controller)) {
+      abortedForPriority = true
+    }
+    releaseSlot()
     if (kind === 'subagents') {
       if (entry.subagentsController === controller) entry.subagentsController = null
       entry.subagentsInFlight = false
-      entry.subagentsNextAt = Date.now() + SUBAGENT_POLL_INTERVAL_MS
+      const nextAt = Date.now() + (notFound ? NOT_FOUND_BACKOFF_MS : SUBAGENT_POLL_INTERVAL_MS)
+      entry.subagentsNextAt = nextAt
+      if (notFound) {
+        entry.subagentsNotFoundUntil = nextAt
+      }
     } else {
       if (entry.tasksController === controller) entry.tasksController = null
       entry.tasksInFlight = false
-      const hasRunningProcesses = (backgroundActivityMap[conversationId]?.runningProcesses ?? 0) > 0
-      const interval = hasRunningProcesses
-        ? TASKS_POLL_ACTIVE_INTERVAL_MS
-        : TASKS_POLL_IDLE_INTERVAL_MS
-      entry.tasksNextAt = Date.now() + interval
+      if (abortedForPriority) {
+        entry.tasksNextAt = Date.now()
+      } else if (notFound) {
+        entry.tasksNextAt = Date.now() + NOT_FOUND_BACKOFF_MS
+      } else {
+        const hasRunningProcesses = (backgroundActivityMap[conversationId]?.runningProcesses ?? 0) > 0
+        const interval = hasRunningProcesses
+          ? TASKS_POLL_ACTIVE_INTERVAL_MS
+          : TASKS_POLL_IDLE_INTERVAL_MS
+        entry.tasksNextAt = Date.now() + interval
+      }
     }
-    if (pollEntries.size > 0 && !isDocumentHidden()) {
+    if (pollEntries.size > 0 && !isDocumentHidden() && !isPausedForConversationLoad()) {
       pumpQueue()
     } else {
       scheduleNextTick()
@@ -624,7 +747,7 @@ async function runPollTask(entry: PollEntry, kind: PollKind): Promise<void> {
 }
 
 function pumpQueue(): void {
-  if (pollEntries.size === 0 || isDocumentHidden()) {
+  if (pollEntries.size === 0 || isDocumentHidden() || isPausedForConversationLoad()) {
     clearScheduleTimer()
     return
   }
@@ -640,6 +763,7 @@ function pumpQueue(): void {
 function reconcileWatchers(): void {
   if (watchers.size === 0) {
     clearScheduleTimer()
+    clearLoadPriorityResumeTimer()
     detachGlobalListeners()
     for (const entry of pollEntries.values()) {
       disposePollEntry(entry)
@@ -680,7 +804,8 @@ function reconcileWatchers(): void {
   }
 
   const now = Date.now()
-  for (const id of nextOrder) {
+  for (let idx = 0; idx < nextOrder.length; idx += 1) {
+    const id = nextOrder[idx]
     const client = targetClients.get(id)!
     const existing = pollEntries.get(id)
     if (existing) {
@@ -690,8 +815,9 @@ function reconcileWatchers(): void {
     const entry: PollEntry = {
       conversationId: id,
       client,
-      subagentsNextAt: now,
-      tasksNextAt: now,
+      subagentsNextAt: now + idx * SUBAGENT_INITIAL_STAGGER_MS,
+      tasksNextAt: now + TASKS_INITIAL_DELAY_MS + idx * TASKS_INITIAL_STAGGER_MS,
+      subagentsNotFoundUntil: 0,
       subagentsInFlight: false,
       tasksInFlight: false,
       subagentsFailures: 0,

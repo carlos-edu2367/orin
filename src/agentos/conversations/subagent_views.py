@@ -931,6 +931,16 @@ def _recorded_process_created(info: Mapping[str, Any]) -> tuple[bool, object]:
     return False, None
 
 
+_TERMINAL_TASK_STATUSES: frozenset[str] = frozenset({
+    "stopped",
+    "cancelled",
+    "canceled",
+    "exited",
+    "completed",
+    "failed",
+})
+
+
 def _task_liveness(pid: int, info: Mapping[str, Any]) -> tuple[bool, int | None]:
     polled = poll_background_popen(pid)
     if polled is not None:
@@ -942,7 +952,7 @@ def _task_liveness(pid: int, info: Mapping[str, Any]) -> tuple[bool, int | None]
             return True, None
     else:
         recorded_status = str(info.get("status") or "").strip().lower()
-        if recorded_status not in {"stopped", "cancelled", "canceled", "exited", "completed", "failed"}:
+        if recorded_status not in _TERMINAL_TASK_STATUSES:
             if _process_is_running(pid):
                 return True, None
     raw_exit = info.get("exit_code")
@@ -956,6 +966,7 @@ def list_background_tasks(
     user_id: str,
     *,
     workspace_root: Path | str | None = None,
+    include_tails: bool = True,
 ) -> dict[str, Any]:
     """List background processes recorded in the conversation workspace's ``.orin/logs/processes.json``."""
     ws_root = _resolve_conversation_workspace(
@@ -981,8 +992,18 @@ def list_background_tasks(
         if pid <= 0:
             continue
 
-        alive, exit_code = _task_liveness(pid, info)
         recorded_status = str(info.get("status") or "").strip().lower()
+        finished_raw = info.get("finished_at") or info.get("stopped_at")
+        if (
+            not include_tails
+            and recorded_status in _TERMINAL_TASK_STATUSES
+            and bool(finished_raw)
+        ):
+            raw_exit = info.get("exit_code")
+            alive = False
+            exit_code = int(raw_exit) if isinstance(raw_exit, int) and not isinstance(raw_exit, bool) else None
+        else:
+            alive, exit_code = _task_liveness(pid, info)
         if alive:
             status = "running"
         elif recorded_status in {"stopped", "cancelled", "canceled"}:
@@ -994,8 +1015,7 @@ def list_background_tasks(
         description = redact_text(str(info.get("description") or "").strip())[:200]
         label = (description or command or f"pid {pid}")[:120]
         log_path = str(info.get("log_path") or "").strip()[:512] or None
-        tail_text = _read_bounded_log_tail(ws_root, log_path)
-        finished_raw = info.get("finished_at") or info.get("stopped_at")
+        tail_text = _read_bounded_log_tail(ws_root, log_path) if include_tails else ""
         processes.append({
             "pid": pid,
             "command": command,

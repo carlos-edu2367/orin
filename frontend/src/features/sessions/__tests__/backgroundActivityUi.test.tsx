@@ -378,4 +378,132 @@ describe('background activity UI indicators', () => {
     expect(dot?.getAttribute('data-state')).toBe('running')
     expect(tab.getAttribute('title')).toBe('Sessão Aberta — 3 subagentes trabalhando')
   })
+
+  it('pauses background activity polling while ConversationPane is loading a snapshot and resumes after load finishes', async () => {
+    let resolveConversationSnapshot: ((response: Response) => void) | null = null
+    let otherTabSubagentPolls = 0
+
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : (input as Request).url ?? String(input)
+      if (url.includes('/v1/conversations/conv-other/subagents/mode')) {
+        otherTabSubagentPolls += 1
+        return Promise.resolve(json({ running_subagents: 1, stalled_subagents: 0 }))
+      }
+      if (url.includes('/v1/conversations/conv-other/background-tasks')) {
+        return Promise.resolve(json({ processes: [] }))
+      }
+      if (url.includes('/v1/conversations/conv-loading/subagents/mode')) {
+        return Promise.resolve(
+          json({
+            mode: 'background',
+            default_mode: 'background',
+            has_active_wait: false,
+            running_subagents: 0,
+            stalled_subagents: 0,
+            failed_subagents: 0,
+            watchdog_active: false,
+            last_watchdog_check_at: null,
+            released_wait: false,
+          }),
+        )
+      }
+      if (url.includes('/v1/conversations/conv-loading/background-tasks')) {
+        return Promise.resolve(json({ processes: [] }))
+      }
+      if (url.includes('/v1/conversations/conv-loading/events')) {
+        return Promise.resolve(
+          new Response('', { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+        )
+      }
+      if (
+        url.includes('/v1/conversations/conv-loading/permissions') ||
+        url.includes('/v1/conversations/conv-loading/queued-inputs')
+      ) {
+        return Promise.resolve(json({ items: [] }))
+      }
+      if (url.includes('/v1/conversations/conv-loading/goal')) {
+        return Promise.resolve(json(null))
+      }
+      if (
+        url.includes('/v1/conversations/conv-loading/tasks') ||
+        url.includes('/v1/conversations/conv-loading/agent-runs')
+      ) {
+        return new Promise<Response>(() => {})
+      }
+      if (/\/v1\/conversations\/conv-loading(?:\?|$)/.test(url)) {
+        return new Promise<Response>((resolve) => {
+          resolveConversationSnapshot = resolve
+        })
+      }
+      if (url.includes('/v1/conversations/conv-loading/')) {
+        return Promise.resolve(json({ items: [] }))
+      }
+      if (url.includes('/models')) return Promise.resolve(json({ items: [] }))
+      if (url.includes('/v1/settings/code-mode')) {
+        return Promise.resolve(
+          json({ autonomy: 'balanced', system_notifications: false, monitoring_enabled: true }),
+        )
+      }
+      return Promise.resolve(json({ items: [] }))
+    })
+
+    pinSession({
+      id: 'conv-other',
+      title: 'Outra Sessão',
+      mode: 'code',
+      projectId: null,
+      state: 'completed',
+    })
+
+    const client = new ApiClient({ fetchImpl, maxAttempts: 1 })
+    render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={['/chats/conv-loading']}>
+          <ConversationPane client={client} conversationId="conv-loading" variant="panel" />
+          <PinnedSessionTabs client={client} />
+        </MemoryRouter>
+      </ThemeProvider>,
+    )
+
+    await waitFor(() => {
+      expect(resolveConversationSnapshot).not.toBeNull()
+    })
+    // While ConversationPane snapshot is still loading, background poller for conv-other stays paused
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    })
+    expect(otherTabSubagentPolls).toBe(0)
+
+    // Once snapshot resolves (loading -> false), background poller resumes after the 350ms grace window
+    act(() => {
+      resolveConversationSnapshot?.(
+        json({
+          conversation_id: 'conv-loading',
+          title: 'Sessão Carregando',
+          state: 'completed',
+          mode: 'code',
+          permission_mode: 'full_autonomy',
+          messages: [],
+          turns: [],
+          activities: [],
+          activity_cursor: '0',
+          workspace: {
+            kind: 'managed',
+            path: null,
+            folder_name: null,
+            scope: 'conversation',
+            project_name: null,
+          },
+          context_usage: null,
+        }),
+      )
+    })
+
+    await waitFor(
+      () => {
+        expect(otherTabSubagentPolls).toBeGreaterThanOrEqual(1)
+      },
+      { timeout: 2_000 },
+    )
+  })
 })

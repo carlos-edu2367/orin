@@ -868,3 +868,109 @@ def test_background_tasks_list_stop_manifest_only_pid_reuse_and_isolation(tmp_pa
                 p.kill()
                 p.wait(timeout=5.0)
         engine.dispose()
+
+
+def test_background_tasks_include_tails_false_skips_log_disk_reads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentos.conversations import subagent_views
+
+    engine, _store, chat_app, ws_root, client = _setup_api(tmp_path)
+    proc = None
+    try:
+        c1 = chat_app.create(
+            user_id="user-1",
+            message="background tasks light poll",
+            provider="openai",
+            model_id="gpt-4o",
+            idempotency_key="idem-bg-tasks-light",
+        )
+        conv1 = c1.conversation_id
+        conv_ws = ws_root / _directory_name(conv1)
+        logs_dir = conv_ws / ".orin" / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+
+        live_log = logs_dir / "live.log"
+        live_log.write_text("line 1\nline 2\nfinal live line\n", encoding="utf-8")
+        done_log = logs_dir / "done.log"
+        done_log.write_text("done line 1\ndone line 2\n", encoding="utf-8")
+
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        proc_created = process_created(proc.pid)
+        assert proc_created is not None
+
+        now_iso = datetime.now(UTC).isoformat()
+        manifest = {
+            str(proc.pid): {
+                "pid": proc.pid,
+                "conversation_id": conv1,
+                "command": "python sleeper",
+                "description": "active watcher job",
+                "log_path": ".orin/logs/live.log",
+                "started_at": now_iso,
+                "created": proc_created,
+            },
+            "888881": {
+                "pid": 888881,
+                "conversation_id": conv1,
+                "command": "python finished",
+                "description": "completed job",
+                "log_path": ".orin/logs/done.log",
+                "status": "completed",
+                "exit_code": 0,
+                "started_at": (datetime.now(UTC) - timedelta(minutes=2)).isoformat(),
+                "finished_at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+                "created": 123456789,
+            },
+        }
+        (logs_dir / "processes.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        # Default (include_tails omitted / True) reads bounded tails from disk normally
+        res_default = client.get(
+            f"/v1/conversations/{conv1}/background-tasks",
+            headers={"Authorization": "Bearer pat-u1"},
+        )
+        assert res_default.status_code == 200, res_default.text
+        default_by_pid = {item["pid"]: item for item in res_default.json()["processes"]}
+        assert default_by_pid[proc.pid]["status"] == "running"
+        assert "final live line" in (default_by_pid[proc.pid]["tail"] or "")
+        assert default_by_pid[888881]["status"] == "exited"
+        assert "done line 2" in (default_by_pid[888881]["tail"] or "")
+
+        # With include_tails=false, log files MUST NOT be read and terminal finished tasks skip OS liveness checks
+        def _fail_read_tail(*_args, **_kwargs):
+            raise AssertionError("_read_bounded_log_tail must not be called when include_tails=false")
+
+        liveness_pids: list[int] = []
+        orig_liveness = subagent_views._task_liveness
+
+        def _spy_liveness(pid: int, info: dict):
+            liveness_pids.append(pid)
+            return orig_liveness(pid, info)
+
+        monkeypatch.setattr(subagent_views, "_read_bounded_log_tail", _fail_read_tail)
+        monkeypatch.setattr(subagent_views, "_task_liveness", _spy_liveness)
+
+        res_light = client.get(
+            f"/v1/conversations/{conv1}/background-tasks?include_tails=false",
+            headers={"Authorization": "Bearer pat-u1"},
+        )
+        assert res_light.status_code == 200, res_light.text
+        light_by_pid = {item["pid"]: item for item in res_light.json()["processes"]}
+        assert light_by_pid[proc.pid]["status"] == "running"
+        assert light_by_pid[proc.pid]["tail"] is None
+        assert light_by_pid[888881]["status"] == "exited"
+        assert light_by_pid[888881]["exit_code"] == 0
+        assert light_by_pid[888881]["tail"] is None
+        assert proc.pid in liveness_pids
+        assert 888881 not in liveness_pids
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5.0)
+        engine.dispose()
