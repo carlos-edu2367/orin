@@ -9,6 +9,9 @@ import tempfile
 
 import pytest
 
+# Taken before any test replaces `shutil.rmtree`: this cleanup runs while the test's patches are still active.
+_remove_tree = shutil.rmtree
+
 _EPHEMERAL_TEST_ENCRYPTION_KEY = secrets.token_urlsafe(32)
 
 
@@ -135,7 +138,7 @@ def _isolated_settings_dirs(
         reset_cached_paths()
         clear_fetch_cache()
         if short_root is not None:
-            shutil.rmtree(short_root, ignore_errors=True)
+            _remove_tree(short_root, ignore_errors=True)
 
 
 _REFUSED_CLAUDE_SPAWNS: list[str] = []
