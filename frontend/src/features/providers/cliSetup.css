@@ -63,6 +63,10 @@
 }
 
 .quick-setup__tab.is-selected {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
   border-color: var(--orin-accent);
   background: var(--orin-accent-bg);
 }
@@ -202,6 +206,10 @@
 }
 
 .quick-setup__provider-chip.is-selected {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
   border-color: var(--orin-accent);
   background: var(--orin-accent-bg);
   color: var(--orin-text-primary);
@@ -677,6 +685,10 @@
 }
 
 .recommended-models__chip.is-selected {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
   border-color: var(--orin-accent);
   background: var(--orin-accent-bg);
 }
