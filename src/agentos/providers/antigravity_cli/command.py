@@ -9,7 +9,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from typing import Any, Mapping, Sequence
@@ -27,7 +26,6 @@ from agentos.providers.antigravity_cli.media_gate import (
     is_allowed_media_path,
 )
 from agentos.providers.cli_adapter import (
-    CliEffortAdjustment,
     CliTurnRequest,
     ToolServerWiring,
     clamp_cli_effort,
@@ -511,6 +509,9 @@ def quiet_antigravity_profile(
         return None
 
 
+_DISABLE_AUTO_UPDATE_ENV = "AGY_CLI_DISABLE_AUTO_UPDATE"
+
+
 def build_isolated_antigravity_env(
     base: Mapping[str, str] | None = None,
     *,
@@ -582,6 +583,10 @@ def build_isolated_antigravity_env(
                 isolated["NO_PROXY"] = "127.0.0.1,localhost,::1"
                 isolated["no_proxy"] = "127.0.0.1,localhost,::1"
 
+    # agy updates itself in the background, and a new version reached Orin before Orin was tested with it. Only the
+    # processes Orin starts are held; the person's own `agy` keeps updating. agy < 1.6.6 only accepts "true".
+    host_env: Mapping[str, str] = os.environ if base is None else base
+    isolated[_DISABLE_AUTO_UPDATE_ENV] = str(host_env.get(_DISABLE_AUTO_UPDATE_ENV) or "true")
     isolated["NO_COLOR"] = "1"
     isolated["TERM"] = "dumb"
     isolated["PYTHONIOENCODING"] = "utf-8"

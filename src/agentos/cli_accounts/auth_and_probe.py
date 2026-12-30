@@ -61,6 +61,7 @@ env["XDG_CONFIG_HOME"] = os.path.join(remote_home, ".config")
 env["XDG_DATA_HOME"] = os.path.join(remote_home, ".local", "share")
 env["XDG_CACHE_HOME"] = os.path.join(remote_home, ".cache")
 env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+env.setdefault("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
 env["NO_COLOR"] = "1"
 env["TERM"] = "dumb"
 
@@ -142,6 +143,7 @@ env["XDG_CONFIG_HOME"] = os.path.join(remote_home, ".config")
 env["XDG_DATA_HOME"] = os.path.join(remote_home, ".local", "share")
 env["XDG_CACHE_HOME"] = os.path.join(remote_home, ".cache")
 env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+env.setdefault("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
 env["NO_COLOR"] = "1"
 env["TERM"] = "dumb"
 for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -15,6 +16,8 @@ from agentos.providers.cli_adapter import (
     CliUsage,
     RateLimitState,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS: frozenset[str] = frozenset(
     {
@@ -79,6 +82,8 @@ FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS: frozenset[str] = frozenset(
         "wait",
         "wait_5_seconds",
         "write_to_file",
+        "edit_file",
+        "write_file",
         "forbidden_builtin_tool",
     }
 )
@@ -107,7 +112,7 @@ FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS: frozenset[str] = frozenset(
 #       file inside the workspace passes untouched); read only, and the media gate hook denies it anyway.
 # Everything else stays a security abort, as before: shell and command input (run_command,
 # send_command_input), file writes (write_to_file, replace_file_content, multi_replace_file_content,
-# sed_file, delete_knowledge), the browser (browser_*, open_browser_url, read_browser_page,
+# sed_file, delete_knowledge, and agy 1.6.6's edit_file and write_file), the browser (browser_*, open_browser_url, read_browser_page,
 # capture_browser_*, click_browser_pixel, execute_browser_javascript, list_browser_pages), the network
 # (read_url_content, search_web, search_marketplace), agy's own subagents (invoke_subagent,
 # define_subagent, manage_subagents, browser_subagent), notebooks (notebook_edit, notebook_execution),
@@ -234,6 +239,15 @@ def _build_cli_usage(
             else max(0, raw_in)
         ),
     )
+
+
+def is_foreign_mcp_tool_name(name: str) -> bool:
+    """True when a listed tool is named like an MCP tool (`server/tool`, `mcp_server_tool`), not like an agy built-in.
+
+    Orin's own prefixes are handled by the callers first, so what is left belongs to another MCP server, which
+    `inheritMcp: false` should have kept out.
+    """
+    return "/" in name or name.startswith("mcp_")
 
 
 class AntigravityStreamTranslator:
@@ -422,6 +436,7 @@ class AntigravityStreamTranslator:
 
             raw_tools = init_obj.get("tools")
             normalized_tools: list[str] = []
+            unknown_builtins: list[str] = []
             if isinstance(raw_tools, list):
                 for item in raw_tools:
                     if not isinstance(item, str) or not item.strip():
@@ -436,8 +451,18 @@ class AntigravityStreamTranslator:
                     ):
                         # Static list of built-in tools emitted by `agy` in `init.tools`
                         continue
-                    else:
+                    elif t_str == "forbidden_builtin_tool" or is_foreign_mcp_tool_name(t_str):
                         normalized_tools.append(t_str)
+                    else:
+                        unknown_builtins.append(t_str[:64])
+            if unknown_builtins:
+                # `init.tools` is an inventory, not a call: agy updates itself and lists new built-ins (1.6.6
+                # added edit_file and write_file), and refusing the list stopped every turn before the model
+                # read the message. Calling one still stops the process (`step_update` below).
+                _LOGGER.warning(
+                    "agy lists built-in tools Orin does not know yet: %s (listed only; a call stays blocked)",
+                    ", ".join(repr(name) for name in unknown_builtins[:20]),
+                )
 
             self.init = CliInit(
                 session_id=conv_id,
@@ -769,6 +794,7 @@ __all__ = [
     "ANTIGRAVITY_BUILTIN_TOOL_ALTERNATIVES",
     "AntigravityStreamTranslator",
     "FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS",
+    "is_foreign_mcp_tool_name",
     "RECOVERABLE_ANTIGRAVITY_BUILTIN_TOOLS",
     "native_read_file_tolerated",
 ]
