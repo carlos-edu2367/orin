@@ -26,6 +26,8 @@
     "personalReadyTitle": "Your AI provider is connected",
     "personalReadyDescription": "Everything is configured and ready for your first conversation.",
     "instantContinue": "Continue to your Pulse",
+    "changeConnection": "Choose or connect another AI",
+    "activeConnectionsTitle": "Active connections",
     "providerPickerTitle": "Connect a provider",
     "providerPickerSubtitle": "Paste an API key to unlock chat, voice, and proactive help.",
     "apiKeyLabel": "API key",

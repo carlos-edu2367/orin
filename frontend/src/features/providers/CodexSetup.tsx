@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { readBrowserSessionBootstrap, type BrowserSessionBootstrap } from '../../api/browserSession'
-import { getCodexCliStatus, type CodexCliStatus } from '../../api/providers'
+import {
+  cancelCliSetupLogin,
+  getCodexCliStatus,
+  installCliProvider,
+  pollCliSetupLogin,
+  startCliSetupLogin,
+  type CodexCliStatus,
+} from '../../api/providers'
 import type { ProviderActionState } from './useProviderState'
+import './cliSetup.css'
 
 export type CodexSetupProps = {
   client?: ApiClient
@@ -20,6 +28,18 @@ const DEFAULT_ACTION: ProviderActionState = {
   pending: false,
   error: null,
   kind: null,
+}
+
+const POLL_INTERVAL_MS = 2000
+
+function safeOpenUrl(url: string): void {
+  try {
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
+  } catch {
+    // Fallback link is rendered inline
+  }
 }
 
 export function CodexSetup({
@@ -49,7 +69,28 @@ export function CodexSetup({
   const [status, setStatus] = useState<CodexCliStatus | null>(initialStatus ?? null)
   const [checking, setChecking] = useState<boolean>(initialStatus === undefined)
   const [checkError, setCheckError] = useState<string | null>(null)
+  const [guidedPhase, setGuidedPhase] = useState<'idle' | 'installing' | 'starting_login' | 'waiting_browser'>('idle')
+  const [loginSessionId, setLoginSessionId] = useState<string | null>(null)
+  const [loginAuthUrl, setLoginAuthUrl] = useState<string | null>(null)
+  const [guidedError, setGuidedError] = useState<string | null>(null)
   const activeAbortRef = useRef<AbortController | null>(null)
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mountedRef = useRef(true)
+
+  const clearPoll = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearPoll()
+    }
+  }, [clearPoll])
 
   const checkStatus = useCallback(async () => {
     activeAbortRef.current?.abort()
@@ -105,11 +146,145 @@ export function CodexSetup({
     }
   }, [client, initialStatus])
 
+  const schedulePoll = useCallback(
+    (sessionId: string) => {
+      clearPoll()
+      const runTick = () => {
+        pollTimerRef.current = setTimeout(() => {
+          void (async () => {
+            try {
+              const res = await pollCliSetupLogin(client, 'openai-codex', sessionId)
+              if (!mountedRef.current) return
+              setStatus({
+                installed: res.status.installed,
+                version: res.status.version,
+                supported: res.status.supported,
+                authenticated: res.status.authenticated,
+                email: res.status.email,
+                login_command: res.status.login_command,
+              })
+              if (res.state === 'completed' || res.authenticated) {
+                setGuidedPhase('idle')
+                setLoginSessionId(null)
+                setLoginAuthUrl(null)
+                setGuidedError(null)
+                return
+              }
+              if (res.state === 'failed' || res.state === 'expired' || res.state === 'cancelled') {
+                setGuidedPhase('idle')
+                setLoginSessionId(null)
+                if (res.state !== 'cancelled') {
+                  setGuidedError('Não foi possível concluir o login agora. Tente novamente.')
+                }
+                return
+              }
+              if (res.auth_url) setLoginAuthUrl(res.auth_url)
+              runTick()
+            } catch {
+              if (!mountedRef.current) return
+              setGuidedPhase('idle')
+              setLoginSessionId(null)
+              setGuidedError('Não foi possível verificar o login no momento.')
+            }
+          })()
+        }, POLL_INTERVAL_MS)
+      }
+      runTick()
+    },
+    [clearPoll, client],
+  )
+
+  const handleGuidedLogin = useCallback(async () => {
+    clearPoll()
+    setGuidedPhase('starting_login')
+    setGuidedError(null)
+    try {
+      const res = await startCliSetupLogin(client, 'openai-codex')
+      if (!mountedRef.current) return
+      setStatus({
+        installed: res.status.installed,
+        version: res.status.version,
+        supported: res.status.supported,
+        authenticated: res.status.authenticated,
+        email: res.status.email,
+        login_command: res.status.login_command,
+      })
+      if (res.auth_url) {
+        setLoginAuthUrl(res.auth_url)
+        safeOpenUrl(res.auth_url)
+      }
+      if (res.state === 'completed' || res.authenticated || res.status.authenticated) {
+        setGuidedPhase('idle')
+        return
+      }
+      setLoginSessionId(res.session_id)
+      setGuidedPhase('waiting_browser')
+      if (res.session_id) {
+        schedulePoll(res.session_id)
+      }
+    } catch {
+      if (!mountedRef.current) return
+      setGuidedPhase('idle')
+      setGuidedError('Não foi possível iniciar o login guiado. Você pode tentar novamente ou usar o comando no terminal.')
+    }
+  }, [clearPoll, client, schedulePoll])
+
+  const handleGuidedInstall = useCallback(async () => {
+    setGuidedPhase('installing')
+    setGuidedError(null)
+    try {
+      const res = await installCliProvider(client, 'openai-codex')
+      if (!mountedRef.current) return
+      setStatus({
+        installed: res.status.installed,
+        version: res.status.version,
+        supported: res.status.supported,
+        authenticated: res.status.authenticated,
+        email: res.status.email,
+        login_command: res.status.login_command,
+      })
+      if (res.ok && (res.detected_after || res.already_installed || res.status.installed)) {
+        if (res.status.authenticated && res.status.supported) {
+          setGuidedPhase('idle')
+        } else {
+          await handleGuidedLogin()
+        }
+        return
+      }
+      setGuidedPhase('idle')
+      setGuidedError(
+        res.error_code === 'npm_not_found'
+          ? 'Instale o Node.js neste computador para habilitar a instalação automática.'
+          : 'Não foi possível instalar automaticamente agora. Tente novamente ou use o comando manual.',
+      )
+    } catch {
+      if (!mountedRef.current) return
+      setGuidedPhase('idle')
+      setGuidedError('Não foi possível instalar automaticamente agora.')
+    }
+  }, [client, handleGuidedLogin])
+
+  const handleCancelGuidedLogin = useCallback(async () => {
+    clearPoll()
+    const currentId = loginSessionId
+    setGuidedPhase('idle')
+    setLoginSessionId(null)
+    setLoginAuthUrl(null)
+    if (currentId) {
+      try {
+        await cancelCliSetupLogin(client, 'openai-codex', currentId)
+      } catch {
+        // Ignore cancel errors
+      }
+    }
+  }, [clearPoll, client, loginSessionId])
+
   const unavailable = bootstrap.status === 'missing_csrf'
   const isReady = Boolean(
     status && status.installed && status.supported && status.authenticated,
   )
   const isSaving = action.pending && action.kind === 'configure'
+  const guidedBusy = guidedPhase === 'installing' || guidedPhase === 'starting_login'
 
   function handleEnabledChange(value: boolean) {
     if (providedEnabled === undefined) {
@@ -166,12 +341,29 @@ export function CodexSetup({
             </div>
           )}
 
+          {guidedError && (
+            <div className="provider-panel__error" role="alert">
+              <strong>{guidedError}</strong>
+            </div>
+          )}
+
           {status && !status.installed && (
             <div className="codex-setup__notice" role="status">
               <strong>Instale o Codex CLI</strong>
               <p>
-                Execute <code>npm install -g @openai/codex</code> (ou use o aplicativo do Codex) na versão mínima &gt;= 0.167.0.
+                Clique em instalar abaixo ou execute <code>npm install -g @openai/codex</code> (versão mínima &gt;= 0.167.0).
               </p>
+              <div className="quick-setup__actions">
+                <button
+                  type="button"
+                  className="button button--primary"
+                  data-testid="codex-guided-install-btn"
+                  disabled={guidedBusy || unavailable}
+                  onClick={() => void handleGuidedInstall()}
+                >
+                  {guidedPhase === 'installing' ? 'Instalando…' : 'Instalar e conectar'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -181,21 +373,68 @@ export function CodexSetup({
               <p>
                 É necessário atualizar o Codex CLI para a versão &gt;= 0.167.0 (ex.: <code>npm update -g @openai/codex</code>) para usar o isolamento seguro do Orin.
               </p>
+              <div className="quick-setup__actions">
+                <button
+                  type="button"
+                  className="button button--primary"
+                  data-testid="codex-guided-install-btn"
+                  disabled={guidedBusy || unavailable}
+                  onClick={() => void handleGuidedInstall()}
+                >
+                  {guidedPhase === 'installing' ? 'Atualizando…' : 'Instalar e conectar'}
+                </button>
+              </div>
             </div>
           )}
 
-          {status && status.installed && !status.authenticated && (
+          {status && status.installed && status.supported && !status.authenticated && (
             <div className="codex-setup__notice" role="status">
               <strong>Autenticação pendente no Codex CLI</strong>
               <p>
-                Execute <code>{status.login_command || 'codex login'}</code> no seu terminal para entrar com sua conta ChatGPT e clique em &ldquo;Verificar novamente&rdquo;.
+                Clique em entrar abaixo ou execute <code>{status.login_command || 'codex login'}</code> no terminal e clique em &ldquo;Verificar novamente&rdquo;.
               </p>
+              <div className="quick-setup__actions">
+                <button
+                  type="button"
+                  className="button button--primary"
+                  data-testid="codex-guided-login-btn"
+                  disabled={guidedBusy || guidedPhase === 'waiting_browser' || unavailable}
+                  onClick={() => void handleGuidedLogin()}
+                >
+                  {guidedPhase === 'starting_login' ? 'Abrindo login…' : 'Entrar na minha conta'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {guidedPhase === 'waiting_browser' && (
+            <div className="cli-setup-card__progress" role="status">
+              <span className="cli-setup-card__spinner" aria-hidden="true" />
+              <span>Aguardando você concluir o login no navegador…</span>
+              {loginAuthUrl && (
+                <a
+                  className="quick-setup__ext-link"
+                  href={loginAuthUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Abrir página de login
+                </a>
+              )}
+              <button
+                type="button"
+                className="cli-setup-card__subtle-btn"
+                onClick={() => void handleCancelGuidedLogin()}
+              >
+                Cancelar
+              </button>
             </div>
           )}
 
           {isReady && status && (
             <div className="omniroute-step__success" role="status">
-              Codex CLI <code>v{status.version}</code> detectado e autenticado.
+              Codex CLI <code>v{status.version}</code> detectado e autenticado
+              {status.email ? ` (${status.email})` : ''}.
             </div>
           )}
         </div>

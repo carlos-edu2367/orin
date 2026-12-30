@@ -155,6 +155,8 @@
     "sharedPoolDescription": "Acesso pronto à IA gerenciado pelo seu servidor Orin.",
     "sharedPoolBadge": "Ativo",
     "sharedPoolRemaining": "{{percent}}% da sua cota diária de uso justo restante",
+    "providersSectionEyebrow": "PROVEDORES E CONEXÕES",
+    "providersSectionTitle": "Provedores e modelos",
     "providersTitle": "Provedores de IA conectados",
     "providersDescription": "Adicione suas próprias chaves para faturamento direto e catálogos personalizados.",
     "connectProvider": "Conectar",
@@ -171,7 +173,165 @@
     "webSearchTitle": "Busca na web",
     "webSearchDescription": "Permite que o Orin consulte informações atualizadas na internet quando necessário.",
     "advancedAiTitle": "Controles avançados de provedor",
-    "advancedAiDescription": "Rotação de chaves, modelos customizados e limites de tokens."
+    "advancedAiDescription": "Rotação de chaves, modelos customizados e limites de tokens.",
+    "status": {
+      "title": "O que já está funcionando",
+      "readySubtitle": "Suas conexões prontas para conversar agora mesmo.",
+      "emptyTitle": "Falta escolher como o Orin vai se conectar",
+      "emptySubtitle": "Escolha abaixo se prefere usar uma assinatura existente, uma chave de API ou modelos grátis no seu computador.",
+      "workingLabel": "Funcionando",
+      "needsSetupLabel": "Falta configurar",
+      "testActiveButton": "Testar conexão",
+      "testingActive": "Testando conexões...",
+      "testAllOk": "Conexão ativa verificada e pronta para uso.",
+      "testNeedsAction": "Encontramos um ponto de atenção: {{detail}}",
+      "sharedPoolChip": "Pool compartilhado",
+      "defaultActiveBadge": "Em uso como padrão"
+    },
+    "quickSetup": {
+      "title": "Configuração rápida por objetivo",
+      "subtitle": "Escolha o caminho que faz mais sentido para você.",
+      "tabsAriaLabel": "Caminhos de configuração de IA",
+      "paths": {
+        "subscription": {
+          "badge": "Recomendado",
+          "title": "Já tenho uma assinatura",
+          "subtitle": "Use Claude, ChatGPT ou Google que você já paga, sem cobrar chave à parte."
+        },
+        "api": {
+          "title": "Tenho uma chave de API",
+          "subtitle": "Pague apenas pelo que usar. Com OpenRouter, uma chave libera dezenas de modelos."
+        },
+        "local": {
+          "badge": "Grátis",
+          "title": "Quero usar grátis no meu PC",
+          "subtitle": "Rode modelos direto no seu computador com Ollama, sem mensalidade."
+        }
+      },
+      "api": {
+        "step1": "1. Gere sua chave na página oficial",
+        "step2": "2. Cole abaixo e clique em Conectar e testar",
+        "openKeyPage": "Abrir página de chaves",
+        "connectAndTest": "Conectar e testar",
+        "connecting": "Conectando e testando...",
+        "connectedSuccess": "{{provider}} conectado e pronto para usar.",
+        "recommendedBadge": "Recomendado"
+      },
+      "local": {
+        "hardwareNote": "Funciona melhor em computadores com 8 GB ou mais de RAM. Se você tiver placa de vídeo, as respostas ficam bem mais rápidas.",
+        "ollamaTitle": "Ollama no seu computador",
+        "ollamaSubtitle": "Privado, sem mensalidade e funcionando offline.",
+        "ollamaTestButton": "Testar e conectar Ollama",
+        "ollamaTesting": "Procurando Ollama neste computador...",
+        "ollamaConnected": "Ollama conectado e pronto ({{count}} modelos encontrados).",
+        "ollamaConnectedSimple": "Ollama conectado e pronto para uso.",
+        "ollamaNotFound": "Não encontramos o Ollama aberto neste computador. Baixe o Ollama, abra o aplicativo e clique em testar novamente.",
+        "ollamaDownloadLink": "Baixar Ollama",
+        "otherLocalToggle": "Outras opções locais (avançado)"
+      }
+    },
+    "cliSetup": {
+      "checkAgain": "Verificar novamente",
+      "checking": "Verificando...",
+      "providers": {
+        "claude": {
+          "name": "Claude",
+          "description": "Usa sua assinatura Claude Pro ou Max, sem cobrar chave à parte."
+        },
+        "codex": {
+          "name": "ChatGPT / Codex",
+          "description": "Usa sua assinatura ChatGPT Plus ou Pro direto no Orin."
+        },
+        "antigravity": {
+          "name": "Google Antigravity",
+          "description": "Usa sua conta Google Antigravity."
+        }
+      },
+      "badges": {
+        "notInstalled": "Não instalado",
+        "needsUpdate": "Precisa atualizar",
+        "needsLogin": "Falta entrar na conta",
+        "ready": "Pronto para usar",
+        "defaultInUse": "Em uso como padrão"
+      },
+      "actions": {
+        "installAndConnect": "Instalar e conectar",
+        "downloadAndConnect": "Baixar e conectar",
+        "signIn": "Entrar na minha conta",
+        "useAsDefault": "Usar como padrão",
+        "testConnection": "Testar conexão",
+        "testingConnection": "Testando...",
+        "reconnect": "Reconectar",
+        "cancel": "Cancelar",
+        "retry": "Tentar novamente",
+        "openLoginPage": "Abrir página de login",
+        "confirmCode": "Confirmar código",
+        "confirmingCode": "Confirmando...",
+        "alreadyInstalledCheck": "Já instalei, verificar agora",
+        "activateAndUse": "Ativar e usar",
+        "activating": "Ativando...",
+        "downloadNode": "Baixar Node.js",
+        "officialGuide": "Ver guia oficial",
+        "manualCommandToggle": "Ver comando manual"
+      },
+      "steps": {
+        "installingStep": "Etapa 1 de 2: Instalando a ferramenta oficial...",
+        "openingLoginStep": "Etapa 2 de 2: Abrindo o login da sua conta...",
+        "waitingBrowser": "Aguardando você concluir o login no navegador...",
+        "pasteCodeLabel": "Cole o código exibido no navegador",
+        "pasteCodePlaceholder": "Cole o código ou link de retorno aqui",
+        "manualDownloadGuide": "1. Baixe e instale o Antigravity no link aberto. 2. Clique em Verificar agora abaixo.",
+        "antigravityTermsAck": "Entendo que usar o Google Antigravity fora do aplicativo oficial pode restringir minha conta segundo os Termos de Uso da Google."
+      },
+      "feedback": {
+        "npmNotFound": "Para instalar automaticamente, você precisa do Node.js instalado neste computador.",
+        "installFailed": "Não conseguimos instalar automaticamente agora. Você pode tentar novamente ou seguir o guia oficial.",
+        "loginFailed": "Não foi possível concluir a entrada na conta. Tente novamente.",
+        "loginExpired": "O tempo para entrar expirou. Clique em Entrar novamente para abrir um novo link.",
+        "codeRequired": "Cole o código exibido no navegador para concluir.",
+        "connectedAccount": "Conta conectada: {{email}}",
+        "testReady": "Conexão funcionando normalmente e pronta para conversar.",
+        "testNotInstalled": "A ferramenta oficial ainda não está instalada neste computador.",
+        "testUnsupported": "A versão instalada é antiga e precisa ser atualizada.",
+        "testNotAuthenticated": "A ferramenta está instalada, mas falta entrar na sua conta.",
+        "testError": "Não conseguimos confirmar a conexão agora. Tente novamente em instantes.",
+        "activatedSuccess": "Ativado e pronto para usar nas suas conversas."
+      }
+    },
+    "recommendations": {
+      "sectionTitle": "Sugestões rápidas para este provedor",
+      "badges": {
+        "smartest": "Mais inteligente",
+        "fast": "Rápido para o dia a dia",
+        "free": "Grátis",
+        "auto": "Automático"
+      },
+      "summaries": {
+        "claudeSmartest": "Excelente para textos longos, raciocínio profundo e projetos complexos.",
+        "claudeFast": "Ágil e equilibrado para perguntas rápidas e tarefas diárias.",
+        "codexSmartest": "Ótimo equilíbrio para programação, análise e raciocínio passo a passo.",
+        "codexFast": "Respostas mais rápidas para o dia a dia com sua assinatura.",
+        "agySmartest": "Alta capacidade de raciocínio usando sua conta Google Antigravity.",
+        "agyFast": "Rápido e fluido para tarefas variadas na sua conta Antigravity.",
+        "openrouterAuto": "Escolhe automaticamente o melhor modelo disponível para cada pergunta.",
+        "openrouterSmartest": "Ótimo para textos elaborados e tarefas exigentes via OpenRouter.",
+        "openaiSmartest": "Modelo principal da OpenAI para raciocínio e tarefas completas.",
+        "openaiFast": "Leve e econômico para conversas rápidas no dia a dia.",
+        "ollamaLocal": "Roda direto no seu PC com privacidade total e sem custo por uso.",
+        "nvidiaFast": "Respostas rápidas com modelos abertos de alto desempenho."
+      }
+    },
+    "catalog": {
+      "allProvidersTitle": "Todos os provedores e configurações detalhadas",
+      "allProvidersHint": "Gerencie chaves extras, URLs personalizadas e catálogos de cada provedor."
+    },
+    "errors": {
+      "invalidKey": "Essa chave não foi aceita. Confira se copiou tudo certinho e tente novamente.",
+      "rateLimited": "Muitas tentativas em sequência. Aguarde alguns segundos e tente novamente.",
+      "unreachable": "Não conseguimos falar com o serviço agora. Verifique sua internet ou se o aplicativo local está aberto.",
+      "serverUnavailable": "O provedor está temporariamente instável. Tente novamente em instantes.",
+      "generic": "Não foi possível concluir agora. Tente novamente."
+    }
   },
   "channelsMobile": {
     "mobileTitle": "Orin Mobile e dispositivos",

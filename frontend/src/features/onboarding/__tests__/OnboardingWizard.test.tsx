@@ -334,8 +334,16 @@ describe('OnboardingWizard (WS3.5 — 3-step Zero-Config Liquid Glass)', () => {
     expect(within(readyCard).getByText(/Orin Auto/i)).toBeInTheDocument()
 
     await user.click(screen.getByTestId('onboarding-change-connection'))
+    expect(screen.getByTestId('setup-intent-tabs')).toBeInTheDocument()
+    expect(screen.getByTestId('setup-intent-subscription')).toBeInTheDocument()
+    expect(screen.getByTestId('setup-intent-api')).toBeInTheDocument()
+    expect(screen.getByTestId('setup-intent-local')).toBeInTheDocument()
+    expect(screen.getByTestId('subscription-cli-cards')).toBeInTheDocument()
+
+    await user.click(screen.getByTestId('setup-intent-api'))
     expect(screen.getByTestId('onboarding-api-key-card')).toBeInTheDocument()
-    expect(screen.getByTestId('onboarding-cli-card')).toBeInTheDocument()
+
+    await user.click(screen.getByTestId('setup-intent-local'))
     expect(screen.getByTestId('onboarding-advanced-providers')).toBeInTheDocument()
     unmount()
 
@@ -354,7 +362,7 @@ describe('OnboardingWizard (WS3.5 — 3-step Zero-Config Liquid Glass)', () => {
     expect(screen.getByTestId('onboarding-cli-summary')).toHaveTextContent(/Claude CLI/i)
   })
 
-  it('connects cloud API keys (openrouter/openai/anthropic/nvidia), guards against key leakage, and tests Ollama in advanced accordion', async () => {
+  it('connects cloud API keys (openrouter/openai/anthropic/nvidia), guards against key leakage, and tests Ollama in local path', async () => {
     const user = userEvent.setup()
     const { client } = createWizardClientStub()
     const configureSpy = vi.spyOn(providersApi, 'configureProvider')
@@ -368,8 +376,15 @@ describe('OnboardingWizard (WS3.5 — 3-step Zero-Config Liquid Glass)', () => {
       </I18nProvider>,
     )
 
-    // Verify all 4 real cloud providers and no invalid "gemini" provider
-    expect(await screen.findByTestId('onboarding-provider-openrouter')).toBeInTheDocument()
+    // Default intent tab is subscription showing the 3 CLI cards
+    expect(await screen.findByTestId('setup-intent-tabs')).toBeInTheDocument()
+    expect(screen.getByTestId('onboarding-cli-claude-cli')).toBeInTheDocument()
+    expect(screen.getByTestId('onboarding-cli-openai-codex')).toBeInTheDocument()
+    expect(screen.getByTestId('onboarding-cli-google-antigravity')).toBeInTheDocument()
+
+    // Switch to API key path and verify all 4 real cloud providers and no invalid "gemini" provider
+    await user.click(screen.getByTestId('setup-intent-api'))
+    expect(screen.getByTestId('onboarding-provider-openrouter')).toBeInTheDocument()
     expect(screen.getByTestId('onboarding-provider-openai')).toBeInTheDocument()
     expect(screen.getByTestId('onboarding-provider-anthropic')).toBeInTheDocument()
     expect(screen.getByTestId('onboarding-provider-nvidia')).toBeInTheDocument()
@@ -390,13 +405,6 @@ describe('OnboardingWizard (WS3.5 — 3-step Zero-Config Liquid Glass)', () => {
     expect(keyInput).toHaveAttribute('type', 'text')
     expect(toggleKeyBtn).toHaveAttribute('aria-label', 'Hide API key')
 
-    // CLI card shows non-authenticated guidance when no CLI is authenticated
-    const cliCard = screen.getByTestId('onboarding-cli-card')
-    expect(within(cliCard).getByRole('heading', { name: 'Use an existing AI account' })).toBeInTheDocument()
-    expect(
-      within(cliCard).getByText('Connect Claude, Codex, or Antigravity if signed in on this device.'),
-    ).toBeInTheDocument()
-
     await user.type(keyInput, 'sk-valid-test-key')
     await user.click(screen.getByTestId('onboarding-connect-provider'))
 
@@ -406,13 +414,9 @@ describe('OnboardingWizard (WS3.5 — 3-step Zero-Config Liquid Glass)', () => {
     })
     expect(await screen.findByTestId('onboarding-connection-verified')).toBeInTheDocument()
 
-    // Expand Local & Advanced Providers accordion and test + persist Ollama
-    await user.click(screen.getByTestId('onboarding-advanced-toggle'))
-    expect(screen.getByTestId('onboarding-provider-ollama')).toBeInTheDocument()
-    expect(screen.getByTestId('onboarding-provider-omniroute')).toBeInTheDocument()
-    expect(screen.getByTestId('onboarding-provider-opencode')).toBeInTheDocument()
-
-    await user.click(screen.getByTestId('onboarding-test-advanced'))
+    // Switch to Free on PC (local) path and test + persist Ollama in 1 click, plus collapsible OmniRoute/OpenCode
+    await user.click(screen.getByTestId('setup-intent-local'))
+    await user.click(screen.getByTestId('quick-setup-test-ollama'))
     expect(ollamaSpy).toHaveBeenCalledWith(client, {
       apiKey: '',
       baseUrl: 'http://localhost:11434',
@@ -424,6 +428,10 @@ describe('OnboardingWizard (WS3.5 — 3-step Zero-Config Liquid Glass)', () => {
     })
     expect(await screen.findByTestId('onboarding-connection-verified')).toBeInTheDocument()
 
+    await user.click(screen.getByTestId('onboarding-advanced-toggle'))
+    expect(screen.getByTestId('onboarding-provider-omniroute')).toBeInTheDocument()
+    expect(screen.getByTestId('onboarding-provider-opencode')).toBeInTheDocument()
+
     // Failure path never leaks the secret key into alert text or localStorage
     const secretKey = 'sk-or-super-secret-never-leak-999'
     const failingStub = createWizardClientStub({ failConfigure: true, configureStatus: 401 })
@@ -434,6 +442,8 @@ describe('OnboardingWizard (WS3.5 — 3-step Zero-Config Liquid Glass)', () => {
         </MemoryRouter>
       </I18nProvider>,
     )
+    const apiTabs = screen.getAllByTestId('setup-intent-api')
+    await user.click(apiTabs[apiTabs.length - 1])
     const allKeyInputs = screen.getAllByTestId('onboarding-api-key-input')
     const failInput = allKeyInputs[allKeyInputs.length - 1]
     const allConnectBtns = screen.getAllByTestId('onboarding-connect-provider')

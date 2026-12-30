@@ -193,6 +193,70 @@ def _codex_package_dirs_from_aliases(alias_root: Path) -> list[Path]:
     return package_dirs
 
 
+def _upgrade_npm_codex_wrapper(found_path: Path) -> Path:
+    """Prefer the native PE `codex.exe` beside an npm wrapper (`.cmd`/`.bat`/`.ps1`)."""
+    if found_path.suffix.lower() in {".cmd", ".bat", ".ps1"}:
+        for pkg_name, target_triple in (
+            ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+            ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+        ):
+            npm_vendor_exe = (
+                found_path.parent
+                / "node_modules"
+                / "@openai"
+                / "codex"
+                / "node_modules"
+                / "@openai"
+                / pkg_name
+                / "vendor"
+                / target_triple
+                / "bin"
+                / "codex.exe"
+            )
+            if npm_vendor_exe.is_file():
+                return npm_vendor_exe
+        direct_exe = found_path.with_suffix(".exe")
+        if direct_exe.is_file():
+            return direct_exe
+    return found_path
+
+
+def _resolve_codex_in_appdata_npm(source_env: Mapping[str, str]) -> str | None:
+    """Look up `codex` installed via `npm install -g @openai/codex` under `%APPDATA%\\npm`."""
+    appdata = ""
+    for key, val in source_env.items():
+        if str(key).upper() == "APPDATA" and val:
+            appdata = str(val).strip()
+            break
+    if not appdata:
+        return None
+    npm_dir = Path(appdata) / "npm"
+    for pkg_name, target_triple in (
+        ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+    ):
+        vendor_exe = (
+            npm_dir
+            / "node_modules"
+            / "@openai"
+            / "codex"
+            / "node_modules"
+            / "@openai"
+            / pkg_name
+            / "vendor"
+            / target_triple
+            / "bin"
+            / "codex.exe"
+        )
+        if vendor_exe.is_file():
+            return str(vendor_exe)
+    for name in ("codex.exe", "codex.cmd", "codex.ps1", "codex"):
+        candidate = npm_dir / name
+        if candidate.is_file():
+            return str(_upgrade_npm_codex_wrapper(candidate))
+    return None
+
+
 def resolve_codex_binary(
     env: Mapping[str, str] | None = None,
     *,
@@ -202,7 +266,9 @@ def resolve_codex_binary(
 
     1. Checks `PATH` first via `shutil.which("codex", ...)`, upgrading `.cmd`/`.bat`/`.ps1`
        wrappers to their sibling native PE (`codex.exe`) when present.
-    2. Falls back to `WindowsApps\\OpenAI.Codex_*\\app\\resources\\codex.exe`, picking
+    2. Checks `%APPDATA%\\npm` (where `npm install -g @openai/codex` installs shims/binaries
+       even when the backend's inherited `PATH` does not yet include `%APPDATA%\\npm`).
+    3. Falls back to `WindowsApps\\OpenAI.Codex_*\\app\\resources\\codex.exe`, picking
        the highest version dynamically.
     """
     source_env: Mapping[str, str] = os.environ if env is None else env
@@ -212,27 +278,11 @@ def resolve_codex_binary(
 
     found = shutil.which("codex", path=path_arg)
     if found:
-        found_path = Path(found)
-        if found_path.suffix.lower() in {".cmd", ".bat", ".ps1"}:
-            npm_vendor_exe = (
-                found_path.parent
-                / "node_modules"
-                / "@openai"
-                / "codex"
-                / "node_modules"
-                / "@openai"
-                / "codex-win32-x64"
-                / "vendor"
-                / "x86_64-pc-windows-msvc"
-                / "bin"
-                / "codex.exe"
-            )
-            if npm_vendor_exe.is_file():
-                return str(npm_vendor_exe)
-            direct_exe = found_path.with_suffix(".exe")
-            if direct_exe.is_file():
-                return str(direct_exe)
-        return str(found_path)
+        return str(_upgrade_npm_codex_wrapper(Path(found)))
+
+    appdata_npm_found = _resolve_codex_in_appdata_npm(source_env)
+    if appdata_npm_found:
+        return appdata_npm_found
 
     candidate_roots: list[Path] = []
     if windows_apps_dirs is not None:

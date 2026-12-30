@@ -300,6 +300,15 @@ INSTANCE = {
     *{("GET", f"/v1/providers/{cli}/status") for cli in ("openai-codex", "codex-cli", "google-antigravity", "antigravity-cli", "claude-cli")},
     # Updating the Claude Code CLI changes this machine's binary, not a profile's data.
     ("POST", "/v1/providers/claude-cli/update"),
+    # Unified CLI setup (install, passive status/test and guided login) operates on host CLIs.
+    ("GET", "/v1/cli-setup/status"),
+    ("GET", "/v1/cli-setup/{provider}/status"),
+    ("POST", "/v1/cli-setup/{provider}/install"),
+    ("POST", "/v1/cli-setup/{provider}/test"),
+    ("POST", "/v1/cli-setup/{provider}/login/start"),
+    ("GET", "/v1/cli-setup/{provider}/login/{session_id}"),
+    ("POST", "/v1/cli-setup/{provider}/login/{session_id}/complete"),
+    ("POST", "/v1/cli-setup/{provider}/login/{session_id}/cancel"),
     # Bound to a single-use state value created by the profile that started the sign-in.
     ("GET", "/v1/mcp/oauth/callback"),
     # W7: host settings files (local profile only; a shared server answers 404 to every one of them).

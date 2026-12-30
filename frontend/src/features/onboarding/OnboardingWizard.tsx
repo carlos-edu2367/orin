@@ -4,14 +4,11 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { saveUserPreferences, type ExperienceMode } from '../../api/auth'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { updateFriendPersona } from '../../api/conversations'
-import { ApiError } from '../../api/errors'
 import {
-  configureProvider,
-  getAntigravityCliStatus,
-  getClaudeCliStatus,
-  getCodexCliStatus,
+  getAllCliSetupStatus,
   getOnboardingStatus,
-  testOllamaConnection,
+  type CliSetupProviderId,
+  type CliSetupStatus,
   type OnboardingStatus,
   type ProviderName,
 } from '../../api/providers'
@@ -19,7 +16,7 @@ import { createPulseObjective, listPulses, updatePulse } from '../../api/pulses'
 import { useTheme } from '../../app/ThemeContext'
 import { useUserPreferences } from '../../app/UserPreferencesContext'
 import { Brand } from '../../components/Brand'
-import { useProtectedSurface } from '../../components/ProtectedSurface'
+import { QuickModelSetup } from '../providers/QuickModelSetup'
 import {
   DEFAULT_MASCOT_PRESET,
   DEFAULT_ORB_PRESET,
@@ -56,78 +53,13 @@ export const ONBOARDING_COMPLETED_KEY = 'orin.onboarding.completed'
 export const ONBOARDING_FRIEND_NAME_KEY = 'orin.friend.name'
 export const ONBOARDING_FRIEND_TONE_KEY = 'orin.friend.tone'
 
-type CloudProviderId = 'openrouter' | 'openai' | 'anthropic' | 'nvidia'
-type AdvancedProviderId = 'ollama' | 'omniroute' | 'opencode'
-type CliProviderId = 'claude-cli' | 'openai-codex' | 'google-antigravity'
 type GoalId = 'organize' | 'research' | 'business' | 'create' | 'code'
 
 const CUSTOM_LANGUAGE_SENTINEL = '__custom__'
 const VOICE_PREVIEW_DURATION_MS = 1800
 
-const CLOUD_PROVIDERS: ReadonlyArray<{
-  value: CloudProviderId
-  label: string
-  descriptionKey: TranslationKey
-  keyUrl: string
-}> = [
-  {
-    value: 'openrouter',
-    label: 'OpenRouter',
-    descriptionKey: 'onboarding.step2.providers.openrouter',
-    keyUrl: 'https://openrouter.ai/keys',
-  },
-  {
-    value: 'openai',
-    label: 'OpenAI',
-    descriptionKey: 'onboarding.step2.providers.openai',
-    keyUrl: 'https://platform.openai.com/api-keys',
-  },
-  {
-    value: 'anthropic',
-    label: 'Anthropic',
-    descriptionKey: 'onboarding.step2.providers.anthropic',
-    keyUrl: 'https://console.anthropic.com/settings/keys',
-  },
-  {
-    value: 'nvidia',
-    label: 'NVIDIA',
-    descriptionKey: 'onboarding.step2.providers.nvidia',
-    keyUrl: 'https://build.nvidia.com/settings/api-keys',
-  },
-]
-
-const ADVANCED_PROVIDERS: ReadonlyArray<{
-  value: AdvancedProviderId
-  label: string
-  descriptionKey: TranslationKey
-  defaultUrl: string
-  requiresKey: boolean
-}> = [
-  {
-    value: 'ollama',
-    label: 'Ollama',
-    descriptionKey: 'onboarding.step2.providers.ollama',
-    defaultUrl: 'http://localhost:11434',
-    requiresKey: false,
-  },
-  {
-    value: 'omniroute',
-    label: 'OmniRoute',
-    descriptionKey: 'onboarding.step2.providers.omniroute',
-    defaultUrl: 'http://127.0.0.1:20128/v1',
-    requiresKey: false,
-  },
-  {
-    value: 'opencode',
-    label: 'OpenCode',
-    descriptionKey: 'onboarding.step2.providers.opencode',
-    defaultUrl: 'http://127.0.0.1:4096',
-    requiresKey: false,
-  },
-]
-
 const CLI_PROVIDERS: ReadonlyArray<{
-  id: CliProviderId
+  id: CliSetupProviderId
   label: string
 }> = [
   { id: 'claude-cli', label: 'Claude CLI' },
@@ -204,11 +136,6 @@ const STEP_TITLE_KEYS: Record<OnboardingStepId, TranslationKey> = {
   3: 'onboarding.step3.title',
 }
 
-type CliStatusSnapshot = {
-  installed: boolean
-  authenticated: boolean
-}
-
 export function sanitizeOnboardingDisplayName(rawName?: string | null): string {
   if (typeof rawName !== 'string') return ''
   const cleaned = Array.from(rawName)
@@ -281,14 +208,10 @@ export function OnboardingWizard({
   const { locale, setLocale, t } = useI18n()
   const { reduceMotion } = useTheme()
   const userPrefs = useUserPreferences()
-  const protectedSecret = useProtectedSurface()
 
   const displayNameInputId = useId()
   const responseLanguageSelectId = useId()
   const customLanguageInputId = useId()
-  const apiKeyInputId = useId()
-  const advancedUrlInputId = useId()
-  const advancedKeyInputId = useId()
   const pulseNameInputId = useId()
   const customGoalInputId = useId()
 
@@ -321,23 +244,12 @@ export function OnboardingWizard({
   // Step 2 state
   const [statusChecked, setStatusChecked] = useState<boolean>(false)
   const [onboardingStatus, setOnboardingStatus] = useState<OnboardingStatus | null>(null)
-  const [cliStatuses, setCliStatuses] = useState<Record<CliProviderId, CliStatusSnapshot | null>>({
-    'claude-cli': null,
-    'openai-codex': null,
-    'google-antigravity': null,
-  })
+  const [cliSetupStatuses, setCliSetupStatuses] = useState<CliSetupStatus[] | null>(null)
   const [showManualConnection, setShowManualConnection] = useState<boolean>(false)
-  const [selectedProvider, setSelectedProvider] = useState<CloudProviderId>('openrouter')
-  const [apiKey, setApiKey] = useState<string>('')
-  const [showKey, setShowKey] = useState<boolean>(false)
-  const [selectedCli, setSelectedCli] = useState<CliProviderId | null>(null)
-  const [advancedOpen, setAdvancedOpen] = useState<boolean>(false)
-  const [advancedProvider, setAdvancedProvider] = useState<AdvancedProviderId>('ollama')
-  const [advancedBaseUrl, setAdvancedBaseUrl] = useState<string>('http://localhost:11434')
-  const [advancedApiKey, setAdvancedApiKey] = useState<string>('')
-  const [testingConnection, setTestingConnection] = useState<boolean>(false)
   const [connectionVerified, setConnectionVerified] = useState<boolean>(false)
-  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [activeDefaultProvider, setActiveDefaultProvider] = useState<string>(() =>
+    readStoredString('agentos.provider', ''),
+  )
 
   // Step 3 state (default to 3D plush `plum` for new Pulses)
   const [mascotFamily, setMascotFamily] = useState<PulseAvatarFamily>('plush')
@@ -395,38 +307,16 @@ export function OnboardingWizard({
 
     void Promise.allSettled([
       getOnboardingStatus(apiClient, controller.signal),
-      getClaudeCliStatus(apiClient, controller.signal),
-      getCodexCliStatus(apiClient, controller.signal),
-      getAntigravityCliStatus(apiClient, controller.signal),
+      getAllCliSetupStatus(apiClient, { signal: controller.signal }),
     ])
-      .then(([statusRes, claudeRes, codexRes, agyRes]) => {
+      .then(([statusRes, cliRes]) => {
         if (!active) return
         if (statusRes.status === 'fulfilled') {
           setOnboardingStatus(statusRes.value)
         }
-        setCliStatuses({
-          'claude-cli':
-            claudeRes.status === 'fulfilled'
-              ? {
-                  installed: claudeRes.value.installed,
-                  authenticated: claudeRes.value.authenticated,
-                }
-              : { installed: false, authenticated: false },
-          'openai-codex':
-            codexRes.status === 'fulfilled'
-              ? {
-                  installed: codexRes.value.installed,
-                  authenticated: codexRes.value.authenticated,
-                }
-              : { installed: false, authenticated: false },
-          'google-antigravity':
-            agyRes.status === 'fulfilled'
-              ? {
-                  installed: agyRes.value.installed,
-                  authenticated: agyRes.value.authenticated,
-                }
-              : { installed: false, authenticated: false },
-        })
+        if (cliRes.status === 'fulfilled') {
+          setCliSetupStatuses(cliRes.value)
+        }
       })
       .finally(() => {
         if (active) setStatusChecked(true)
@@ -438,8 +328,6 @@ export function OnboardingWizard({
     }
   }, [apiClient, currentStep])
 
-  const statusLoading = currentStep === 2 && !statusChecked
-
   const effectivePreferredLanguage = useMemo(() => {
     if (languageSelect === CUSTOM_LANGUAGE_SENTINEL) {
       return sanitizePreferredLanguage(customLanguage)
@@ -450,25 +338,15 @@ export function OnboardingWizard({
   const authenticatedClis = useMemo(() => {
     const statusAvailable = new Set(onboardingStatus?.available_clis ?? [])
     return CLI_PROVIDERS.filter((cli) => {
-      const probed = cliStatuses[cli.id]
+      const probed = cliSetupStatuses?.find((item) => item.provider === cli.id)
       return probed?.authenticated === true || statusAvailable.has(cli.id)
     })
-  }, [cliStatuses, onboardingStatus])
+  }, [cliSetupStatuses, onboardingStatus])
 
   const sharedPoolReady = onboardingStatus?.shared_pool_available === true
   const personalProvidersReady = (onboardingStatus?.configured_providers.length ?? 0) > 0
   const cliReady = authenticatedClis.length > 0
   const isAutoReady = sharedPoolReady || personalProvidersReady || cliReady
-
-  const selectedCloudMeta = useMemo(
-    () => CLOUD_PROVIDERS.find((p) => p.value === selectedProvider) ?? CLOUD_PROVIDERS[0],
-    [selectedProvider],
-  )
-
-  const selectedAdvancedMeta = useMemo(
-    () => ADVANCED_PROVIDERS.find((p) => p.value === advancedProvider) ?? ADVANCED_PROVIDERS[0],
-    [advancedProvider],
-  )
 
   function handleLocaleChange(nextLocale: UiLocale) {
     setLocale(nextLocale, { persist: true })
@@ -489,7 +367,6 @@ export function OnboardingWizard({
     if (currentStep === 3 && step !== 3) {
       clearVoicePreview()
     }
-    setErrorMessage(null)
     setCurrentStep(step)
   }
 
@@ -503,86 +380,13 @@ export function OnboardingWizard({
     else if (currentStep === 2) goToStep(3)
   }
 
-  async function handleConnectCloudProvider() {
-    const trimmedKey = apiKey.trim()
-    if (!trimmedKey) {
-      setConnectionVerified(false)
-      setErrorMessage(t('onboarding.errors.emptyApiKey'))
-      return
+  function handleSelectDefaultFromQuickSetup(orinProvider: ProviderName, modelId?: string) {
+    writeStoredString('agentos.provider', orinProvider)
+    if (modelId) {
+      writeStoredString('agentos.model', modelId)
     }
-
-    setTestingConnection(true)
-    setErrorMessage(null)
-    setConnectionVerified(false)
-
-    try {
-      await configureProvider(apiClient, selectedProvider as ProviderName, {
-        apiKey: trimmedKey,
-        enabled: true,
-      })
-      setConnectionVerified(true)
-    } catch (error) {
-      setConnectionVerified(false)
-      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
-        setErrorMessage(t('onboarding.errors.invalidApiKey'))
-      } else if (error instanceof ApiError && error.status === 0) {
-        setErrorMessage(t('onboarding.errors.providerUnreachable'))
-      } else {
-        setErrorMessage(t('onboarding.errors.connectionFailed'))
-      }
-    } finally {
-      setTestingConnection(false)
-    }
-  }
-
-  function handleSelectAdvancedProvider(next: AdvancedProviderId) {
-    setAdvancedProvider(next)
-    const meta = ADVANCED_PROVIDERS.find((item) => item.value === next)
-    if (meta) {
-      setAdvancedBaseUrl(meta.defaultUrl)
-    }
-    setErrorMessage(null)
-    setConnectionVerified(false)
-  }
-
-  async function handleTestAdvancedProvider() {
-    const trimmedUrl = advancedBaseUrl.trim()
-    if (!trimmedUrl || !/^https?:\/\//i.test(trimmedUrl)) {
-      setConnectionVerified(false)
-      setErrorMessage(t('onboarding.errors.providerUnreachable'))
-      return
-    }
-
-    setTestingConnection(true)
-    setErrorMessage(null)
-    setConnectionVerified(false)
-
-    try {
-      const trimmedKey = advancedApiKey.trim()
-      if (advancedProvider === 'ollama') {
-        await testOllamaConnection(apiClient, {
-          apiKey: trimmedKey,
-          baseUrl: trimmedUrl,
-        })
-        await configureProvider(apiClient, 'ollama', {
-          apiKey: trimmedKey,
-          baseUrl: trimmedUrl,
-          enabled: true,
-        })
-      } else {
-        await configureProvider(apiClient, advancedProvider as ProviderName, {
-          apiKey: trimmedKey,
-          baseUrl: trimmedUrl,
-          enabled: true,
-        })
-      }
-      setConnectionVerified(true)
-    } catch {
-      setConnectionVerified(false)
-      setErrorMessage(t('onboarding.errors.providerUnreachable'))
-    } finally {
-      setTestingConnection(false)
-    }
+    setActiveDefaultProvider(orinProvider)
+    setConnectionVerified(true)
   }
 
   function handleSelectFamily(family: PulseAvatarFamily) {
@@ -996,319 +800,23 @@ export function OnboardingWizard({
                       data-testid="onboarding-change-connection"
                       onClick={() => {
                         setShowManualConnection(true)
-                        setErrorMessage(null)
                       }}
                     >
-                      {t('common.actions.change')}
+                      {t('onboarding.step2.changeConnection')}
                     </button>
                   </div>
                 </div>
               ) : (
                 <div className="onboarding-connection-stack">
-                  {/* Card 1: Paste one API Key */}
-                  <div
-                    className="onboarding-card orin-glass-card"
-                    data-testid="onboarding-api-key-card"
-                  >
-                    <div className="onboarding-card__head">
-                      <div>
-                        <h2 className="onboarding-card-title">
-                          {t('onboarding.step2.providerPickerTitle')}
-                        </h2>
-                        <p className="onboarding-card-desc">
-                          {t('onboarding.step2.providerPickerSubtitle')}
-                        </p>
-                      </div>
-                      <a
-                        className="onboarding-ext-link"
-                        href={selectedCloudMeta.keyUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-testid="onboarding-provider-key-link"
-                      >
-                        {t('common.actions.open')}
-                      </a>
-                    </div>
-
-                    <div
-                      className="onboarding-provider-grid"
-                      role="group"
-                      aria-label={t('onboarding.step2.providerPickerTitle')}
-                    >
-                      {CLOUD_PROVIDERS.map((provider) => {
-                        const selected = selectedProvider === provider.value
-                        return (
-                          <button
-                            key={provider.value}
-                            type="button"
-                            className={`onboarding-provider-chip${selected ? ' is-selected' : ''}`}
-                            aria-pressed={selected}
-                            data-testid={`onboarding-provider-${provider.value}`}
-                            onClick={() => {
-                              setSelectedProvider(provider.value)
-                              setErrorMessage(null)
-                              setConnectionVerified(false)
-                            }}
-                          >
-                            <span className="onboarding-provider-chip__name">{provider.label}</span>
-                          </button>
-                        )
-                      })}
-                    </div>
-
-                    <p className="onboarding-hint">{t(selectedCloudMeta.descriptionKey)}</p>
-
-                    <div className="onboarding-field" {...protectedSecret}>
-                      <label className="onboarding-label" htmlFor={apiKeyInputId}>
-                        {t('onboarding.step2.apiKeyLabel')}
-                      </label>
-                      <div className="onboarding-key-row">
-                        <div className="onboarding-key-input-wrap">
-                          <input
-                            id={apiKeyInputId}
-                            data-testid="onboarding-api-key-input"
-                            type={showKey ? 'text' : 'password'}
-                            className="onboarding-input onboarding-input--masked"
-                            value={apiKey}
-                            autoComplete="off"
-                            placeholder={t('onboarding.step2.apiKeyPlaceholder')}
-                            onChange={(event) => {
-                              setApiKey(event.target.value)
-                              setConnectionVerified(false)
-                              setErrorMessage(null)
-                            }}
-                          />
-                          <button
-                            type="button"
-                            className="onboarding-key-toggle"
-                            data-testid="onboarding-toggle-key-visibility"
-                            aria-label={
-                              showKey
-                                ? t('onboarding.step2.hideApiKey')
-                                : t('onboarding.step2.showApiKey')
-                            }
-                            aria-pressed={showKey}
-                            onClick={() => setShowKey((prev) => !prev)}
-                          >
-                            {showKey ? (
-                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                                <path
-                                  d="M3 3l18 18M10.58 10.58a2 2 0 102.83 2.83M9.88 5.09A10.94 10.94 0 0112 5c7 0 10 7 10 7a18.2 18.2 0 01-3.16 4.19M6.61 6.61A13.53 13.53 0 002 12s3 7 10 7a9.74 9.74 0 004.39-1.03"
-                                  stroke="currentColor"
-                                  strokeWidth="1.75"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                />
-                              </svg>
-                            ) : (
-                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                                <path
-                                  d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"
-                                  stroke="currentColor"
-                                  strokeWidth="1.75"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                />
-                                <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.75" />
-                              </svg>
-                            )}
-                          </button>
-                        </div>
-
-                        <button
-                          type="button"
-                          className="orin-glass-button orin-glass-button--primary"
-                          data-testid="onboarding-connect-provider"
-                          disabled={testingConnection}
-                          onClick={handleConnectCloudProvider}
-                        >
-                          {testingConnection
-                            ? t('onboarding.step2.connectingButton')
-                            : t('onboarding.step2.connectButton')}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Card 2: Existing AI account (CLIs) */}
-                  <div
-                    className="onboarding-card orin-glass-card"
-                    data-testid="onboarding-cli-card"
-                  >
-                    <h2 className="onboarding-card-title">
-                      {cliReady
-                        ? t('onboarding.step2.cliReadyTitle')
-                        : t('onboarding.step2.existingAccountTitle')}
-                    </h2>
-                    <p className="onboarding-card-desc">
-                      {cliReady
-                        ? t('onboarding.step2.cliReadyDescription')
-                        : t('onboarding.step2.existingAccountHint')}
-                    </p>
-                    <div className="onboarding-cli-list">
-                      {CLI_PROVIDERS.map((cli) => {
-                        const snapshot = cliStatuses[cli.id]
-                        const isReady =
-                          snapshot?.authenticated === true ||
-                          (onboardingStatus?.available_clis ?? []).includes(cli.id)
-                        const isSelected = selectedCli === cli.id
-                        return (
-                          <button
-                            key={cli.id}
-                            type="button"
-                            className={`onboarding-cli-item${isSelected ? ' is-selected' : ''}${isReady ? ' is-ready' : ''}`}
-                            data-testid={`onboarding-cli-${cli.id}`}
-                            aria-pressed={isSelected}
-                            disabled={!isReady}
-                            onClick={() => {
-                              setSelectedCli(cli.id)
-                              setConnectionVerified(true)
-                              setErrorMessage(null)
-                            }}
-                          >
-                            <span className="onboarding-cli-item__name">{cli.label}</span>
-                            <span className="onboarding-pill-badge">
-                              {statusLoading
-                                ? t('common.status.loading')
-                                : isReady
-                                  ? t('common.status.ready')
-                                  : t('common.status.notConfigured')}
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Collapsed Accordion: Local & Advanced Providers */}
-                  <div
-                    className="onboarding-card onboarding-accordion orin-glass-card"
-                    data-testid="onboarding-advanced-providers"
-                  >
-                    <button
-                      type="button"
-                      className="onboarding-accordion__trigger"
-                      aria-expanded={advancedOpen}
-                      data-testid="onboarding-advanced-toggle"
-                      onClick={() => setAdvancedOpen((prev) => !prev)}
-                    >
-                      <span>{t('onboarding.step2.advancedProvidersToggle')}</span>
-                      <span
-                        className={`onboarding-accordion__chevron${advancedOpen ? ' is-open' : ''}`}
-                        aria-hidden="true"
-                      >
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                          <path
-                            d="M4 6l4 4 4-4"
-                            stroke="currentColor"
-                            strokeWidth="1.6"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </span>
-                    </button>
-
-                    {advancedOpen && (
-                      <div className="onboarding-accordion__body">
-                        <div className="onboarding-provider-grid">
-                          {ADVANCED_PROVIDERS.map((provider) => {
-                            const selected = advancedProvider === provider.value
-                            return (
-                              <button
-                                key={provider.value}
-                                type="button"
-                                className={`onboarding-provider-chip${selected ? ' is-selected' : ''}`}
-                                aria-pressed={selected}
-                                data-testid={`onboarding-provider-${provider.value}`}
-                                onClick={() => handleSelectAdvancedProvider(provider.value)}
-                              >
-                                <span className="onboarding-provider-chip__name">
-                                  {provider.label}
-                                </span>
-                              </button>
-                            )
-                          })}
-                        </div>
-
-                        <p className="onboarding-hint">{t(selectedAdvancedMeta.descriptionKey)}</p>
-
-                        <div className="onboarding-field">
-                          <label className="onboarding-label" htmlFor={advancedUrlInputId}>
-                            {t('onboarding.step2.baseUrlLabel')}
-                          </label>
-                          <input
-                            id={advancedUrlInputId}
-                            data-testid="onboarding-advanced-base-url"
-                            type="url"
-                            className="onboarding-input"
-                            value={advancedBaseUrl}
-                            placeholder={t('onboarding.step2.baseUrlPlaceholder')}
-                            onChange={(event) => {
-                              setAdvancedBaseUrl(event.target.value)
-                              setConnectionVerified(false)
-                              setErrorMessage(null)
-                            }}
-                          />
-                        </div>
-
-                        {advancedProvider !== 'ollama' && (
-                          <div className="onboarding-field" {...protectedSecret}>
-                            <label className="onboarding-label" htmlFor={advancedKeyInputId}>
-                              {t('onboarding.step2.apiKeyLabel')}
-                            </label>
-                            <input
-                              id={advancedKeyInputId}
-                              data-testid="onboarding-advanced-api-key"
-                              type="password"
-                              className="onboarding-input"
-                              value={advancedApiKey}
-                              autoComplete="off"
-                              placeholder={t('onboarding.step2.apiKeyPlaceholder')}
-                              onChange={(event) => {
-                                setAdvancedApiKey(event.target.value)
-                                setConnectionVerified(false)
-                                setErrorMessage(null)
-                              }}
-                            />
-                          </div>
-                        )}
-
-                        <div className="onboarding-accordion__actions">
-                          <button
-                            type="button"
-                            className="orin-glass-button"
-                            data-testid="onboarding-test-advanced"
-                            disabled={testingConnection}
-                            onClick={handleTestAdvancedProvider}
-                          >
-                            {testingConnection
-                              ? t('common.actions.testing')
-                              : t('common.actions.test')}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {connectionVerified && (
-                    <div
-                      className="onboarding-status-banner onboarding-status-banner--success"
-                      role="status"
-                      data-testid="onboarding-connection-verified"
-                    >
-                      {t('common.status.connected')}
-                    </div>
-                  )}
-
-                  {errorMessage && (
-                    <div
-                      className="onboarding-status-banner onboarding-status-banner--error"
-                      role="alert"
-                    >
-                      {errorMessage}
-                    </div>
-                  )}
+                  <QuickModelSetup
+                    client={apiClient}
+                    mode="onboarding"
+                    activeDefaultProvider={activeDefaultProvider}
+                    initialCliStatuses={statusChecked ? (cliSetupStatuses ?? undefined) : undefined}
+                    onProviderConnected={() => setConnectionVerified(true)}
+                    onSelectDefault={handleSelectDefaultFromQuickSetup}
+                    onCliStatusesLoaded={(next) => setCliSetupStatuses(next)}
+                  />
                 </div>
               )}
 

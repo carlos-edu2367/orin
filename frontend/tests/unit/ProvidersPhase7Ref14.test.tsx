@@ -10,6 +10,8 @@ import { LOCAL_CAPABILITIES } from '../../src/api/session'
 import { SessionContext } from '../../src/app/useSession'
 import { ProviderDetail } from '../../src/features/providers/ProviderDetail'
 import { ProvidersSection } from '../../src/features/providers/ProvidersSection'
+import { AiModelsHub } from '../../src/features/settings/hubs/AiModelsHub'
+import { I18nProvider } from '../../src/i18n'
 
 function LocationProbe() {
   const location = useLocation()
@@ -414,5 +416,43 @@ describe('ProvidersSection Phase 7 (ref-14.png: Modelos e provedores)', () => {
 
     await user.click(screen.getByTestId('providers-connect-btn'))
     expect(screen.getByTestId('location-probe')).toHaveTextContent('/settings/providers/openai')
+  })
+
+  it('renders recommended model chips in ProvidersSection that update primaryModel immediately and shows guided AiModelsHub status summary', async () => {
+    const user = userEvent.setup()
+    const { unmount } = renderProvidersSection()
+
+    const chipsBox = screen.getByTestId('providers-recommended-models')
+    expect(chipsBox).toBeInTheDocument()
+    const fastChip = screen.getByTestId('recommended-model-chip-openai-fast')
+    await user.click(fastChip)
+    expect(screen.getByTestId('providers-primary-model-select')).toHaveValue('gpt-4.1')
+    unmount()
+
+    // AiModelsHub renders status summary + QuickModelSetup + preserves all settings anchors
+    const hubClient = createMockClient({}, ['openai', 'openrouter'])
+    render(
+      <I18nProvider initialLocale="pt-BR">
+        <SessionContext.Provider
+          value={{
+            mode: 'local',
+            user: null,
+            capabilities: { ...LOCAL_CAPABILITIES, omniroute: true },
+            isAdmin: false,
+            refresh: async () => undefined,
+            signOut: async () => undefined,
+          }}
+        >
+          <MemoryRouter initialEntries={['/settings']}>
+            <AiModelsHub client={hubClient} />
+          </MemoryRouter>
+        </SessionContext.Provider>
+      </I18nProvider>,
+    )
+
+    expect(screen.getByTestId('ai-status-summary')).toBeInTheDocument()
+    expect(screen.getByTestId('ai-quick-setup-section')).toBeInTheDocument()
+    expect(screen.getByTestId('setup-intent-tabs')).toBeInTheDocument()
+    expect(screen.getByTestId('orin-auto-card')).toBeInTheDocument()
   })
 })

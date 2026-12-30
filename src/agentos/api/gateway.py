@@ -4454,6 +4454,8 @@ def create_app(services: ApiServices) -> FastAPI:
 
     from .onboarding_routes import register_onboarding_routes
     register_onboarding_routes(app, services, principal_for)
+    from .cli_setup_routes import register_cli_setup_routes
+    register_cli_setup_routes(app, services, principal_for)
     from .web_browser_routes import register_web_browser_routes
     register_web_browser_routes(app, services, principal_for, _error)
     from .browser_control_routes import register_browser_control_routes
@@ -4663,7 +4665,8 @@ def _is_loopback_client(host: str | None) -> bool:
         return False
 
 
-def _inspect_codex_cli_status() -> dict[str, object]:
+def _inspect_codex_cli_status(*, include_email: bool = False) -> dict[str, object]:
+    from agentos.providers.cli_setup import extract_codex_email_safe
     from agentos.providers.codex_cli import catalog as codex_catalog, command as codex_command
 
     binary = codex_command.resolve_codex_binary()
@@ -4685,13 +4688,16 @@ def _inspect_codex_cli_status() -> dict[str, object]:
         )
     except OSError:
         authenticated = False
-    return {
+    result: dict[str, object] = {
         "installed": installed,
         "version": version_str,
         "supported": supported,
         "authenticated": authenticated,
         "login_command": "codex login",
     }
+    if include_email:
+        result["email"] = extract_codex_email_safe(auth_path) if authenticated else None
+    return result
 
 
 # The provider status routes spawn the CLI (``agy --version``, ``claude auth status``): 200-400 ms of
@@ -4702,6 +4708,7 @@ _CLI_STATUS_AUTH_TTL_SECONDS = 15.0
 _cli_status_lock = threading.Lock()
 _cli_version_cache: dict[tuple[str, str, int, int], tuple[int, int, int] | None] = {}
 _cli_auth_ok_until: dict[tuple[str, int, int], float] = {}
+_cli_auth_email: dict[tuple[str, int, int], str | None] = {}
 
 
 def _cli_binary_identity(binary: str) -> tuple[str, int, int] | None:
@@ -4731,9 +4738,11 @@ def _reset_cli_status_cache() -> None:
     with _cli_status_lock:
         _cli_version_cache.clear()
         _cli_auth_ok_until.clear()
+        _cli_auth_email.clear()
 
 
-def _inspect_antigravity_cli_status() -> dict[str, object]:
+def _inspect_antigravity_cli_status(*, include_email: bool = False) -> dict[str, object]:
+    from agentos.cli_accounts.auth_and_probe import parse_signed_in_email
     from agentos.providers.antigravity_cli import command as antigravity_command
 
     binary = antigravity_command.resolve_antigravity_binary()
@@ -4745,31 +4754,59 @@ def _inspect_antigravity_cli_status() -> dict[str, object]:
     )
     version_str = ".".join(str(part) for part in ver_tuple) if ver_tuple is not None else None
     supported = antigravity_command.is_antigravity_version_supported(ver_tuple)
-    home_path = Path(antigravity_command.resolve_antigravity_home())
-    state_path = home_path / "jetski_state.pbtxt"
-    try:
-        is_junc_home = bool(getattr(home_path, "is_junction", lambda: False)())
-        is_junc_state = bool(getattr(state_path, "is_junction", lambda: False)())
-        authenticated = bool(
-            not home_path.is_symlink()
-            and not is_junc_home
-            and not state_path.is_symlink()
-            and not is_junc_state
-            and state_path.is_file()
-        )
-    except OSError:
-        authenticated = False
-    return {
+
+    email: str | None = None
+    is_real_binary = False
+    if binary is not None and not str(binary).lower().endswith(".py"):
+        try:
+            is_real_binary = Path(binary).is_file()
+        except OSError:
+            is_real_binary = False
+
+    if is_real_binary and binary is not None:
+        try:
+            agy_env = antigravity_command.build_isolated_antigravity_env(os.environ)
+            authenticated, detail = antigravity_command.check_antigravity_login_status(
+                binary,
+                agy_env,
+                timeout=5.0,
+            )
+            if authenticated:
+                email = parse_signed_in_email(detail)
+        except Exception:
+            authenticated = False
+            email = None
+    else:
+        home_path = Path(antigravity_command.resolve_antigravity_home())
+        state_path = home_path / "jetski_state.pbtxt"
+        try:
+            is_junc_home = bool(getattr(home_path, "is_junction", lambda: False)())
+            is_junc_state = bool(getattr(state_path, "is_junction", lambda: False)())
+            authenticated = bool(
+                not home_path.is_symlink()
+                and not is_junc_home
+                and not state_path.is_symlink()
+                and not is_junc_state
+                and state_path.is_file()
+            )
+        except OSError:
+            authenticated = False
+
+    result: dict[str, object] = {
         "installed": installed,
         "version": version_str,
         "supported": supported,
         "authenticated": authenticated,
         "login_command": "agy",
     }
+    if include_email or email is not None:
+        result["email"] = email
+    return result
 
 
-def _inspect_claude_cli_status() -> dict[str, object]:
+def _inspect_claude_cli_status(*, include_email: bool = False) -> dict[str, object]:
     from agentos.providers.claude_cli import command as claude_command
+    from agentos.providers.cli_setup import extract_claude_email_safe
 
     binary = claude_command.resolve_claude_binary()
     installed = binary is not None
@@ -4777,23 +4814,30 @@ def _inspect_claude_cli_status() -> dict[str, object]:
     version_str = ".".join(str(part) for part in ver_tuple) if ver_tuple is not None else None
     supported = claude_command.is_version_validated(ver_tuple)
     authenticated = False
+    email: str | None = None
     if binary is not None:
         identity = _cli_binary_identity(binary)
         now = monotonic()
         with _cli_status_lock:
             authenticated = identity is not None and _cli_auth_ok_until.get(identity, 0.0) > now
+            if authenticated and identity is not None:
+                email = _cli_auth_email.get(identity)
         if not authenticated:
             try:
-                claude_command.check_claude_cli_status(binary=binary)
+                status_payload = claude_command.check_claude_cli_status(binary=binary)
                 authenticated = True
+                email = extract_claude_email_safe(status_payload)
             except Exception:
                 authenticated = False
+                email = None
             with _cli_status_lock:
                 if identity is not None and authenticated:
                     _cli_auth_ok_until[identity] = now + _CLI_STATUS_AUTH_TTL_SECONDS
+                    _cli_auth_email[identity] = email
                 elif identity is not None:
                     _cli_auth_ok_until.pop(identity, None)
-    return {
+                    _cli_auth_email.pop(identity, None)
+    result: dict[str, object] = {
         "installed": installed,
         "version": version_str,
         "supported": supported,
@@ -4802,6 +4846,9 @@ def _inspect_claude_cli_status() -> dict[str, object]:
         "update_command": "claude update",
         "validated_range": claude_command.validated_range_label(),
     }
+    if include_email or email is not None:
+        result["email"] = email
+    return result
 
 
 def _provider_name(value: str, *, allow_auto: bool = False) -> str:

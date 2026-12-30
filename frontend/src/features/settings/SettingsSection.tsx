@@ -1,5 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
+import { useI18n } from '../../i18n'
 import { findSettingsItem } from './sections'
 
 const SettingsEmbeddedContext = createContext(false)
@@ -19,9 +20,10 @@ export function SettingsSection({ eyebrow, title, lede, actions, children }: {
   actions?: ReactNode
   children: ReactNode
 }) {
+  const { t } = useI18n()
   const item = findSettingsItem(useLocation().pathname)
   const embedded = useSettingsEmbedded()
-  const heading = title ?? item?.label ?? 'Settings'
+  const heading = title ?? item?.label ?? t('settings.title')
   return <>
     <div className="settings-section__head">
       <div>

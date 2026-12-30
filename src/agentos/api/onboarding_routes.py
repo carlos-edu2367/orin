@@ -18,11 +18,16 @@ _CLI_CACHE_TTL_SECONDS = 30.0
 _NON_CHAT_PROVIDERS = frozenset({"brave", "brave_search", "elevenlabs", "cartesia", "groq_stt"})
 
 
-def _reset_cli_cache_for_tests() -> None:
+def invalidate_onboarding_cli_cache() -> None:
+    """Clear the cached onboarding CLI probe result after install, login or status refresh."""
     global _CLI_CACHE_TS, _CLI_CACHE_VALUE
     with _CLI_CACHE_LOCK:
         _CLI_CACHE_TS = 0.0
         _CLI_CACHE_VALUE = []
+
+
+def _reset_cli_cache_for_tests() -> None:
+    invalidate_onboarding_cli_cache()
 
 
 def _default_cli_probe() -> list[str]:
@@ -43,7 +48,12 @@ def _default_cli_probe() -> list[str]:
     ):
         try:
             info = fn()
-            if isinstance(info, dict) and info.get("installed") and info.get("authenticated"):
+            if (
+                isinstance(info, dict)
+                and bool(info.get("installed"))
+                and bool(info.get("authenticated"))
+                and bool(info.get("supported", True))
+            ):
                 available.append(slug)
         except Exception:
             continue
@@ -165,4 +175,4 @@ def register_onboarding_routes(
         return JSONResponse(payload)
 
 
-__all__ = ["register_onboarding_routes"]
+__all__ = ["invalidate_onboarding_cli_cache", "register_onboarding_routes"]

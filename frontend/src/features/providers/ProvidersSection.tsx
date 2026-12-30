@@ -9,10 +9,13 @@ import {
   type ProviderName,
 } from '../../api/providers'
 import { useSession } from '../../app/useSession'
+import { useI18n } from '../../i18n'
 import { SettingsSection } from '../settings/SettingsSection'
 import { MediaModelsSetting } from './MediaModelsSetting'
 import { ProviderGrid, type ProviderCardStates } from './ProviderGrid'
+import { getRecommendedModelsForProvider } from './recommendedModels'
 import { VisionModelSetting } from './VisionModelSetting'
+import './cliSetup.css'
 
 type PrimaryProviderOption = {
   id: string
@@ -114,6 +117,7 @@ export function ProvidersSection({
   hideMediaAndVision?: boolean
 }) {
   const client = useMemo(() => providedClient ?? createBrowserApiClient(), [providedClient])
+  const { t } = useI18n()
   const navigate = useNavigate()
   const catalogRef = useRef<HTMLDivElement | null>(null)
   const { capabilities } = useSession()
@@ -227,10 +231,21 @@ export function ProvidersSection({
     return () => controller.abort()
   }, [client, primaryProvider])
 
+  const recommendedPresets = useMemo(
+    () => getRecommendedModelsForProvider(primaryProvider),
+    [primaryProvider],
+  )
+
   const modelOptions = useMemo<ReadonlyArray<CuratedModelOption>>(() => {
     const curated = CURATED_MODELS_BY_PROVIDER[primaryProvider] ?? []
     const seen = new Set<string>(curated.map((item) => item.id))
     const merged: CuratedModelOption[] = [...curated]
+    for (const preset of recommendedPresets) {
+      if (!seen.has(preset.modelId)) {
+        seen.add(preset.modelId)
+        merged.push({ id: preset.modelId, label: preset.displayName })
+      }
+    }
     const activeDynamicModels = isCatalogProvider(primaryProvider) ? dynamicModels : []
     for (const model of activeDynamicModels) {
       if (!seen.has(model.model_id)) {
@@ -245,7 +260,7 @@ export function ProvidersSection({
       merged.push({ id: primaryModel, label: primaryModel })
     }
     return merged
-  }, [dynamicModels, primaryModel, primaryProvider])
+  }, [dynamicModels, primaryModel, primaryProvider, recommendedPresets])
 
   const connectedProviders = useMemo(() => {
     const items: Array<{ id: ProviderName; name: string; statusLabel: string }> = []
@@ -285,7 +300,10 @@ export function ProvidersSection({
   }
 
   return (
-    <SettingsSection eyebrow="PROVIDERS / CONEXÕES">
+    <SettingsSection
+      eyebrow={t('settings.aiModels.providersSectionEyebrow')}
+      title={t('settings.aiModels.providersSectionTitle')}
+    >
       <div className="providers-ref14">
         <header className="providers-ref14__header">
           <h2 className="providers-ref14__title" data-testid="providers-ref14-heading">
@@ -298,7 +316,7 @@ export function ProvidersSection({
           <div className="providers-ref14__main">
             <section className="providers-ref14__card" data-testid="providers-primary-card">
               <h3>Modelo principal</h3>
-              <div className="providers-ref14__fields">
+              <div className="providers-ref14__fields providers-ref14__fields--stacked">
                 <div className="providers-ref14__field">
                   <label htmlFor="providers-primary-provider">Provedor</label>
                   <select
@@ -317,6 +335,44 @@ export function ProvidersSection({
 
                 <div className="providers-ref14__field">
                   <label htmlFor="providers-primary-model">Modelo</label>
+                  {recommendedPresets.length > 0 && (
+                    <div
+                      className="recommended-models"
+                      data-testid="providers-recommended-models"
+                    >
+                      <span className="recommended-models__label">
+                        {t('settings.aiModels.recommendations.sectionTitle')}
+                      </span>
+                      <div className="recommended-models__grid">
+                        {recommendedPresets.map((preset) => {
+                          const selected = primaryModel === preset.modelId
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              className={`recommended-models__chip${selected ? ' is-selected' : ''}`}
+                              aria-pressed={selected}
+                              data-testid={`recommended-model-chip-${preset.id}`}
+                              onClick={() => {
+                                setPrimaryModel(preset.modelId)
+                                setSavedNotice(false)
+                              }}
+                            >
+                              <span className="recommended-models__chip-top">
+                                <span className="recommended-models__chip-name">
+                                  {preset.displayName}
+                                </span>
+                                <span className="quick-setup__badge">{t(preset.badgeKey)}</span>
+                              </span>
+                              <span className="recommended-models__chip-desc">
+                                {t(preset.summaryKey)}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
                   <select
                     id="providers-primary-model"
                     data-testid="providers-primary-model-select"
@@ -456,7 +512,19 @@ export function ProvidersSection({
       </div>
 
       <div className="providers-ref14__catalog" ref={catalogRef}>
-        <ProviderGrid states={states} />
+        <details
+          className="provider-advanced-disclosure"
+          open
+          data-testid="providers-all-catalog"
+        >
+          <summary>
+            {t('settings.aiModels.catalog.allProvidersTitle')}
+          </summary>
+          <p className="providers-ref14__hint">
+            {t('settings.aiModels.catalog.allProvidersHint')}
+          </p>
+          <ProviderGrid states={states} />
+        </details>
         {!hideMediaAndVision && (
           <>
             <VisionModelSetting client={client} />

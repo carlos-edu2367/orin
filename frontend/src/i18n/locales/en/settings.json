@@ -155,6 +155,8 @@
     "sharedPoolDescription": "Ready-to-use AI access managed by your Orin server.",
     "sharedPoolBadge": "Active",
     "sharedPoolRemaining": "{{percent}}% of your daily fair-use allowance remaining",
+    "providersSectionEyebrow": "PROVIDERS & CONNECTIONS",
+    "providersSectionTitle": "Providers & models",
     "providersTitle": "Connected AI providers",
     "providersDescription": "Add your own provider keys for direct billing and custom model catalogs.",
     "connectProvider": "Connect",
@@ -171,7 +173,165 @@
     "webSearchTitle": "Web search",
     "webSearchDescription": "Allow Orin to look up fresh information online when needed.",
     "advancedAiTitle": "Advanced provider controls",
-    "advancedAiDescription": "Key rotation, custom models, and token limits."
+    "advancedAiDescription": "Key rotation, custom models, and token limits.",
+    "status": {
+      "title": "What is already working",
+      "readySubtitle": "Your connections ready to chat right now.",
+      "emptyTitle": "Choose how Orin should connect",
+      "emptySubtitle": "Pick below whether to use an existing subscription, an API key, or free local models on your computer.",
+      "workingLabel": "Working",
+      "needsSetupLabel": "Setup needed",
+      "testActiveButton": "Test connection",
+      "testingActive": "Testing connections...",
+      "testAllOk": "Active connection verified and ready to use.",
+      "testNeedsAction": "Something needs attention: {{detail}}",
+      "sharedPoolChip": "Shared pool",
+      "defaultActiveBadge": "Active default"
+    },
+    "quickSetup": {
+      "title": "Quick setup by goal",
+      "subtitle": "Choose the path that fits you best.",
+      "tabsAriaLabel": "AI setup paths",
+      "paths": {
+        "subscription": {
+          "badge": "Recommended",
+          "title": "I already have a subscription",
+          "subtitle": "Use Claude, ChatGPT, or Google that you already pay for, with no separate API key."
+        },
+        "api": {
+          "title": "I have an API key",
+          "subtitle": "Pay only for what you use. With OpenRouter, one key unlocks dozens of models."
+        },
+        "local": {
+          "badge": "Free",
+          "title": "I want to use it free on my PC",
+          "subtitle": "Run models directly on your computer with Ollama, with no monthly fee."
+        }
+      },
+      "api": {
+        "step1": "1. Create your key on the official page",
+        "step2": "2. Paste it below and click Connect and test",
+        "openKeyPage": "Open keys page",
+        "connectAndTest": "Connect and test",
+        "connecting": "Connecting and testing...",
+        "connectedSuccess": "{{provider}} connected and ready to use.",
+        "recommendedBadge": "Recommended"
+      },
+      "local": {
+        "hardwareNote": "Works best on computers with 8 GB or more of RAM. If you have a graphics card, replies are much faster.",
+        "ollamaTitle": "Ollama on your computer",
+        "ollamaSubtitle": "Private, no subscription, and works offline.",
+        "ollamaTestButton": "Test and connect Ollama",
+        "ollamaTesting": "Looking for Ollama on this computer...",
+        "ollamaConnected": "Ollama connected and ready ({{count}} models found).",
+        "ollamaConnectedSimple": "Ollama connected and ready to use.",
+        "ollamaNotFound": "We could not find Ollama running on this computer. Download Ollama, open the app, and click test again.",
+        "ollamaDownloadLink": "Download Ollama",
+        "otherLocalToggle": "Other local options (advanced)"
+      }
+    },
+    "cliSetup": {
+      "checkAgain": "Check again",
+      "checking": "Checking...",
+      "providers": {
+        "claude": {
+          "name": "Claude",
+          "description": "Uses your Claude Pro or Max subscription, with no separate API key."
+        },
+        "codex": {
+          "name": "ChatGPT / Codex",
+          "description": "Uses your ChatGPT Plus or Pro subscription directly in Orin."
+        },
+        "antigravity": {
+          "name": "Google Antigravity",
+          "description": "Uses your Google Antigravity account."
+        }
+      },
+      "badges": {
+        "notInstalled": "Not installed",
+        "needsUpdate": "Update needed",
+        "needsLogin": "Sign-in needed",
+        "ready": "Ready to use",
+        "defaultInUse": "Active default"
+      },
+      "actions": {
+        "installAndConnect": "Install and connect",
+        "downloadAndConnect": "Download and connect",
+        "signIn": "Sign in to my account",
+        "useAsDefault": "Use as default",
+        "testConnection": "Test connection",
+        "testingConnection": "Testing...",
+        "reconnect": "Reconnect",
+        "cancel": "Cancel",
+        "retry": "Try again",
+        "openLoginPage": "Open sign-in page",
+        "confirmCode": "Confirm code",
+        "confirmingCode": "Confirming...",
+        "alreadyInstalledCheck": "I installed it, check now",
+        "activateAndUse": "Enable and use",
+        "activating": "Enabling...",
+        "downloadNode": "Download Node.js",
+        "officialGuide": "View official guide",
+        "manualCommandToggle": "Show manual command"
+      },
+      "steps": {
+        "installingStep": "Step 1 of 2: Installing the official tool...",
+        "openingLoginStep": "Step 2 of 2: Opening your account sign-in...",
+        "waitingBrowser": "Waiting for you to finish signing in on your browser...",
+        "pasteCodeLabel": "Paste the code shown in your browser",
+        "pasteCodePlaceholder": "Paste the code or callback link here",
+        "manualDownloadGuide": "1. Download and install Antigravity from the link that opened. 2. Click Check now below.",
+        "antigravityTermsAck": "I understand that using Google Antigravity outside the official app may restrict my account under Google's Terms of Service."
+      },
+      "feedback": {
+        "npmNotFound": "To install automatically, you need Node.js installed on this computer.",
+        "installFailed": "We could not install automatically right now. You can try again or follow the official guide.",
+        "loginFailed": "Could not complete account sign-in. Please try again.",
+        "loginExpired": "The sign-in window expired. Click Sign in again to open a fresh link.",
+        "codeRequired": "Paste the code shown in your browser to continue.",
+        "connectedAccount": "Connected account: {{email}}",
+        "testReady": "Connection is working normally and ready to chat.",
+        "testNotInstalled": "The official tool is not installed on this computer yet.",
+        "testUnsupported": "The installed version is outdated and needs an update.",
+        "testNotAuthenticated": "The tool is installed, but you still need to sign in to your account.",
+        "testError": "We could not verify the connection right now. Please try again shortly.",
+        "activatedSuccess": "Enabled and ready to use in your conversations."
+      }
+    },
+    "recommendations": {
+      "sectionTitle": "Quick picks for this provider",
+      "badges": {
+        "smartest": "Smartest",
+        "fast": "Fast for everyday use",
+        "free": "Free",
+        "auto": "Automatic"
+      },
+      "summaries": {
+        "claudeSmartest": "Great for long writing, deep reasoning, and complex projects.",
+        "claudeFast": "Fast and balanced for everyday questions and tasks.",
+        "codexSmartest": "Strong balance for coding, analysis, and step-by-step reasoning.",
+        "codexFast": "Faster replies for everyday use with your subscription.",
+        "agySmartest": "High reasoning capability using your Google Antigravity account.",
+        "agyFast": "Fast and smooth for everyday tasks on your Antigravity account.",
+        "openrouterAuto": "Automatically picks the best available model for each question.",
+        "openrouterSmartest": "Great for polished writing and demanding tasks via OpenRouter.",
+        "openaiSmartest": "OpenAI flagship model for reasoning and full-featured tasks.",
+        "openaiFast": "Light and economical for quick everyday conversations.",
+        "ollamaLocal": "Runs directly on your PC with full privacy and zero usage cost.",
+        "nvidiaFast": "Fast replies powered by high-performance open models."
+      }
+    },
+    "catalog": {
+      "allProvidersTitle": "All providers and detailed settings",
+      "allProvidersHint": "Manage extra keys, custom URLs, and catalogs for each provider."
+    },
+    "errors": {
+      "invalidKey": "That key was not accepted. Check that you copied the full key and try again.",
+      "rateLimited": "Too many attempts in a row. Wait a few seconds and try again.",
+      "unreachable": "We could not reach the service right now. Check your internet connection or make sure the local app is open.",
+      "serverUnavailable": "The provider is temporarily unavailable. Please try again in a moment.",
+      "generic": "Could not complete that right now. Please try again."
+    }
   },
   "channelsMobile": {
     "mobileTitle": "Orin Mobile & devices",

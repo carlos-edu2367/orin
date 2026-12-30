@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { readBrowserSessionBootstrap, type BrowserSessionBootstrap } from '../../api/browserSession'
-import { getAntigravityCliStatus, type AntigravityCliStatus } from '../../api/providers'
+import {
+  cancelCliSetupLogin,
+  completeCliSetupLogin,
+  getAntigravityCliStatus,
+  startCliSetupLogin,
+  type AntigravityCliStatus,
+} from '../../api/providers'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import type { ProviderActionState } from './useProviderState'
+import './cliSetup.css'
 
 export type AntigravitySetupProps = {
   client?: ApiClient
@@ -22,6 +30,18 @@ const DEFAULT_ACTION: ProviderActionState = {
   pending: false,
   error: null,
   kind: null,
+}
+
+const ANTIGRAVITY_DOWNLOAD_URL = 'https://antigravity.google'
+
+function safeOpenUrl(url: string): void {
+  try {
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
+  } catch {
+    // Fallback link is rendered inline
+  }
 }
 
 export function AntigravitySetup({
@@ -47,6 +67,7 @@ export function AntigravitySetup({
       ? { status: 'missing_csrf' as const }
       : readBrowserSessionBootstrap(document)
   }, [providedBootstrap])
+  const protectedSurface = useProtectedSurface()
 
   const [internalEnabled, setInternalEnabled] = useState(true)
   const enabled = providedEnabled ?? internalEnabled
@@ -55,6 +76,11 @@ export function AntigravitySetup({
   const [status, setStatus] = useState<AntigravityCliStatus | null>(initialStatus ?? null)
   const [checking, setChecking] = useState<boolean>(initialStatus === undefined)
   const [checkError, setCheckError] = useState<string | null>(null)
+  const [loginPhase, setLoginPhase] = useState<'idle' | 'starting' | 'waiting_code' | 'completing'>('idle')
+  const [loginSessionId, setLoginSessionId] = useState<string | null>(null)
+  const [loginAuthUrl, setLoginAuthUrl] = useState<string | null>(null)
+  const [loginCode, setLoginCode] = useState('')
+  const [loginError, setLoginError] = useState<string | null>(null)
   const activeAbortRef = useRef<AbortController | null>(null)
 
   const checkStatus = useCallback(async () => {
@@ -111,11 +137,91 @@ export function AntigravitySetup({
     }
   }, [client, initialStatus])
 
+  async function handleStartGuidedLogin() {
+    setLoginPhase('starting')
+    setLoginError(null)
+    try {
+      const res = await startCliSetupLogin(client, 'google-antigravity')
+      setStatus({
+        installed: res.status.installed,
+        version: res.status.version,
+        supported: res.status.supported,
+        authenticated: res.status.authenticated,
+        email: res.status.email,
+        login_command: res.status.login_command,
+      })
+      if (res.auth_url) {
+        setLoginAuthUrl(res.auth_url)
+        safeOpenUrl(res.auth_url)
+      }
+      if (res.state === 'completed' || res.authenticated || res.status.authenticated) {
+        setLoginPhase('idle')
+        return
+      }
+      setLoginSessionId(res.session_id)
+      setLoginCode('')
+      setLoginPhase('waiting_code')
+    } catch {
+      setLoginPhase('idle')
+      setLoginError('Não foi possível iniciar o login guiado agora. Tente novamente.')
+    }
+  }
+
+  async function handleCompleteGuidedLogin() {
+    const cleaned = loginCode.trim()
+    if (!cleaned || !loginSessionId) {
+      setLoginError('Cole o código exibido no navegador para concluir.')
+      return
+    }
+    setLoginPhase('completing')
+    setLoginError(null)
+    try {
+      const res = await completeCliSetupLogin(client, 'google-antigravity', loginSessionId, cleaned)
+      setStatus({
+        installed: res.status.installed,
+        version: res.status.version,
+        supported: res.status.supported,
+        authenticated: res.status.authenticated,
+        email: res.status.email,
+        login_command: res.status.login_command,
+      })
+      if (res.state === 'completed' || res.authenticated || res.status.authenticated) {
+        setLoginPhase('idle')
+        setLoginSessionId(null)
+        setLoginAuthUrl(null)
+        setLoginCode('')
+      } else {
+        setLoginPhase('waiting_code')
+        setLoginError('Não foi possível confirmar o código. Confira e tente novamente.')
+      }
+    } catch {
+      setLoginPhase('waiting_code')
+      setLoginError('Não foi possível confirmar o código agora. Tente novamente.')
+    }
+  }
+
+  async function handleCancelGuidedLogin() {
+    const currentId = loginSessionId
+    setLoginPhase('idle')
+    setLoginSessionId(null)
+    setLoginAuthUrl(null)
+    setLoginCode('')
+    setLoginError(null)
+    if (currentId) {
+      try {
+        await cancelCliSetupLogin(client, 'google-antigravity', currentId)
+      } catch {
+        // Ignore cancel errors
+      }
+    }
+  }
+
   const unavailable = bootstrap.status === 'missing_csrf'
   const isReady = Boolean(
     status && status.installed && status.supported && status.authenticated,
   )
   const isSaving = action.pending && action.kind === 'configure'
+  const canSubmit = !action.pending && !checking && !unavailable && isReady && riskAcknowledged
 
   function handleEnabledChange(value: boolean) {
     if (providedEnabled === undefined) {
@@ -132,7 +238,7 @@ export function AntigravitySetup({
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    if (action.pending || checking || unavailable || !isReady || !riskAcknowledged) {
+    if (!canSubmit) {
       event.preventDefault()
       return
     }
@@ -153,13 +259,13 @@ export function AntigravitySetup({
   }
 
   return (
-    <form className="ollama-flow antigravity-setup" onSubmit={handleSubmit}>
+    <form className="ollama-flow codex-setup antigravity-setup" onSubmit={handleSubmit}>
       <section className="ollama-flow__overview">
         <div className="ollama-flow__overview-copy">
-          <p className="ollama-flow__kicker">ASSINATURA GOOGLE / ANTIGRAVITY</p>
+          <p className="ollama-flow__kicker">ASSINATURA GOOGLE ANTIGRAVITY</p>
           <h3>Google Antigravity (Assinatura)</h3>
           <p>
-            Usa o Antigravity CLI oficial (<code>agy</code>) instalado nesta máquina, sem ler nem copiar credenciais da sua conta Google. Este provedor vem desligado por padrão.
+            Usa sua conta Google Antigravity via o Antigravity CLI (<code>agy</code>) instalado nesta máquina. Sujeito aos limites e Termos de Uso da Google.
           </p>
         </div>
         <span className="ollama-flow__status" role="status">
@@ -183,12 +289,32 @@ export function AntigravitySetup({
             </div>
           )}
 
+          {loginError && (
+            <div className="provider-panel__error" role="alert">
+              <strong>{loginError}</strong>
+            </div>
+          )}
+
           {status && !status.installed && (
             <div className="codex-setup__notice" role="status">
               <strong>Instale o Antigravity CLI</strong>
               <p>
-                Baixe o pacote oficial (<code>agy</code>) na versão mínima &gt;= 1.1.1 e verifique novamente.
+                Baixe e instale o Google Antigravity (<code>agy</code>) na versão mínima &gt;= 1.1.1 em{' '}
+                <a href={ANTIGRAVITY_DOWNLOAD_URL} target="_blank" rel="noreferrer">
+                  antigravity.google
+                </a>{' '}
+                e clique em &ldquo;Verificar novamente&rdquo;.
               </p>
+              <div className="quick-setup__actions">
+                <button
+                  type="button"
+                  className="button button--primary"
+                  data-testid="antigravity-guided-download-btn"
+                  onClick={() => safeOpenUrl(ANTIGRAVITY_DOWNLOAD_URL)}
+                >
+                  Baixar e conectar
+                </button>
+              </div>
             </div>
           )}
 
@@ -201,18 +327,77 @@ export function AntigravitySetup({
             </div>
           )}
 
-          {status && status.installed && !status.authenticated && (
+          {status && status.installed && status.supported && !status.authenticated && (
             <div className="codex-setup__notice" role="status">
               <strong>Autenticação pendente no Antigravity CLI</strong>
               <p>
-                Abra <code>{status.login_command || 'agy'}</code> uma vez no terminal e entre com sua conta Google; depois clique em &ldquo;Verificar novamente&rdquo;.
+                Clique em entrar abaixo ou abra <code>{status.login_command || 'agy'}</code> uma vez no terminal e entre com sua conta Google; depois clique em &ldquo;Verificar novamente&rdquo;.
               </p>
+              <div className="quick-setup__actions">
+                <button
+                  type="button"
+                  className="button button--primary"
+                  data-testid="antigravity-guided-login-btn"
+                  disabled={loginPhase !== 'idle' || unavailable}
+                  onClick={() => void handleStartGuidedLogin()}
+                >
+                  {loginPhase === 'starting' ? 'Abrindo login…' : 'Entrar na minha conta'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(loginPhase === 'waiting_code' || loginPhase === 'completing') && (
+            <div className="cli-setup-card__code-box" {...protectedSurface}>
+              <label className="quick-setup__label" htmlFor="antigravity-guided-code-input">
+                Cole o código exibido no navegador
+              </label>
+              {loginAuthUrl && (
+                <div>
+                  <a
+                    className="quick-setup__ext-link"
+                    href={loginAuthUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Abrir página de login
+                  </a>
+                </div>
+              )}
+              <div className="quick-setup__key-row">
+                <input
+                  id="antigravity-guided-code-input"
+                  type="text"
+                  className="quick-setup__input"
+                  autoComplete="off"
+                  value={loginCode}
+                  placeholder="Cole o código ou link de retorno aqui"
+                  onChange={(event) => setLoginCode(event.target.value)}
+                />
+                <button
+                  type="button"
+                  className="button button--primary"
+                  disabled={loginPhase === 'completing'}
+                  onClick={() => void handleCompleteGuidedLogin()}
+                >
+                  {loginPhase === 'completing' ? 'Confirmando…' : 'Confirmar código'}
+                </button>
+                <button
+                  type="button"
+                  className="button button--secondary"
+                  disabled={loginPhase === 'completing'}
+                  onClick={() => void handleCancelGuidedLogin()}
+                >
+                  Cancelar
+                </button>
+              </div>
             </div>
           )}
 
           {isReady && status && (
             <div className="omniroute-step__success" role="status">
-              Antigravity CLI <code>v{status.version}</code> detectado e autenticado.
+              Antigravity CLI <code>v{status.version}</code> detectado e autenticado
+              {status.email ? ` (${status.email})` : ''}.
             </div>
           )}
 
@@ -284,7 +469,7 @@ export function AntigravitySetup({
             <button
               type="submit"
               className="button button--primary"
-              disabled={action.pending || checking || unavailable || !isReady || !riskAcknowledged}
+              disabled={!canSubmit}
             >
               {isSaving ? 'Salvando…' : 'Salvar e ativar'}
             </button>

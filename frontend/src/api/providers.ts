@@ -358,6 +358,7 @@ export type CodexCliStatus = {
   version: string | null
   supported: boolean
   authenticated: boolean
+  email?: string | null
   login_command: string
 }
 
@@ -371,6 +372,7 @@ function parseCodexCliStatus(value: unknown): CodexCliStatus {
     version: nullableString(data.version),
     supported: data.supported,
     authenticated: data.authenticated,
+    email: nullableString(data.email),
     login_command: typeof data.login_command === 'string' && data.login_command.length > 0 ? data.login_command : 'codex login',
   }
 }
@@ -388,6 +390,7 @@ export type AntigravityCliStatus = {
   version: string | null
   supported: boolean
   authenticated: boolean
+  email?: string | null
   login_command: string
 }
 
@@ -401,6 +404,7 @@ function parseAntigravityCliStatus(value: unknown): AntigravityCliStatus {
     version: nullableString(data.version),
     supported: data.supported,
     authenticated: data.authenticated,
+    email: nullableString(data.email),
     login_command: typeof data.login_command === 'string' && data.login_command.length > 0 ? data.login_command : 'agy',
   }
 }
@@ -418,6 +422,7 @@ export type ClaudeCliStatus = {
   version: string | null
   supported: boolean
   authenticated: boolean
+  email?: string | null
   login_command: string
   update_command: string
   validated_range: string | null
@@ -433,6 +438,7 @@ function parseClaudeCliStatus(value: unknown): ClaudeCliStatus {
     version: nullableString(data.version),
     supported: data.supported,
     authenticated: data.authenticated,
+    email: nullableString(data.email),
     login_command:
       typeof data.login_command === 'string' && data.login_command.length > 0
         ? data.login_command
@@ -485,6 +491,465 @@ export function updateClaudeCli(client: ApiClient, intent = client.createMutatio
     intent,
     timeoutMs: 330_000,
     parse: parseClaudeCliUpdateResult,
+  })
+}
+
+export const CLI_SETUP_PROVIDERS = ['claude-cli', 'openai-codex', 'google-antigravity'] as const
+export type CliSetupProviderId = (typeof CLI_SETUP_PROVIDERS)[number]
+
+export type CliSetupStatus = {
+  provider: CliSetupProviderId
+  orin_provider: ProviderName
+  installed: boolean
+  version: string | null
+  supported: boolean
+  authenticated: boolean
+  email: string | null
+  can_auto_install: boolean
+  install_method: 'npm' | 'manual_download' | string
+  requires_code_paste: boolean
+  requires_risk_ack: boolean
+  login_command: string
+  manual_install_command: string
+  download_url: string
+  npm_available: boolean
+}
+
+export type CliSetupInstallResult = {
+  ok: boolean
+  provider: CliSetupProviderId
+  already_installed: boolean
+  detected_after: boolean
+  requires_manual_download: boolean
+  error_code: string | null
+  message: string
+  detail: string | null
+  fallback_url: string | null
+  manual_command: string | null
+  status: CliSetupStatus
+}
+
+export type CliSetupLoginStartResult = {
+  session_id: string
+  provider: CliSetupProviderId
+  state: 'waiting_code' | 'waiting_browser' | 'completed' | 'failed'
+  auth_url: string | null
+  requires_code: boolean
+  authenticated?: boolean
+  expires_at: string | null
+  message: string | null
+  status: CliSetupStatus
+}
+
+export type CliSetupLoginPollResult = {
+  session_id: string
+  provider: CliSetupProviderId
+  state: 'waiting_code' | 'waiting_browser' | 'completed' | 'failed' | 'cancelled' | 'expired'
+  auth_url: string | null
+  requires_code: boolean
+  authenticated: boolean
+  error: string | null
+  status: CliSetupStatus
+}
+
+export type CliSetupTestResult = {
+  ok: boolean
+  connected: boolean
+  provider: CliSetupProviderId
+  diagnosis_code: 'ready' | 'not_installed' | 'unsupported_version' | 'not_authenticated' | 'error'
+  message: string
+  detail: string | null
+  status: CliSetupStatus
+}
+
+const CLI_SETUP_DEFAULTS: Record<
+  CliSetupProviderId,
+  {
+    orin_provider: ProviderName
+    can_auto_install: boolean
+    install_method: 'npm' | 'manual_download'
+    requires_code_paste: boolean
+    requires_risk_ack: boolean
+    login_command: string
+    manual_install_command: string
+    download_url: string
+  }
+> = {
+  'claude-cli': {
+    orin_provider: 'anthropic',
+    can_auto_install: true,
+    install_method: 'npm',
+    requires_code_paste: false,
+    requires_risk_ack: false,
+    login_command: 'claude auth login',
+    manual_install_command: 'npm install -g @anthropic-ai/claude-code',
+    download_url: 'https://docs.anthropic.com/en/docs/claude-code',
+  },
+  'openai-codex': {
+    orin_provider: 'openai-codex',
+    can_auto_install: true,
+    install_method: 'npm',
+    requires_code_paste: false,
+    requires_risk_ack: false,
+    login_command: 'codex login',
+    manual_install_command: 'npm install -g @openai/codex',
+    download_url: 'https://github.com/openai/codex',
+  },
+  'google-antigravity': {
+    orin_provider: 'google-antigravity',
+    can_auto_install: false,
+    install_method: 'manual_download',
+    requires_code_paste: true,
+    requires_risk_ack: true,
+    login_command: 'agy auth login --no-browser',
+    manual_install_command: 'https://antigravity.google',
+    download_url: 'https://antigravity.google',
+  },
+}
+
+function isCliSetupProviderId(value: unknown): value is CliSetupProviderId {
+  return typeof value === 'string' && (CLI_SETUP_PROVIDERS as readonly string[]).includes(value)
+}
+
+function parseCliSetupStatus(value: unknown, fallbackProvider?: CliSetupProviderId): CliSetupStatus {
+  const data = record(value)
+  const provider = isCliSetupProviderId(data.provider) ? data.provider : fallbackProvider
+  if (!provider) throw invalidResponseError()
+  if (typeof data.installed !== 'boolean') throw invalidResponseError()
+  if (typeof data.supported !== 'boolean') throw invalidResponseError()
+  if (typeof data.authenticated !== 'boolean') throw invalidResponseError()
+
+  const defaults = CLI_SETUP_DEFAULTS[provider]
+  const orinProvider =
+    typeof data.orin_provider === 'string' && PROVIDER_NAMES.includes(data.orin_provider as ProviderName)
+      ? (data.orin_provider as ProviderName)
+      : defaults.orin_provider
+
+  return {
+    provider,
+    orin_provider: orinProvider,
+    installed: data.installed,
+    version: nullableString(data.version),
+    supported: data.supported,
+    authenticated: data.authenticated,
+    email: nullableString(data.email),
+    can_auto_install:
+      typeof data.can_auto_install === 'boolean' ? data.can_auto_install : defaults.can_auto_install,
+    install_method:
+      typeof data.install_method === 'string' && data.install_method.length > 0
+        ? data.install_method
+        : defaults.install_method,
+    requires_code_paste:
+      typeof data.requires_code_paste === 'boolean'
+        ? data.requires_code_paste
+        : defaults.requires_code_paste,
+    requires_risk_ack:
+      typeof data.requires_risk_ack === 'boolean'
+        ? data.requires_risk_ack
+        : defaults.requires_risk_ack,
+    login_command:
+      typeof data.login_command === 'string' && data.login_command.length > 0
+        ? data.login_command
+        : defaults.login_command,
+    manual_install_command:
+      typeof data.manual_install_command === 'string' && data.manual_install_command.length > 0
+        ? data.manual_install_command
+        : defaults.manual_install_command,
+    download_url:
+      typeof data.download_url === 'string' && data.download_url.length > 0
+        ? data.download_url
+        : defaults.download_url,
+    npm_available: typeof data.npm_available === 'boolean' ? data.npm_available : true,
+  }
+}
+
+function fromLegacyCliStatus(
+  provider: CliSetupProviderId,
+  legacy: { installed: boolean; version: string | null; supported: boolean; authenticated: boolean; email?: string | null; login_command?: string },
+): CliSetupStatus {
+  const defaults = CLI_SETUP_DEFAULTS[provider]
+  return {
+    provider,
+    orin_provider: defaults.orin_provider,
+    installed: legacy.installed,
+    version: legacy.version,
+    supported: legacy.supported,
+    authenticated: legacy.authenticated,
+    email: legacy.email ?? null,
+    can_auto_install: defaults.can_auto_install,
+    install_method: defaults.install_method,
+    requires_code_paste: defaults.requires_code_paste,
+    requires_risk_ack: defaults.requires_risk_ack,
+    login_command: legacy.login_command || defaults.login_command,
+    manual_install_command: defaults.manual_install_command,
+    download_url: defaults.download_url,
+    npm_available: true,
+  }
+}
+
+function emptyCliSetupStatus(provider: CliSetupProviderId): CliSetupStatus {
+  return fromLegacyCliStatus(provider, {
+    installed: false,
+    version: null,
+    supported: false,
+    authenticated: false,
+    email: null,
+  })
+}
+
+async function fallbackSingleLegacyCliStatus(
+  client: ApiClient,
+  provider: CliSetupProviderId,
+  signal?: AbortSignal,
+): Promise<CliSetupStatus> {
+  if (provider === 'claude-cli') {
+    const legacy = await getClaudeCliStatus(client, signal)
+    return fromLegacyCliStatus(provider, legacy)
+  }
+  if (provider === 'openai-codex') {
+    const legacy = await getCodexCliStatus(client, signal)
+    return fromLegacyCliStatus(provider, legacy)
+  }
+  const legacy = await getAntigravityCliStatus(client, signal)
+  return fromLegacyCliStatus(provider, legacy)
+}
+
+export async function getAllCliSetupStatus(
+  client: ApiClient,
+  options: { refresh?: boolean; signal?: AbortSignal } = {},
+): Promise<CliSetupStatus[]> {
+  try {
+    return await client.request({
+      path: '/v1/cli-setup/status',
+      query: options.refresh ? { refresh: '1' } : undefined,
+      signal: options.signal,
+      parse: (value) => {
+        const items = Array.isArray(value)
+          ? value
+          : typeof value === 'object' && value !== null && Array.isArray((value as Record<string, unknown>).items)
+            ? ((value as Record<string, unknown>).items as unknown[])
+            : null
+        if (!items || items.length === 0) throw invalidResponseError()
+        return items.map((item) => parseCliSetupStatus(item))
+      },
+    })
+  } catch (error) {
+    if (options.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+      throw error
+    }
+    const settled = await Promise.allSettled(
+      CLI_SETUP_PROVIDERS.map((provider) => fallbackSingleLegacyCliStatus(client, provider, options.signal)),
+    )
+    return CLI_SETUP_PROVIDERS.map((provider, index) => {
+      const result = settled[index]
+      return result?.status === 'fulfilled' ? result.value : emptyCliSetupStatus(provider)
+    })
+  }
+}
+
+export async function getCliSetupStatus(
+  client: ApiClient,
+  provider: CliSetupProviderId,
+  options: { refresh?: boolean; signal?: AbortSignal } = {},
+): Promise<CliSetupStatus> {
+  try {
+    return await client.request({
+      path: `/v1/cli-setup/${encodeURIComponent(provider)}/status`,
+      query: options.refresh ? { refresh: '1' } : undefined,
+      signal: options.signal,
+      parse: (value) => parseCliSetupStatus(value, provider),
+    })
+  } catch (error) {
+    if (options.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+      throw error
+    }
+    return fallbackSingleLegacyCliStatus(client, provider, options.signal)
+  }
+}
+
+function parseCliSetupInstallResult(value: unknown, fallbackProvider: CliSetupProviderId): CliSetupInstallResult {
+  const data = record(value)
+  const provider = isCliSetupProviderId(data.provider) ? data.provider : fallbackProvider
+  return {
+    ok: data.ok === true,
+    provider,
+    already_installed: data.already_installed === true,
+    detected_after: data.detected_after === true,
+    requires_manual_download: data.requires_manual_download === true,
+    error_code: nullableString(data.error_code),
+    message: typeof data.message === 'string' ? data.message : '',
+    detail: nullableString(data.detail),
+    fallback_url: nullableString(data.fallback_url),
+    manual_command: nullableString(data.manual_command),
+    status: data.status ? parseCliSetupStatus(data.status, provider) : emptyCliSetupStatus(provider),
+  }
+}
+
+export function installCliProvider(
+  client: ApiClient,
+  provider: CliSetupProviderId,
+  intent = client.createMutationIntent(),
+): Promise<CliSetupInstallResult> {
+  return client.request({
+    path: `/v1/cli-setup/${encodeURIComponent(provider)}/install`,
+    method: 'POST',
+    intent,
+    timeoutMs: 300_000,
+    parse: (value) => parseCliSetupInstallResult(value, provider),
+  })
+}
+
+function parseCliSetupTestResult(value: unknown, fallbackProvider: CliSetupProviderId): CliSetupTestResult {
+  const data = record(value)
+  const provider = isCliSetupProviderId(data.provider) ? data.provider : fallbackProvider
+  const rawDiag = typeof data.diagnosis_code === 'string' ? data.diagnosis_code : 'error'
+  const diagnosisCode: CliSetupTestResult['diagnosis_code'] =
+    rawDiag === 'ready' ||
+    rawDiag === 'not_installed' ||
+    rawDiag === 'unsupported_version' ||
+    rawDiag === 'not_authenticated' ||
+    rawDiag === 'error'
+      ? rawDiag
+      : 'error'
+  return {
+    ok: data.ok === true,
+    connected: data.connected === true,
+    provider,
+    diagnosis_code: diagnosisCode,
+    message: typeof data.message === 'string' ? data.message : '',
+    detail: nullableString(data.detail),
+    status: data.status ? parseCliSetupStatus(data.status, provider) : emptyCliSetupStatus(provider),
+  }
+}
+
+export function testCliProvider(
+  client: ApiClient,
+  provider: CliSetupProviderId,
+  intent = client.createMutationIntent(),
+): Promise<CliSetupTestResult> {
+  return client.request({
+    path: `/v1/cli-setup/${encodeURIComponent(provider)}/test`,
+    method: 'POST',
+    intent,
+    parse: (value) => parseCliSetupTestResult(value, provider),
+  })
+}
+
+function parseCliSetupLoginStartResult(
+  value: unknown,
+  fallbackProvider: CliSetupProviderId,
+): CliSetupLoginStartResult {
+  const data = record(value)
+  const provider = isCliSetupProviderId(data.provider) ? data.provider : fallbackProvider
+  const rawState = typeof data.state === 'string' ? data.state : 'waiting_browser'
+  const state: CliSetupLoginStartResult['state'] =
+    rawState === 'waiting_code' ||
+    rawState === 'waiting_browser' ||
+    rawState === 'completed' ||
+    rawState === 'failed'
+      ? rawState
+      : 'waiting_browser'
+  return {
+    session_id: typeof data.session_id === 'string' ? data.session_id : '',
+    provider,
+    state,
+    auth_url: nullableString(data.auth_url),
+    requires_code: data.requires_code === true,
+    authenticated: typeof data.authenticated === 'boolean' ? data.authenticated : undefined,
+    expires_at: nullableString(data.expires_at),
+    message: nullableString(data.message),
+    status: data.status ? parseCliSetupStatus(data.status, provider) : emptyCliSetupStatus(provider),
+  }
+}
+
+export function startCliSetupLogin(
+  client: ApiClient,
+  provider: CliSetupProviderId,
+  intent = client.createMutationIntent(),
+): Promise<CliSetupLoginStartResult> {
+  return client.request({
+    path: `/v1/cli-setup/${encodeURIComponent(provider)}/login/start`,
+    method: 'POST',
+    intent,
+    parse: (value) => parseCliSetupLoginStartResult(value, provider),
+  })
+}
+
+function parseCliSetupLoginPollResult(
+  value: unknown,
+  fallbackProvider: CliSetupProviderId,
+): CliSetupLoginPollResult {
+  const data = record(value)
+  const provider = isCliSetupProviderId(data.provider) ? data.provider : fallbackProvider
+  const rawState = typeof data.state === 'string' ? data.state : 'waiting_browser'
+  const state: CliSetupLoginPollResult['state'] =
+    rawState === 'waiting_code' ||
+    rawState === 'waiting_browser' ||
+    rawState === 'completed' ||
+    rawState === 'failed' ||
+    rawState === 'cancelled' ||
+    rawState === 'expired'
+      ? rawState
+      : 'waiting_browser'
+  return {
+    session_id: typeof data.session_id === 'string' ? data.session_id : '',
+    provider,
+    state,
+    auth_url: nullableString(data.auth_url),
+    requires_code: data.requires_code === true,
+    authenticated: data.authenticated === true,
+    error: nullableString(data.error),
+    status: data.status ? parseCliSetupStatus(data.status, provider) : emptyCliSetupStatus(provider),
+  }
+}
+
+export function pollCliSetupLogin(
+  client: ApiClient,
+  provider: CliSetupProviderId,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<CliSetupLoginPollResult> {
+  return client.request({
+    path: `/v1/cli-setup/${encodeURIComponent(provider)}/login/${encodeURIComponent(sessionId)}`,
+    signal,
+    parse: (value) => parseCliSetupLoginPollResult(value, provider),
+  })
+}
+
+export function completeCliSetupLogin(
+  client: ApiClient,
+  provider: CliSetupProviderId,
+  sessionId: string,
+  codeOrUrl: string,
+  intent = client.createMutationIntent(),
+): Promise<CliSetupLoginPollResult> {
+  return client.request({
+    path: `/v1/cli-setup/${encodeURIComponent(provider)}/login/${encodeURIComponent(sessionId)}/complete`,
+    method: 'POST',
+    intent,
+    body: { code_or_url: codeOrUrl },
+    parse: (value) => parseCliSetupLoginPollResult(value, provider),
+  })
+}
+
+export function cancelCliSetupLogin(
+  client: ApiClient,
+  provider: CliSetupProviderId,
+  sessionId: string,
+  intent = client.createMutationIntent(),
+): Promise<{ ok: boolean; session_id: string; provider: CliSetupProviderId }> {
+  return client.request({
+    path: `/v1/cli-setup/${encodeURIComponent(provider)}/login/${encodeURIComponent(sessionId)}/cancel`,
+    method: 'POST',
+    intent,
+    parse: (value) => {
+      const data = record(value)
+      return {
+        ok: data.ok === true,
+        session_id: typeof data.session_id === 'string' ? data.session_id : sessionId,
+        provider: isCliSetupProviderId(data.provider) ? data.provider : provider,
+      }
+    },
   })
 }
 

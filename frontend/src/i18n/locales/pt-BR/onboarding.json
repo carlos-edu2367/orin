@@ -26,6 +26,8 @@
     "personalReadyTitle": "Seu provedor de IA está conectado",
     "personalReadyDescription": "Tudo está configurado e pronto para sua primeira conversa.",
     "instantContinue": "Continuar para o seu Pulse",
+    "changeConnection": "Escolher ou conectar outra IA",
+    "activeConnectionsTitle": "Conexões ativas",
     "providerPickerTitle": "Conectar um provedor",
     "providerPickerSubtitle": "Cole uma chave de API para liberar conversa, voz e ajuda proativa.",
     "apiKeyLabel": "Chave de API",
