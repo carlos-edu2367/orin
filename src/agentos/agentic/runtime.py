@@ -2120,7 +2120,9 @@ class AgenticTurnRuntime:
                     self._life(turn, "running")
                     continue
                 from .background_wait import (
+                    background_wait_timeout,
                     has_pending_background_work,
+                    should_wake_for_queued_turn,
                     take_background_notifications,
                     wait_for_background_work,
                     waiting_labels,
@@ -2143,12 +2145,18 @@ class AgenticTurnRuntime:
                         agents=waiting_labels(conv_id, self.toolset),
                     )
                     rem_sec = max(0.1, (deadline - self.clock()).total_seconds())
+                    wait_sec = background_wait_timeout(
+                        conv_id,
+                        self.toolset,
+                        remaining_deadline_seconds=rem_sec,
+                    )
                     wait_for_background_work(
                         conv_id,
                         self.toolset,
-                        timeout=rem_sec,
+                        timeout=wait_sec,
                         cancelled=lambda: self.cancelled(turn),
-                        extra_wake=lambda: self._has_queued_inputs(turn),
+                        extra_wake=lambda _conv_id=conv_id: self._has_queued_inputs(turn)
+                        or should_wake_for_queued_turn(_conv_id, self.store, turn),
                     )
                     if self.cancelled(turn):
                         return self._cancel(turn, iteration, action_count)

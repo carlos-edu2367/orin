@@ -19,6 +19,7 @@ from agentos.agentic.tools._shared import (
     _process_is_running,
     _terminate_pid,
     _schema,
+    is_verification_command,
     poll_background_popen,
     terminate_background_job,
 )
@@ -29,6 +30,26 @@ from agentos.agentic.tools.spec import ToolSpec, ToolInput
 _LONG_LIVED_CMD_RE = re.compile(r"(--watch\b|\s-w\b|\bwatch\b|\bnodemon\b|tail\s+-f\b|Get-Content\b.*-Wait\b|\bserve\b)", re.IGNORECASE)
 _EXPLICIT_BG_PYTHON_SERVER_RE = re.compile(
     r"\b(?:python(?:\d+(?:\.\d+)?)?|py)(?:\.exe)?\s+(?:-\S++\s++)*+(?:[\w./\\-]*?(?:server|app|main|manage|run|wsgi|asgi)\.py)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_BG_INTERACTIVE_CMD_RE = re.compile(
+    r"(?:"
+    r"\bauth\s+(?:application-default\s+)?login\b|"
+    r"\b(?:claude|gh|gcloud|az|aws(?:\s+sso)?|codex|agy|antigravity|"
+    r"npm|yarn|pnpm|docker|podman|heroku|vercel|netlify|fly(?:ctl)?|"
+    r"railway|stripe|supabase|firebase|wrangler|huggingface-cli|hf|"
+    r"tailscale|cloudflared|ngrok)\s+(?:auth\s+)?login\b|"
+    r"\bssh\s+(?:[^\n;&|\"']*\s)?-[A-Za-z]*(?:[LRD]\S*|N(?=[A-Za-z]*(?:\s|$)))|"
+    r"\bkubectl\s+port-forward\b|"
+    r"\b(?:ngrok\s+(?:http|tcp|tls|start)|cloudflared\s+tunnel)\b|"
+    r"\btailscale\s+(?:up|funnel|serve)\b|"
+    r"\bdocker(?:\s+compose|-compose)\s+up\b(?![^\n;&|]*(?:\s-d\b|\s--detach\b))|"
+    r"\b(?:docker(?:\s+compose|-compose)?|kubectl)\s+logs\s+(?:[^\n;&|]*\s)?(?:-f|--follow)\b"
+    r")",
+    re.IGNORECASE,
+)
+_EXPLICIT_BG_INTERACTIVE_DESC_RE = re.compile(
+    r"\b(?:oauth2?|auth\s+login|cli\s+login|login\s+flow|device[- ]code|port[- ]forward|ssh\s+tunnel)\b",
     re.IGNORECASE,
 )
 MAX_PROCESS_WAIT_SECONDS = 600
@@ -73,14 +94,22 @@ class ShellTaskTools:
         return content
 
     def _is_long_lived(self, entry: Mapping[str, Any]) -> bool:
-        """A server or watcher the model started on purpose to keep running; a turn does not wait for one."""
+        """A server, watcher, tunnel, or interactive auth flow meant to keep running; a turn does not wait for one."""
         if entry.get("backgrounded_by_tool_cap") or entry.get("backgrounded_by_time"):
             return False  # a foreground job that outgrew one tool call: it is meant to finish
         command = str(entry.get("command") or "")
         if entry.get("detected_url") or _DEV_SERVER_CMD_RE.search(command) or _LONG_LIVED_CMD_RE.search(command):
             return True
-        if not entry.get("auto_backgrounded") and _EXPLICIT_BG_PYTHON_SERVER_RE.search(command):
-            return True
+        if not entry.get("auto_backgrounded"):
+            if _EXPLICIT_BG_PYTHON_SERVER_RE.search(command) or _EXPLICIT_BG_INTERACTIVE_CMD_RE.search(command):
+                return True
+            description = str(entry.get("description") or "")
+            if (
+                description
+                and not is_verification_command(command)
+                and _EXPLICIT_BG_INTERACTIVE_DESC_RE.search(description)
+            ):
+                return True
         return bool(_SERVER_READY_RE.search(self._background_log_text(str(entry.get("log_path") or ""))[-8_000:]))
 
     def awaited_background_processes(self) -> list[dict[str, Any]]:
@@ -92,7 +121,11 @@ class ShellTaskTools:
                 continue
             running, _ = self._background_status(pid)
             if running:
-                rows.append({"pid": pid, "label": str(entry.get("description") or entry.get("command") or "")[:80]})
+                rows.append({
+                    "pid": pid,
+                    "label": str(entry.get("description") or entry.get("command") or "")[:80],
+                    "auto_backgrounded": bool(entry.get("auto_backgrounded")),
+                })
         return rows
 
     def _finished_unnotified_pids(self) -> list[int]:

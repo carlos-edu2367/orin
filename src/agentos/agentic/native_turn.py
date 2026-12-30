@@ -4584,6 +4584,11 @@ class NativeTurnRunner:
                         and has_pending_background_work(conv_id, bg_toolset, since_monotonic=since_mono)
                         and self.runtime._bg_continuations < MAX_BACKGROUND_CONTINUATIONS
                     ):
+                        from .background_wait import (
+                            background_wait_timeout,
+                            should_wake_for_queued_turn,
+                        )
+
                         self.runtime._bg_continuations += 1
                         self.runtime._life(
                             self.turn,
@@ -4593,6 +4598,11 @@ class NativeTurnRunner:
                         rem_timeout = max(
                             0.1,
                             self._remaining_deadline_monotonic() - time.monotonic(),
+                        )
+                        wait_timeout = background_wait_timeout(
+                            conv_id,
+                            bg_toolset,
+                            remaining_deadline_seconds=rem_timeout,
                         )
                         if not persistent_stdin and handle is not None:
                             try:
@@ -4604,10 +4614,13 @@ class NativeTurnRunner:
                         wait_for_background_work(
                             conv_id,
                             bg_toolset,
-                            timeout=rem_timeout,
+                            timeout=wait_timeout,
                             cancelled=lambda: self.runtime.cancelled(self.turn),
-                            extra_wake=lambda: self.runtime._has_queued_inputs(
+                            extra_wake=lambda _conv_id=conv_id: self.runtime._has_queued_inputs(
                                 self.turn
+                            )
+                            or should_wake_for_queued_turn(
+                                _conv_id, self.runtime.store, self.turn
                             ),
                         )
                         if self.runtime.cancelled(self.turn):

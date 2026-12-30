@@ -565,6 +565,7 @@ class BashTools:
                     "log_path": log_relative,
                     "created": created_ts,
                     "status": "running",
+                    "auto_backgrounded": False,
                 }
                 self._turn_background_pids.add(process.pid)
                 artifacts = self._command_artifacts(change_baseline, tracking_since)
