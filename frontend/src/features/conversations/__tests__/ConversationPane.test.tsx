@@ -344,4 +344,94 @@ describe('ConversationPane (variant="panel")', () => {
       model_id: 'openai/gpt-5',
     })
   })
+
+  it('reopens a cached conversation immediately without a loading flash and reuses cached composer catalogs', async () => {
+    let blockSecondSnapshot = false
+    const deferred: { release?: () => void } = {}
+    let customAgentCalls = 0
+    let pluginCommandCalls = 0
+    let skillCalls = 0
+    let snapshotCalls = 0
+
+    const base = createPanelTestClient({ conversationId: 'conv_cached_pane' })
+    const wrappedFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url ?? String(input)
+      if (url.includes('/v1/custom-agents')) {
+        customAgentCalls += 1
+        return jsonResponse({ agents: [] })
+      }
+      if (url.includes('/v1/plugins/commands')) {
+        pluginCommandCalls += 1
+        return jsonResponse([])
+      }
+      if (url.includes('/v1/skills')) {
+        skillCalls += 1
+        return jsonResponse({ items: [], next_cursor: null })
+      }
+      if (
+        url.includes('/v1/conversations/conv_cached_pane') &&
+        !url.includes('/events') &&
+        !url.includes('/queue') &&
+        !url.includes('/permissions') &&
+        !url.includes('/agent-runs') &&
+        !url.includes('/commands') &&
+        !url.includes('/goals') &&
+        !url.includes('/workspace') &&
+        !url.includes('/worktree')
+      ) {
+        snapshotCalls += 1
+        if (blockSecondSnapshot && snapshotCalls >= 2) {
+          await new Promise<void>((resolve) => {
+            deferred.release = resolve
+          })
+        }
+      }
+      return base.fetchImpl(input, init)
+    })
+    const client = new ApiClient({ fetchImpl: wrappedFetch, maxAttempts: 1 })
+
+    const first = render(
+      <ConversationPane
+        conversationId="conv_cached_pane"
+        client={client}
+        variant="panel"
+      />,
+    )
+
+    expect(await screen.findByText('Navegador aberto com sucesso.')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(customAgentCalls).toBe(1)
+      expect(pluginCommandCalls).toBe(1)
+      expect(skillCalls).toBe(1)
+    })
+
+    // Simulate switching tabs (unmount + remount with the same ApiClient) while the
+    // background revalidation snapshot is still in flight.
+    first.unmount()
+    blockSecondSnapshot = true
+
+    render(
+      <ConversationPane
+        conversationId="conv_cached_pane"
+        client={client}
+        variant="panel"
+      />,
+    )
+
+    // Messages and activities render synchronously from cache without blocking placeholder.
+    expect(screen.queryByText('Carregando conversa…')).not.toBeInTheDocument()
+    expect(screen.getByText('Abra o navegador na área de trabalho')).toBeInTheDocument()
+    expect(screen.getByText('Navegador aberto com sucesso.')).toBeInTheDocument()
+    expect(screen.getByText('Executou comando no desktop')).toBeInTheDocument()
+
+    // Composer global catalogs were served from the 60s TTL cache without redundant requests.
+    await waitFor(() => {
+      expect(snapshotCalls).toBeGreaterThanOrEqual(2)
+    })
+    expect(customAgentCalls).toBe(1)
+    expect(pluginCommandCalls).toBe(1)
+    expect(skillCalls).toBe(1)
+
+    deferred.release?.()
+  })
 })

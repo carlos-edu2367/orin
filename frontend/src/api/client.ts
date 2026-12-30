@@ -37,6 +37,8 @@ export type StreamRequestOptions = {
   signal?: AbortSignal
 }
 
+const BROWSER_DEFAULT_CACHE_SCOPE_BY_FETCH = new WeakMap<typeof fetch, object>()
+
 export class ApiClient {
   private readonly baseUrl: string
   private readonly bearerToken?: string
@@ -46,8 +48,9 @@ export class ApiClient {
   private readonly maxAttempts: number
   private readonly retryDelayMs: number
   private readonly createKey: () => string
+  private readonly cacheScopeObj: object
 
-  constructor(options: ApiClientOptions = {}) {
+  constructor(options: ApiClientOptions = {}, cacheScope?: object) {
     this.baseUrl = options.baseUrl?.replace(/\/$/, '') ?? ''
     this.bearerToken = options.bearerToken
     this.csrfSource = options.csrfToken
@@ -56,6 +59,17 @@ export class ApiClient {
     this.maxAttempts = Math.max(1, Math.min(options.maxAttempts ?? 2, 3))
     this.retryDelayMs = Math.max(0, options.retryDelayMs ?? 250)
     this.createKey = options.createIdempotencyKey ?? defaultIdempotencyKey
+    this.cacheScopeObj = cacheScope ?? this
+  }
+
+  /**
+   * Stable object key identifying the in-memory cache scope for this client.
+   * Clients created via `createBrowserApiClient()` without custom `baseUrl` or
+   * `fetchImpl` share a scope bound to the active `globalThis.fetch` so
+   * remounted views reuse cached snapshots while custom/test clients stay isolated.
+   */
+  cacheScope(): object {
+    return this.cacheScopeObj
   }
 
   private csrf(): string | undefined {
@@ -268,11 +282,20 @@ export function createBrowserApiClient(options: BrowserApiClientOptions = {}): A
   const bootstrap = typeof document === 'undefined'
     ? { status: 'missing_csrf' as const }
     : readBrowserSessionBootstrap(document)
+  const useSharedBrowserScope = !options.baseUrl && !options.fetchImpl
+  let sharedScope: object | undefined
+  if (useSharedBrowserScope && typeof fetch === 'function') {
+    sharedScope = BROWSER_DEFAULT_CACHE_SCOPE_BY_FETCH.get(fetch)
+    if (!sharedScope) {
+      sharedScope = {}
+      BROWSER_DEFAULT_CACHE_SCOPE_BY_FETCH.set(fetch, sharedScope)
+    }
+  }
   if (bootstrap.status === 'session') {
-    return new ApiClient({ ...options, csrfToken: getSessionCsrf, onUnauthenticated: notifyUnauthenticated, maxAttempts: 1 })
+    return new ApiClient({ ...options, csrfToken: getSessionCsrf, onUnauthenticated: notifyUnauthenticated, maxAttempts: 1 }, sharedScope)
   }
   const csrfToken = bootstrap.status === 'ready' ? bootstrap.csrfToken : undefined
-  return new ApiClient({ ...options, csrfToken, maxAttempts: 1 })
+  return new ApiClient({ ...options, csrfToken, maxAttempts: 1 }, sharedScope)
 }
 
 function defaultIdempotencyKey(): string {
