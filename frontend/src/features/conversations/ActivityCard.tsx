@@ -1,4 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { parseServerTime } from '../../lib/serverTime'
 import { useEffect, useId, useState } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { resumeConversationTurn } from '../../api/conversations'
@@ -352,7 +353,7 @@ function ActivityDetailRow({ event, conversationId, onPreview, folded = [] }: { 
 }
 
 export function formatTime(value: string): string {
-  const parsed = new Date(value)
+  const parsed = new Date(parseServerTime(value))
   if (Number.isNaN(parsed.getTime())) return ''
   return parsed.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }

@@ -36,7 +36,7 @@ test.describe('W7 settings editors (Batch E)', () => {
       ['/settings/trusted-folders', '#section-trusted-folders', 'Pastas confiáveis'],
     ] as const) {
       await page.goto(path)
-      await expect(page.locator(sectionSelector).getByRole('heading', { level: 2, name: heading })).toBeVisible()
+      await expect(page.locator(`${sectionSelector} .settings-section__head`).getByRole('heading', { level: 2, name: heading })).toBeVisible()
       await expect(page.locator(sectionSelector).getByText('Carregando…')).toHaveCount(0)
       await expectNoSeriousA11yViolations(page)
     }

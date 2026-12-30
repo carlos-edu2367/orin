@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { parseServerTime } from '../../lib/serverTime'
 import type { ApiClient } from '../../api/client'
 import { ApiError } from '../../api/errors'
 import {
@@ -29,7 +30,7 @@ function eventLabel(event: string): string {
 
 function formatDate(iso: string | null): string {
   if (!iso) return ''
-  const parsed = new Date(iso)
+  const parsed = new Date(parseServerTime(iso))
   if (Number.isNaN(parsed.getTime())) return iso
   return parsed.toLocaleString('pt-BR')
 }

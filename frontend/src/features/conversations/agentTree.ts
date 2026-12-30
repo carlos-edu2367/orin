@@ -1,4 +1,5 @@
 import type { ConversationActivityEvent } from './activityTypes'
+import { parseServerTime } from '../../lib/serverTime'
 
 /**
  * The delegation tree of a turn's subagents (a subagent may start its own). Items come back depth-first — each
@@ -214,7 +215,7 @@ const AUTHORITATIVE_NON_RUNNING_STATES: ReadonlySet<AgentRunState> = new Set([
 
 function timestampMs(iso: string | null | undefined): number | null {
   if (!iso) return null
-  const parsed = Date.parse(iso)
+  const parsed = parseServerTime(iso)
   return Number.isFinite(parsed) ? parsed : null
 }
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { parseServerTime } from '../../lib/serverTime'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { type ApiClient, createBrowserApiClient } from '../../api/client'
 import {
@@ -67,7 +68,7 @@ export function writeProjectInstructions(projectId: string, items: string[]): vo
 
 function formatChatRelativeTime(chat: ProjectChat): string {
   if (chat.updated_at) {
-    const parsed = Date.parse(chat.updated_at)
+    const parsed = parseServerTime(chat.updated_at)
     if (Number.isFinite(parsed)) {
       const diffMs = Math.max(0, Date.now() - parsed)
       const mins = Math.floor(diffMs / 60000)

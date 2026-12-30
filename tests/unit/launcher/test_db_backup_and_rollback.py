@@ -166,7 +166,7 @@ def test_backup_retention_keeps_two_and_enforces_free_space_and_integrity(
     # Corrupted backup fails closed and deletes .part file
     monkeypatch.setattr(db_backup.shutil, "disk_usage", lambda _p: Usage(10**12, 0, 10**12))
 
-    def _corrupt(_path: Path) -> None:
+    def _corrupt(_path: Path, **_options: object) -> None:
         raise BackupIntegrityError("corrupted page")
 
     monkeypatch.setattr(db_backup, "verify_sqlite_integrity", _corrupt)
@@ -395,3 +395,18 @@ def test_backup_progress_callback_failure_never_aborts_backup(tmp_path: Path) ->
     assert backup.is_file()
     assert calls
     assert len(calls) == len(set(calls))
+
+
+def test_backup_removes_copies_cut_in_the_middle_and_says_when_it_is_checking(tmp_path: Path) -> None:
+    db_path = tmp_path / "orin.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("create table t (x integer)")
+    target = db_backup.backups_dir_for(db_path)
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ("orin.db.pre-1.4.2-old.sqlite.part", "orin.db.pre-1.4.2-old.sqlite.part-wal"):
+        (target / name).write_bytes(b"half")
+    messages: list[str] = []
+    final = create_verified_backup(db_path, previous_version="1.5.8", previous_revision="0091", progress_cb=messages.append)
+    assert final.is_file()
+    assert not list(target.glob("*.part*"))
+    assert messages[-1].startswith("Conferindo")

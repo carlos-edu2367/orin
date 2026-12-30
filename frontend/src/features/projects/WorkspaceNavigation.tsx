@@ -1,4 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { parseServerTime } from '../../lib/serverTime'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { ApiClient, createBrowserApiClient } from '../../api/client'
@@ -95,7 +96,7 @@ export function formatRelativeShort(
   t: TranslateFn = (key, params) => translate(DEFAULT_UI_LOCALE, key, params),
 ): string {
   if (!isoDate) return t('common.time.justNow')
-  const ts = Date.parse(isoDate)
+  const ts = parseServerTime(isoDate)
   if (!Number.isFinite(ts)) return t('common.time.justNow')
   const diffMs = Math.max(0, Date.now() - ts)
   const mins = Math.floor(diffMs / 60000)

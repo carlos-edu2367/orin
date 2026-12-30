@@ -704,6 +704,17 @@ def _serialize_queue_attachments(attachments: Sequence[Mapping[str, object]] | N
 
 # Rodada 3 do red team (R3-B1): queued text that may join a turn running in full autonomy is the person's own text or
 # text whose sender held the person's authority.
+_STOPPED_TURN_STATES: tuple[str, ...] = ("cancelling", "cancelled")
+
+
+def _turn_not_stopped(turn: Mapping[str, object]):
+    """SQL condition: the person has not stopped this turn (checked in the same statement that takes the text)."""
+    return ~select(conversation_turns.c.turn_id).where(
+        conversation_turns.c.turn_id == str(turn.get("turn_id") or ""),
+        conversation_turns.c.state.in_(_STOPPED_TURN_STATES),
+    ).exists()
+
+
 _QUEUED_WITH_PERSON_AUTHORITY = or_(
     func.coalesce(conversation_input_queue.c.origin, "user") == "user",
     conversation_input_queue.c.person_authority.is_(True),
@@ -3657,6 +3668,7 @@ class PostgresChatStore:
             conversation_input_queue.c.conversation_id == str(turn["conversation_id"]),
             conversation_input_queue.c.user_id == str(turn["user_id"]),
             conversation_input_queue.c.state == "pending",
+            _turn_not_stopped(turn),
         ]
         if not turn_acts_for_person(turn):
             conditions.append(func.coalesce(conversation_input_queue.c.origin, "user") != "user")
@@ -3789,7 +3801,11 @@ class PostgresChatStore:
         user_id: str,
         queue_id: str,
     ) -> dict[str, object]:
-        """Atomically cancel a pending queued input for deferral, raising 404/409 otherwise."""
+        """Atomically cancel a pending queued input for deferral, raising 404/409 otherwise.
+
+        The person's own text that a turn took and was then stopped before answering counts as pending: "send now"
+        stops the turn exactly to have that text answered.
+        """
         now = datetime.now(UTC)
         with self._engine.begin() as c:
             self._owned(c, conversation_id, user_id)
@@ -3809,7 +3825,17 @@ class PostgresChatStore:
             )).mappings().first()
             if row is None:
                 raise ApplicationNotFoundError(str(queue_id))
-            if str(row["state"] or "") != "pending":
+            current = str(row["state"] or "")
+            taken_by_stopped_turn = (
+                current == "injected"
+                and str(row.get("origin") or "user") == "user"
+                and bool(row.get("turn_id"))
+                and c.execute(select(conversation_turns.c.turn_id).where(
+                    conversation_turns.c.turn_id == str(row["turn_id"]),
+                    conversation_turns.c.state.in_(_STOPPED_TURN_STATES),
+                )).first() is not None
+            )
+            if current != "pending" and not taken_by_stopped_turn:
                 raise ApplicationConflictError(
                     str(queue_id),
                     code="QUEUED_INPUT_NOT_PENDING",
@@ -3819,7 +3845,7 @@ class PostgresChatStore:
                 conversation_input_queue.c.queue_id == str(queue_id),
                 conversation_input_queue.c.conversation_id == conversation_id,
                 conversation_input_queue.c.user_id == user_id,
-                conversation_input_queue.c.state == "pending",
+                conversation_input_queue.c.state == current,
             ).values(state="cancelled", updated_at=now))
             if result.rowcount != 1:
                 raise ApplicationConflictError(
@@ -3890,6 +3916,9 @@ class PostgresChatStore:
             conversation_input_queue.c.user_id == str(turn["user_id"]),
             conversation_input_queue.c.state == "pending",
         ]
+        # A stopped turn answers nobody: a worker that is still unwinding must not take what the person just sent.
+        still_live = [_turn_not_stopped(turn)] if state == "injected" else []
+        conditions.extend(still_live)
         if state == "injected" and not turn_acts_for_person(turn):
             conditions.append(func.coalesce(conversation_input_queue.c.origin, "user") != "user")
         if queue_ids is not None:
@@ -3909,6 +3938,7 @@ class PostgresChatStore:
             for row in rows:
                 result = c.execute(update(conversation_input_queue).where(
                     conversation_input_queue.c.queue_id == row["queue_id"], conversation_input_queue.c.state == "pending",
+                    *still_live,
                 ).values(state=state, turn_id=str(turn.get("turn_id") or "") or None, updated_at=now))
                 if result.rowcount == 1:
                     claimed.append({

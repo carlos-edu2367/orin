@@ -217,3 +217,9 @@ def test_every_phase_publishes_a_set_a_small_model_can_navigate() -> None:
 def test_every_phase_says_what_it_expects() -> None:
     for phase in Phase:
         assert PHASE_INSTRUCTIONS[phase].startswith("## Agora")
+
+
+def test_theme_tools_are_available_while_working_in_chat() -> None:
+    assert "theme" in kinds_for(None, phase=Phase.ORIENT)
+    assert "theme" in kinds_for(None, phase=Phase.EXECUTE)
+    assert "theme" not in kinds_for(None, phase=Phase.VERIFY)

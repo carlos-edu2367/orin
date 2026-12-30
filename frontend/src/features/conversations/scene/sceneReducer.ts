@@ -1,4 +1,5 @@
 import type { ConversationActivityEvent } from '../activityTypes'
+import { parseServerTime } from '../../../lib/serverTime'
 import { orderAgentTree } from '../agentTree'
 import { formatTimeHHMM, sanitizeText } from '../teamActivityModel'
 import { isAgentTool, stationForTool } from './sceneStations'
@@ -157,7 +158,7 @@ function parseTimestampMs(raw?: string): number | null {
     cachedTimestampMs = null
     return null
   }
-  const ms = Date.parse(cleaned)
+  const ms = parseServerTime(cleaned)
   const valid = Number.isFinite(ms) ? ms : null
   cachedTimestampRaw = raw
   cachedTimestampMs = valid

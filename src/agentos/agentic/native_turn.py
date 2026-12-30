@@ -179,6 +179,9 @@ def builtin_tool_reminder(tool_name: str, alternatives: Sequence[str], *, prefix
         lines.append("Nothing replaces it here: go on with the task using the tools you have.")
     return "\n".join(lines)
 
+# The CLI needs a number even when the turn has no iteration ceiling (Code mode).
+DEFAULT_CLI_MAX_TURNS = 1_000
+
 _REFUSAL_REASONS: dict[str, str] = {
     "REPEATED_TOOL_FAILURE": "the same tool call failed 3 times in a row",
     "WAITING_USER": "the turn is waiting for the person's answer",
@@ -3942,7 +3945,7 @@ class NativeTurnRunner:
             _LOGGER.warning("claude_cli native turn refused: unsafe working directory %s", native_cwd, exc_info=True)
             return self.runtime._fail(self.turn, "PROVIDER_STREAM_NOT_STARTED", 1, 0)
         limits = self.runtime.limits
-        max_turns = int(limits.max_iterations or 200)
+        max_turns = int(limits.max_iterations or DEFAULT_CLI_MAX_TURNS)
         if limits.max_turns is not None and limits.max_turns > 0:
             max_turns = min(max_turns, int(limits.max_turns))
         # The classic loop fails with MAX_TURNS when that limit is the binding one.

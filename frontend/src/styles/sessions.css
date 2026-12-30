@@ -98,8 +98,8 @@
 .session-tabs__hint { padding: 4px 10px; color: var(--orin-accent, var(--signal)); font-size: 12px; white-space: nowrap; }
 
 .session-tab {
-  position: relative; display: flex; align-items: center; gap: 7px; flex: 0 0 auto;
-  min-width: 112px; max-width: 220px; height: 30px; padding: 0 5px 0 9px; border-radius: var(--orin-part-tab-radius, var(--orin-r-8));
+  position: relative; display: flex; align-items: center; gap: 7px; flex: 0 1 auto;
+  min-width: 104px; max-width: 220px; height: 30px; padding: 0 10px 0 9px; border-radius: var(--orin-part-tab-radius, var(--orin-r-8));
   border: var(--orin-part-tab-border-width, var(--orin-border-w)) var(--orin-part-tab-border-style, solid) var(--orin-part-tab-border-color, transparent); color: var(--orin-part-tab-color, var(--orin-text-secondary, var(--muted))); font-size: 12.5px;
   cursor: pointer; user-select: none; -webkit-app-region: no-drag;
   transition: background .15s, color .15s, border-color .15s;
@@ -119,6 +119,9 @@
   color: var(--orin-text-primary, var(--text));
   box-shadow: inset 0 -2px 0 var(--orin-accent, var(--signal));
 }
+/* Tabs shrink to fit; the open one and one being renamed keep their full width. */
+.session-tab.is-active { flex-shrink: 0; padding-right: 28px; }
+.session-tab:has(.session-tab__rename) { flex-shrink: 0; min-width: 200px; padding-right: 28px; }
 .session-tab.is-dragging { opacity: .4; }
 .session-tab.drop-before { box-shadow: var(--orin-part-tab-shadow, inset 2px 0 0 var(--orin-accent, var(--signal))); }
 .session-tab.drop-after { box-shadow: var(--orin-part-tab-shadow, inset -2px 0 0 var(--orin-accent, var(--signal))); }
@@ -137,12 +140,23 @@
 }
 .session-tab__state[data-state="waiting_user"] { background: var(--orin-status-warn-dot); opacity: 1; box-shadow: 0 0 7px var(--orin-status-warn-glow); }
 .session-tab__state[data-state="failed"] { background: var(--danger, #F87171); opacity: 1; }
+/* Over the tab's end instead of beside the name: the room it held empty goes to the name. */
 .session-tab__close {
-  display: grid; place-items: center; flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px;
-  background: transparent; color: var(--orin-text-muted, var(--faint)); font-size: 10px; cursor: pointer; opacity: 0;
+  position: absolute; top: 50%; right: 4px; transform: translateY(-50%);
+  display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px;
+  background: var(--orin-surface-3, #1E1E26); color: var(--orin-text-muted, var(--faint)); font-size: 10px; cursor: pointer; opacity: 0;
 }
 .session-tab:hover .session-tab__close, .session-tab.is-active .session-tab__close, .session-tab:focus-within .session-tab__close { opacity: 1; }
 .session-tab__close:hover { background: var(--orin-surface-hover, rgba(255,255,255,.08)); color: var(--orin-text-primary, var(--text)); }
+
+.session-tabs__arrow {
+  display: grid; place-items: center; flex: 0 0 26px; width: 26px; height: 26px; padding: 0; margin: 0 -2px; border-radius: 7px;
+  border: 1px solid var(--orin-border, rgba(255,255,255,.09)); background: var(--orin-surface-3, #1E1E26);
+  color: var(--orin-text-primary, var(--text)); cursor: pointer; -webkit-app-region: no-drag;
+}
+.session-tabs__arrow:hover:not(:disabled) { color: var(--orin-accent, var(--signal)); border-color: rgb(var(--orin-accent-rgb) / .4); }
+.session-tabs__arrow:focus-visible { outline: 2px solid rgb(var(--orin-accent-rgb) / .6); outline-offset: 1px; }
+.session-tabs__arrow:disabled { opacity: .35; cursor: default; }
 
 .session-tabs__divider { width: 1px; height: 18px; flex: 0 0 auto; background: var(--orin-border, rgba(255,255,255,.09)); }
 .session-tabs__pin-current {

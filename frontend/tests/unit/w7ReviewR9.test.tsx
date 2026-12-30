@@ -56,9 +56,31 @@ describe('W7-R9 "Enviar agora" on a queued message', () => {
     expect(calls.some((call) => call.method === 'POST' && call.url.endsWith('/messages'))).toBe(true)
   })
 
-  it('aborts when the turn already read the message (DELETE answers 404): nothing is sent twice', async () => {
+  it('answers a message the stopped turn had taken: the server makes it the next turn and no error is shown', async () => {
     let state = 'running'
     const calls = stub((call) => {
+      if (call.url.endsWith('/queue/q1/defer') && call.method === 'POST') {
+        state = 'running'
+        return { body: { queue_id: 'q1', deferred: true, delivery: 'queued_next_turn', turn_id: 'turn-2', message_id: 'm9', state: 'queued' } }
+      }
+      if (call.url.includes('/queue/q1') && call.method === 'DELETE') return { status: 404, body: { error: { code: 'not_found', message: 'gone' } } }
+      if (call.url.endsWith('/queue') && call.method === 'GET') return { body: { items: [{ queue_id: 'q1', content: TEXT, created_at: null }] } }
+      if (call.url.includes('/cancel')) { state = 'cancelled'; return { status: 202, body: { conversation_id: ID, cancelling: ['turn-1'] } } }
+      if (conversationGet(call)) return { body: snapshot(state) }
+      return undefined
+    })
+    renderChat()
+    fireEvent.click(await screen.findByRole('button', { name: 'Enviar agora' }))
+    await waitFor(() => expect(calls.some((call) => call.method === 'POST' && call.url.endsWith('/queue/q1/defer'))).toBe(true), { timeout: 10_000 })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(screen.queryByText('O agente já leu esta mensagem.')).toBeNull()
+    expect(calls.some((call) => call.method === 'POST' && call.url.endsWith('/messages'))).toBe(false)
+  }, 20_000)
+
+  it('aborts when the turn already answered the message (404, then 409): nothing is sent twice', async () => {
+    let state = 'running'
+    const calls = stub((call) => {
+      if (call.url.endsWith('/queue/q1/defer')) return { status: 409, body: { error: { code: 'QUEUED_INPUT_NOT_PENDING', message: 'read' } } }
       if (call.url.includes('/queue/q1') && call.method === 'DELETE') return { status: 404, body: { error: { code: 'not_found', message: 'gone' } } }
       if (call.url.endsWith('/queue') && call.method === 'GET') return { body: { items: [{ queue_id: 'q1', content: 'rode o lint', created_at: null }] } }
       if (call.url.includes('/cancel')) { state = 'cancelled'; return { status: 202, body: { conversation_id: ID, cancelling: ['turn-1'] } } }

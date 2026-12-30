@@ -164,6 +164,7 @@
         ".markdown-code-block__copy",
         ".session-dialog__cancel",
         ".session-tabs__pin-current",
+        ".session-tabs__arrow",
         ".workspace-file-preview__diff-mode",
         ".workspace-file-preview__close",
         ".workspace-folder__button",

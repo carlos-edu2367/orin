@@ -120,14 +120,14 @@ def check_free_space(target_dir: Path, required_bytes: int) -> None:
         )
 
 
-def verify_sqlite_integrity(path: Path) -> None:
-    """Run ``PRAGMA integrity_check`` on ``path`` and fail closed unless result is ``ok``."""
+def verify_sqlite_integrity(path: Path, *, quick: bool = False) -> None:
+    """Run ``PRAGMA integrity_check`` (or ``quick_check``) on ``path`` and fail closed unless result is ``ok``."""
     if not path.is_file():
         raise BackupIntegrityError(f"Arquivo de backup ausente: {path}")
     try:
         conn = sqlite3.connect(str(path))
         try:
-            rows = conn.execute("PRAGMA integrity_check").fetchall()
+            rows = conn.execute("PRAGMA quick_check" if quick else "PRAGMA integrity_check").fetchall()
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -206,6 +206,13 @@ def create_verified_backup(
         except Exception:
             pass
 
+    # A copy cut in the middle (Orin closed during the update) is useless and as large as the database.
+    for leftover in target_dir.glob(f"{BACKUP_FILENAME_PREFIX}*.sqlite.part*"):
+        try:
+            leftover.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     _report("Fazendo backup de segurança do banco antes de atualizar...")
     last_pct = -1
 
@@ -231,8 +238,11 @@ def create_verified_backup(
         part_path.unlink(missing_ok=True)
         raise DatabaseBackupError(f"Erro ao copiar backup do banco SQLite: {exc}") from exc
 
+    _report("Conferindo o backup de segurança...")
     try:
-        verify_sqlite_integrity(part_path)
+        # The copy was made page by page from an open database: quick_check covers its structure in a
+        # fraction of the time a full index walk takes on a database of several GB.
+        verify_sqlite_integrity(part_path, quick=True)
     except Exception:
         part_path.unlink(missing_ok=True)
         raise

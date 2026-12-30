@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { parseServerTime } from '../../lib/serverTime'
 import { Link, useNavigate } from 'react-router-dom'
 import { type ApiClient, createBrowserApiClient } from '../../api/client'
 import { createProject, listProjectSidebar, type ProjectSidebarItem } from '../../api/projects'
@@ -33,7 +34,7 @@ export function formatProjectUpdatedLabel(project: ProjectSidebarItem): string {
   let latestMs = 0
   for (const chat of project.chats) {
     if (chat.updated_at) {
-      const parsed = Date.parse(chat.updated_at)
+      const parsed = parseServerTime(chat.updated_at)
       if (Number.isFinite(parsed) && parsed > latestMs) {
         latestMs = parsed
       }
