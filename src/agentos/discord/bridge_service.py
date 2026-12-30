@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ import logging
 import math
 from pathlib import Path
 import re
+import time
 from typing import Any
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
@@ -252,6 +254,10 @@ def _has_symlink_between(target: Path, root: Path) -> bool:
     return False
 _ACTIVE_TURN_STATES = frozenset({"queued", "starting", "running", "cancelling"})
 _TERMINAL_TURN_STATES = frozenset({"completed", "completed_with_caveats", "failed", "cancelled"})
+_SUCCESS_TURN_STATES = frozenset({"completed", "succeeded", "completed_with_caveats"})
+_FAILED_TURN_STATES = frozenset({"failed", "error"})
+_MAX_DELIVERED_TURN_IDS = 2000
+_DEFAULT_DEFERRED_TURN_WAIT_TIMEOUT_SECONDS = 24.0 * 3600.0
 
 
 def _utc_now() -> datetime:
@@ -278,6 +284,21 @@ def _strip_custom_id_prefix(raw_id: str) -> str:
         parts = cleaned.split(":", 2)
         return parts[-1].strip()
     return cleaned
+
+
+@dataclass
+class _PendingTurnDelivery:
+    user_id: str
+    friend_conversation_id: str
+    turn_id: str
+    channel_id: str
+    rest_client: DiscordRestClient
+    reply_to_message_id: str | None = None
+    extra_conversation_ids: tuple[str, ...] = ()
+    voice_reply_enabled: bool = False
+    route_pulse_id: str | None = None
+    registered_at: float = 0.0
+    watcher_task: asyncio.Task[Any] | None = None
 
 
 @dataclass
@@ -519,6 +540,14 @@ class SessionWatchCoordinator:
                     raise
                 except Exception:
                     _LOGGER.exception("Failed processing session watch %s", watch.watch_id)
+
+            if not self._stop_event.is_set():
+                try:
+                    await self._bridge._poll_pending_turn_deliveries(user_id=user_id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    _LOGGER.exception("Failed polling pending deferred Discord turn deliveries")
 
         # Outside _tick_lock: give newly spawned background wakeup tasks a brief slice (up to 1.5s)
         # so fast in-memory test turns complete deterministically while slow LLM turns never block tick().
@@ -926,6 +955,7 @@ class DiscordBridgeService:
         progress_debounce_seconds: float = 5.0,
         turn_poll_interval_seconds: float = 0.45,
         turn_wait_timeout_seconds: float = 600.0,
+        deferred_turn_wait_timeout_seconds: float = _DEFAULT_DEFERRED_TURN_WAIT_TIMEOUT_SECONDS,
         clock: Callable[[], datetime] = _utc_now,
     ) -> None:
         self.discord_store = discord_store
@@ -952,6 +982,7 @@ class DiscordBridgeService:
         self._typing_interval = max(0.05, float(typing_interval_seconds))
         self._turn_poll_interval = max(0.02, float(turn_poll_interval_seconds))
         self._turn_wait_timeout = max(1.0, float(turn_wait_timeout_seconds))
+        self._deferred_turn_wait_timeout = max(0.05, float(deferred_turn_wait_timeout_seconds))
         self._clock = clock
 
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -968,6 +999,9 @@ class DiscordBridgeService:
         self._started = False
         self._user_stopped_watches: set[str] = set()
         self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._pending_turn_deliveries: dict[str, _PendingTurnDelivery] = {}
+        self._delivered_turn_ids: OrderedDict[str, None] = OrderedDict()
+        self._delivering_turn_ids: set[str] = set()
 
         self.watch_coordinator = SessionWatchCoordinator(
             self,
@@ -1955,6 +1989,7 @@ class DiscordBridgeService:
                 rest_client=rest_client,
                 reply_to_message_id=message_id,
                 voice_reply_enabled=should_voice_reply,
+                route_pulse_id=route_pulse_id,
             )
             return {
                 "conversation_id": friend_cid,
@@ -2479,6 +2514,248 @@ class DiscordBridgeService:
         conv = await asyncio.to_thread(self.chat_store.get, conversation_id, user_id)
         return dict(conv) if isinstance(conv, Mapping) else {}
 
+    def _mark_turn_delivered(self, turn_id: str) -> None:
+        clean_tid = str(turn_id or "").strip()
+        if not clean_tid:
+            return
+        self._delivered_turn_ids[clean_tid] = None
+        self._delivered_turn_ids.move_to_end(clean_tid)
+        while len(self._delivered_turn_ids) > _MAX_DELIVERED_TURN_IDS:
+            self._delivered_turn_ids.popitem(last=False)
+
+    def _is_turn_delivered(self, turn_id: str) -> bool:
+        clean_tid = str(turn_id or "").strip()
+        return bool(clean_tid and clean_tid in self._delivered_turn_ids)
+
+    @staticmethod
+    def _extract_turn_failure_detail(
+        target_turn: Mapping[str, Any],
+        conversation_snapshot: Mapping[str, Any],
+        turn_id: str,
+        *,
+        ui_locale: str,
+    ) -> str:
+        clean_tid = str(turn_id or "").strip()
+        direct_error = str(target_turn.get("error") or "").strip()
+        direct_code = str(target_turn.get("error_code") or "").strip()
+
+        act_code = ""
+        act_error = ""
+        act_summary = ""
+        activities = conversation_snapshot.get("activities")
+        if isinstance(activities, Sequence) and not isinstance(activities, (str, bytes)):
+            matched_activity: Mapping[str, Any] | None = None
+            fallback_activity: Mapping[str, Any] | None = None
+            for act in reversed(activities):
+                if not isinstance(act, Mapping):
+                    continue
+                evt_type = str(act.get("event_type") or "").strip().lower()
+                if evt_type != "turn.failed":
+                    continue
+                act_tid = str(act.get("turn_id") or "").strip()
+                if clean_tid and act_tid == clean_tid:
+                    matched_activity = act
+                    break
+                if not act_tid and fallback_activity is None:
+                    fallback_activity = act
+            chosen_act = matched_activity or fallback_activity
+            if chosen_act is not None:
+                raw_payload = chosen_act.get("payload")
+                if isinstance(raw_payload, str):
+                    try:
+                        raw_payload = json.loads(raw_payload)
+                    except Exception:
+                        raw_payload = {}
+                payload = raw_payload if isinstance(raw_payload, Mapping) else {}
+                act_code = str(payload.get("error_code") or "").strip()
+                act_error = str(payload.get("error") or "").strip()
+                act_summary = str(chosen_act.get("summary") or "").strip()
+
+        error_code = direct_code or act_code
+        error_msg = direct_error or act_error or act_summary
+
+        if error_code and error_msg:
+            detail = error_msg if error_code in error_msg else f"{error_code}: {error_msg}"
+        elif error_code:
+            detail = error_code
+        elif error_msg:
+            detail = error_msg
+        else:
+            detail = translate("discord.execution_failed", locale=ui_locale)
+
+        return detail[:400].strip()
+
+    def _deferred_turn_poll_interval(self) -> float:
+        if self._turn_poll_interval < 0.4:
+            return self._turn_poll_interval
+        return max(1.0, min(2.0, self._turn_poll_interval * 3.0))
+
+    def _spawn_deferred_turn_watcher(self, pending: _PendingTurnDelivery) -> asyncio.Task[Any] | None:
+        coro = self._watch_pending_turn_delivery(pending.turn_id)
+        if pending.route_pulse_id:
+            task = self._spawn_pulse_task(pending.user_id, pending.route_pulse_id, coro)
+        else:
+            task = self._spawn_user_task(pending.user_id, coro)
+        pending.watcher_task = task
+        return task
+
+    def _register_pending_turn_delivery(
+        self,
+        *,
+        user_id: str,
+        friend_conversation_id: str,
+        turn_id: str,
+        channel_id: str,
+        rest_client: DiscordRestClient,
+        reply_to_message_id: str | None = None,
+        extra_conversation_ids: Sequence[str] = (),
+        voice_reply_enabled: bool = False,
+        route_pulse_id: str | None = None,
+    ) -> _PendingTurnDelivery | None:
+        clean_tid = str(turn_id or "").strip()
+        if not clean_tid or self._is_turn_delivered(clean_tid):
+            return None
+
+        existing = self._pending_turn_deliveries.get(clean_tid)
+        if existing is not None:
+            if existing.watcher_task is None or existing.watcher_task.done():
+                self._spawn_deferred_turn_watcher(existing)
+            return existing
+
+        pending = _PendingTurnDelivery(
+            user_id=user_id,
+            friend_conversation_id=friend_conversation_id,
+            turn_id=clean_tid,
+            channel_id=channel_id,
+            rest_client=rest_client,
+            reply_to_message_id=reply_to_message_id,
+            extra_conversation_ids=tuple(extra_conversation_ids),
+            voice_reply_enabled=voice_reply_enabled,
+            route_pulse_id=route_pulse_id,
+            registered_at=time.monotonic(),
+        )
+        self._pending_turn_deliveries[clean_tid] = pending
+        self._spawn_deferred_turn_watcher(pending)
+        return pending
+
+    async def _try_dispatch_pending_turn_delivery(self, turn_id: str) -> bool:
+        clean_tid = str(turn_id or "").strip()
+        pending = self._pending_turn_deliveries.get(clean_tid)
+        if pending is None:
+            return True
+        if self._is_turn_delivered(clean_tid):
+            self._pending_turn_deliveries.pop(clean_tid, None)
+            return True
+        if clean_tid in self._delivering_turn_ids:
+            return False
+
+        try:
+            conv = await asyncio.to_thread(
+                self.chat_store.get,
+                pending.friend_conversation_id,
+                pending.user_id,
+            )
+        except ApplicationNotFoundError:
+            self._pending_turn_deliveries.pop(clean_tid, None)
+            return True
+        except Exception:
+            _LOGGER.debug(
+                "Deferred delivery poll failed reading conversation %s for turn %s",
+                pending.friend_conversation_id,
+                clean_tid,
+                exc_info=True,
+            )
+            return False
+
+        if not isinstance(conv, Mapping):
+            return False
+
+        turns = list(conv.get("turns") or ())
+        matched_turn = next(
+            (t for t in reversed(turns) if isinstance(t, Mapping) and str(t.get("turn_id") or "").strip() == clean_tid),
+            None,
+        )
+        turn_state = str(
+            (matched_turn.get("state") if matched_turn is not None else conv.get("state")) or ""
+        ).strip().lower()
+        if not turn_state or turn_state in _ACTIVE_TURN_STATES:
+            return False
+
+        effective_rest_client = (
+            self._get_rest_client(pending.user_id, pulse_id=pending.route_pulse_id)
+            or pending.rest_client
+        )
+        try:
+            await self._deliver_friend_turn_response(
+                user_id=pending.user_id,
+                friend_conversation_id=pending.friend_conversation_id,
+                turn_id=clean_tid,
+                conversation_snapshot=conv,
+                channel_id=pending.channel_id,
+                rest_client=effective_rest_client,
+                reply_to_message_id=pending.reply_to_message_id,
+                extra_conversation_ids=pending.extra_conversation_ids,
+                voice_reply_enabled=pending.voice_reply_enabled,
+                route_pulse_id=pending.route_pulse_id,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.warning(
+                "Deferred Discord delivery failed for turn %s in conversation %s; will retry",
+                clean_tid,
+                pending.friend_conversation_id,
+                exc_info=True,
+            )
+            return False
+
+        self._pending_turn_deliveries.pop(clean_tid, None)
+        return True
+
+    async def _watch_pending_turn_delivery(self, turn_id: str) -> None:
+        clean_tid = str(turn_id or "").strip()
+        if not clean_tid:
+            return
+        poll_interval = self._deferred_turn_poll_interval()
+        pending = self._pending_turn_deliveries.get(clean_tid)
+        started_at = pending.registered_at if pending is not None and pending.registered_at > 0 else time.monotonic()
+        deadline = started_at + self._deferred_turn_wait_timeout
+
+        while True:
+            if self._is_turn_delivered(clean_tid) or clean_tid not in self._pending_turn_deliveries:
+                return
+            delivered = await self._try_dispatch_pending_turn_delivery(clean_tid)
+            if delivered:
+                return
+            if time.monotonic() >= deadline:
+                _LOGGER.warning(
+                    "Deferred Discord delivery safety timeout (%.1fs) expired for turn %s",
+                    self._deferred_turn_wait_timeout,
+                    clean_tid,
+                )
+                self._pending_turn_deliveries.pop(clean_tid, None)
+                return
+            await asyncio.sleep(poll_interval)
+
+    async def _poll_pending_turn_deliveries(self, *, user_id: str | None = None) -> int:
+        dispatched = 0
+        now_mono = time.monotonic()
+        for clean_tid, pending in list(self._pending_turn_deliveries.items()):
+            if user_id is not None and pending.user_id != user_id:
+                continue
+            if await self._try_dispatch_pending_turn_delivery(clean_tid):
+                dispatched += 1
+                continue
+            still_pending = self._pending_turn_deliveries.get(clean_tid)
+            if still_pending is None:
+                continue
+            if still_pending.registered_at > 0 and (now_mono - still_pending.registered_at) >= self._deferred_turn_wait_timeout:
+                self._pending_turn_deliveries.pop(clean_tid, None)
+                continue
+            if still_pending.watcher_task is None or still_pending.watcher_task.done():
+                self._spawn_deferred_turn_watcher(still_pending)
+        return dispatched
+
     async def _deliver_friend_turn_response(
         self,
         *,
@@ -2491,111 +2768,204 @@ class DiscordBridgeService:
         reply_to_message_id: str | None = None,
         extra_conversation_ids: Sequence[str] = (),
         voice_reply_enabled: bool = False,
+        route_pulse_id: str | None = None,
     ) -> None:
+        clean_turn_id = str(turn_id or "").strip()
         turns = list(conversation_snapshot.get("turns") or ())
-        target_turn = next(
-            (t for t in reversed(turns) if isinstance(t, Mapping) and str(t.get("turn_id")) == turn_id),
-            turns[-1] if turns and isinstance(turns[-1], Mapping) else {},
+        turns_with_id = [
+            t for t in turns if isinstance(t, Mapping) and str(t.get("turn_id") or "").strip()
+        ]
+        matched_turn = (
+            next(
+                (
+                    t
+                    for t in reversed(turns)
+                    if isinstance(t, Mapping) and str(t.get("turn_id") or "").strip() == clean_turn_id
+                ),
+                None,
+            )
+            if clean_turn_id
+            else None
         )
-        assistant_msg_id = str(target_turn.get("assistant_message_id") or "")
-        messages = list(conversation_snapshot.get("messages") or ())
-        assistant_msg = next(
-            (
-                m
-                for m in reversed(messages)
-                if isinstance(m, Mapping)
-                and (
-                    (assistant_msg_id and str(m.get("message_id")) == assistant_msg_id)
-                    or (str(m.get("turn_id") or "") == turn_id and str(m.get("role") or "") == "assistant")
-                )
-            ),
-            None,
-        )
-        if assistant_msg is None:
-            assistant_msg = next(
-                (m for m in reversed(messages) if isinstance(m, Mapping) and str(m.get("role") or "") == "assistant"),
-                {},
-            )
+        if matched_turn is not None:
+            target_turn: Mapping[str, Any] = matched_turn
+        elif not turns_with_id and turns and isinstance(turns[-1], Mapping):
+            target_turn = turns[-1]
+        else:
+            target_turn = {}
 
-        raw_text = str((assistant_msg or {}).get("content") or "").strip()
-        cleaned_text = strip_residual_speak_tags(raw_text)
+        snap_state = str(conversation_snapshot.get("state") or "").strip().lower()
+        if matched_turn is not None:
+            turn_state = str(matched_turn.get("state") or snap_state).strip().lower()
+        elif turns_with_id and clean_turn_id:
+            turn_state = snap_state if snap_state in _ACTIVE_TURN_STATES else ""
+        else:
+            turn_state = str(target_turn.get("state") or snap_state).strip().lower()
 
-        outgoing_files, attached_tokens = await asyncio.to_thread(
-            self._collect_outgoing_files_with_tokens,
-            user_id=user_id,
-            conversation_id=friend_conversation_id,
-            assistant_message=assistant_msg or {},
-            text=cleaned_text,
-            extra_conversation_ids=extra_conversation_ids,
-        )
-        if outgoing_files and attached_tokens:
-            cleaned_text = strip_attached_workspace_links(cleaned_text, attached_tokens)
-
-        turn_state = str(target_turn.get("state") or conversation_snapshot.get("state") or "").strip().lower()
-        delivery_text = cleaned_text
-        if not split_discord_markdown(delivery_text) and not outgoing_files:
-            ui_locale = await asyncio.to_thread(self._ui_locale_for, user_id)
-            if turn_state in {"failed", "error"}:
-                err_code = str(
-                    target_turn.get("error")
-                    or target_turn.get("error_code")
-                    or translate("discord.execution_failed", locale=ui_locale)
-                ).strip()
-                delivery_text = f"⚠️ {translate('discord.could_not_complete', locale=ui_locale)} ({err_code})"
-            elif turn_state != "waiting_user":
-                delivery_text = f"✅ {translate('discord.execution_done', locale=ui_locale)}"
-
-        if voice_reply_enabled and delivery_text.strip():
-            engine = (
-                getattr(self.discord_store, "_engine", None)
-                or getattr(self.chat_store, "_engine", None)
-            )
-            try:
-                voice_attachment = await synthesize_discord_voice_reply(
-                    engine,
-                    user_id,
-                    delivery_text,
-                    tts_fn=self._voice_tts_fn,
-                )
-                if voice_attachment is not None:
-                    outgoing_files = [*outgoing_files, voice_attachment]
-            except Exception:
-                _LOGGER.debug("Voice reply synthesis skipped due to error", exc_info=True)
-
-        adapter = self._channel_adapter_for(rest_client)
-        if delivery_text.strip():
-            await adapter.send_text(
-                channel_id,
-                delivery_text,
-                reply_to_message_id=reply_to_message_id,
-                attachments=outgoing_files,
-            )
-        elif outgoing_files:
-            await adapter.send_attachments(
-                channel_id,
-                outgoing_files,
-                caption="",
-                reply_to_message_id=reply_to_message_id,
-            )
-
-        # If Orin Friend itself entered waiting_user (AskUserQuestion), publish interactive buttons
-        if turn_state == "waiting_user":
-            inspection = await asyncio.to_thread(
-                self._inspect_conversation_by_id,
-                user_id,
+        if turn_state in _ACTIVE_TURN_STATES:
+            _LOGGER.warning(
+                "Turn %s in conversation %s is still %s after await; deferring Discord delivery",
+                clean_turn_id or "<unknown>",
                 friend_conversation_id,
+                turn_state,
             )
-            pending_block = inspection.get("pending_block") if isinstance(inspection, Mapping) else None
-            if isinstance(pending_block, Mapping):
-                await self._publish_decision_card(
-                    user_id=user_id,
-                    target_conversation_id=friend_conversation_id,
-                    target_turn_id=turn_id,
-                    session_title="Orin Friend",
-                    pending_block=pending_block,
-                    channel_id=channel_id,
-                    rest_client=rest_client,
+            self._register_pending_turn_delivery(
+                user_id=user_id,
+                friend_conversation_id=friend_conversation_id,
+                turn_id=clean_turn_id,
+                channel_id=channel_id,
+                rest_client=rest_client,
+                reply_to_message_id=reply_to_message_id,
+                extra_conversation_ids=extra_conversation_ids,
+                voice_reply_enabled=voice_reply_enabled,
+                route_pulse_id=route_pulse_id,
+            )
+            return
+
+        if clean_turn_id:
+            if self._is_turn_delivered(clean_turn_id):
+                self._pending_turn_deliveries.pop(clean_turn_id, None)
+                return
+            if clean_turn_id in self._delivering_turn_ids:
+                return
+            self._delivering_turn_ids.add(clean_turn_id)
+
+        try:
+            assistant_msg_id = str(target_turn.get("assistant_message_id") or "").strip()
+            messages = list(conversation_snapshot.get("messages") or ())
+            assistant_msg = next(
+                (
+                    m
+                    for m in reversed(messages)
+                    if isinstance(m, Mapping)
+                    and (
+                        (assistant_msg_id and str(m.get("message_id") or "") == assistant_msg_id)
+                        or (
+                            clean_turn_id
+                            and str(m.get("turn_id") or "").strip() == clean_turn_id
+                            and str(m.get("role") or "") == "assistant"
+                        )
+                    )
+                ),
+                None,
+            )
+            if assistant_msg is None:
+                has_turn_tagged_messages = any(
+                    isinstance(m, Mapping) and str(m.get("turn_id") or "").strip()
+                    for m in messages
                 )
+                if matched_turn is None and not has_turn_tagged_messages and not turns_with_id:
+                    assistant_msg = next(
+                        (
+                            m
+                            for m in reversed(messages)
+                            if isinstance(m, Mapping) and str(m.get("role") or "") == "assistant"
+                        ),
+                        {},
+                    )
+                else:
+                    assistant_msg = {}
+
+            raw_text = str((assistant_msg or {}).get("content") or "").strip()
+            cleaned_text = strip_residual_speak_tags(raw_text)
+
+            outgoing_files, attached_tokens = await asyncio.to_thread(
+                self._collect_outgoing_files_with_tokens,
+                user_id=user_id,
+                conversation_id=friend_conversation_id,
+                assistant_message=assistant_msg or {},
+                text=cleaned_text,
+                extra_conversation_ids=extra_conversation_ids,
+            )
+            if outgoing_files and attached_tokens:
+                cleaned_text = strip_attached_workspace_links(cleaned_text, attached_tokens)
+
+            has_active_turns = any(
+                isinstance(t, Mapping) and str(t.get("state") or "").strip().lower() in _ACTIVE_TURN_STATES
+                for t in turns
+            )
+            delivery_text = cleaned_text
+            if turn_state in _FAILED_TURN_STATES:
+                ui_locale = await asyncio.to_thread(self._ui_locale_for, user_id)
+                err_detail = self._extract_turn_failure_detail(
+                    target_turn,
+                    conversation_snapshot,
+                    clean_turn_id,
+                    ui_locale=ui_locale,
+                )
+                failure_notice = f"⚠️ {translate('discord.could_not_complete', locale=ui_locale)} ({err_detail})"
+                if split_discord_markdown(cleaned_text):
+                    delivery_text = f"{cleaned_text}\n\n{failure_notice}"
+                else:
+                    delivery_text = failure_notice
+            elif not split_discord_markdown(delivery_text) and not outgoing_files:
+                ui_locale = await asyncio.to_thread(self._ui_locale_for, user_id)
+                if turn_state == "cancelled":
+                    delivery_text = f"🛑 {translate('discord.status.cancelled', locale=ui_locale)}."
+                elif turn_state in _SUCCESS_TURN_STATES or (
+                    turn_state == "" and not has_active_turns and not turns_with_id
+                ):
+                    delivery_text = f"✅ {translate('discord.execution_done', locale=ui_locale)}"
+
+            if voice_reply_enabled and delivery_text.strip():
+                engine = (
+                    getattr(self.discord_store, "_engine", None)
+                    or getattr(self.chat_store, "_engine", None)
+                )
+                try:
+                    voice_attachment = await synthesize_discord_voice_reply(
+                        engine,
+                        user_id,
+                        delivery_text,
+                        tts_fn=self._voice_tts_fn,
+                    )
+                    if voice_attachment is not None:
+                        outgoing_files = [*outgoing_files, voice_attachment]
+                except Exception:
+                    _LOGGER.debug("Voice reply synthesis skipped due to error", exc_info=True)
+
+            adapter = self._channel_adapter_for(rest_client)
+            if delivery_text.strip():
+                await adapter.send_text(
+                    channel_id,
+                    delivery_text,
+                    reply_to_message_id=reply_to_message_id,
+                    attachments=outgoing_files,
+                )
+            elif outgoing_files:
+                await adapter.send_attachments(
+                    channel_id,
+                    outgoing_files,
+                    caption="",
+                    reply_to_message_id=reply_to_message_id,
+                )
+
+            # If Orin Friend itself entered waiting_user (AskUserQuestion), publish interactive buttons
+            if turn_state == "waiting_user":
+                inspection = await asyncio.to_thread(
+                    self._inspect_conversation_by_id,
+                    user_id,
+                    friend_conversation_id,
+                )
+                pending_block = inspection.get("pending_block") if isinstance(inspection, Mapping) else None
+                if isinstance(pending_block, Mapping):
+                    await self._publish_decision_card(
+                        user_id=user_id,
+                        target_conversation_id=friend_conversation_id,
+                        target_turn_id=turn_id,
+                        session_title="Orin Friend",
+                        pending_block=pending_block,
+                        channel_id=channel_id,
+                        rest_client=rest_client,
+                    )
+
+            if clean_turn_id:
+                self._pending_turn_deliveries.pop(clean_turn_id, None)
+                if turn_state != "waiting_user":
+                    self._mark_turn_delivered(clean_turn_id)
+        finally:
+            if clean_turn_id:
+                self._delivering_turn_ids.discard(clean_turn_id)
 
     def _collect_authorized_file_roots(
         self,
