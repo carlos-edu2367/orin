@@ -10,6 +10,7 @@ import {
   beginConversationLoadPriority,
   clearConversationBackgroundActivity,
   formatSessionActivityReason,
+  isLongLivedIdleServiceTask,
   reportConversationBackgroundActivity,
   resolveSessionActivity,
   useWatchSessionsBackgroundActivity,
@@ -974,5 +975,245 @@ describe('useWatchSessionsBackgroundActivity', () => {
     })
 
     unmount()
+  })
+
+  it('ignores long-lived idle service tasks during polling while still counting real active jobs', async () => {
+    let processes: Array<Record<string, unknown>> = [
+      { pid: 201, status: 'running', command: 'ssh -fNL 5900:127.0.0.1:5900 user@example.org' },
+      { pid: 202, status: 'running', command: 'websockify --web /usr/share/novnc 6080 localhost:5900' },
+      { pid: 203, status: 'running', command: 'npx vite --port 5173' },
+      { pid: 204, status: 'running', kind: 'preview', command: 'node server.mjs' },
+      { pid: 205, status: 'running', url: 'http://127.0.0.1:3000', command: 'node app.mjs' },
+    ]
+    let taskCalls = 0
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : String(input)
+      if (url.includes('/subagents/mode')) {
+        return jsonResponse({ running_subagents: 0, stalled_subagents: 0 })
+      }
+      if (url.includes('/background-tasks')) {
+        taskCalls += 1
+        return jsonResponse({ processes })
+      }
+      return jsonResponse({})
+    })
+    const client = new ApiClient({ fetchImpl, maxAttempts: 1 })
+
+    const { unmount } = renderHook(() =>
+      useWatchSessionsBackgroundActivity(client, ['conv-svc']),
+    )
+
+    // Initial tasks poll fires at 1.5s -> all 5 running processes are idle services -> dot stays off
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500)
+    })
+    expect(taskCalls).toBe(1)
+    expect(resolveSessionActivity('conv-svc', 'completed')).toEqual({
+      state: 'completed',
+      reason: null,
+      hasActivity: false,
+      hasBackgroundWork: false,
+      runningSubagents: 0,
+      stalledSubagents: 0,
+      runningProcesses: 0,
+    })
+
+    // Since no real process is active, tasks stay on the 60s idle interval (no poll at +25s)
+    processes = [
+      { pid: 201, status: 'running', command: 'ssh -N -L 8080:127.0.0.1:80 user@example.org' },
+      { pid: 202, status: 'running', command: 'uvicorn app.main:app --port 8000' },
+      { pid: 203, status: 'running', command: 'npm run dev' },
+      { pid: 301, status: 'running', command: 'pytest tests/unit/' },
+      { pid: 302, status: 'running', command: 'ffmpeg -i input.mp4 output.mp4' },
+      { pid: 303, status: 'running', command: 'ssh host "ls -la"' },
+      { pid: 304, status: 'running', command: 'node script.mjs' },
+      { pid: 305, status: 'exited', command: 'vitest run' },
+    ]
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(25_000)
+    })
+    expect(taskCalls).toBe(1)
+
+    // At +60s total, poller sees 4 real active jobs and ignores the 3 idle services + 1 exited job
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35_000)
+    })
+    expect(taskCalls).toBe(2)
+    expect(resolveSessionActivity('conv-svc', 'completed')).toEqual({
+      state: 'running',
+      reason: '4 processos em segundo plano',
+      hasActivity: true,
+      hasBackgroundWork: true,
+      runningSubagents: 0,
+      stalledSubagents: 0,
+      runningProcesses: 4,
+    })
+
+    unmount()
+  })
+})
+
+describe('isLongLivedIdleServiceTask', () => {
+  it('identifies preview tasks and tasks exposing a non-empty URL', () => {
+    expect(isLongLivedIdleServiceTask({ kind: 'preview', command: 'node custom.mjs' })).toBe(true)
+    expect(isLongLivedIdleServiceTask({ kind: ' PREVIEW ', command: '' })).toBe(true)
+    expect(isLongLivedIdleServiceTask({ url: 'http://127.0.0.1:5173', command: 'node custom.mjs' })).toBe(true)
+    expect(isLongLivedIdleServiceTask({ url: '   ', command: 'node script.mjs' })).toBe(false)
+    expect(isLongLivedIdleServiceTask(null)).toBe(false)
+    expect(isLongLivedIdleServiceTask(undefined)).toBe(false)
+    expect(isLongLivedIdleServiceTask({})).toBe(false)
+  })
+
+  it('identifies SSH / autossh tunnels without flagging plain remote commands', () => {
+    const tunnelCommands = [
+      'ssh -N -L 8080:127.0.0.1:80 user@example.org',
+      'ssh.exe -R 9000:localhost:3000 user@example.org',
+      'C:\\OpenSSH\\ssh.exe -D 1080 user@example.org',
+      'ssh -NL 5900:127.0.0.1:5900 user@example.org',
+      'ssh -fN -L 5900:localhost:5900 host',
+      'ssh -NfL 8080:localhost:80 host',
+      'ssh -CNL 5900:127.0.0.1:5900 host',
+      'ssh -i /keys/id_ed25519 -p 2222 -o ServerAliveInterval=30 -N user@example.org',
+      'ssh -L8080:127.0.0.1:80 user@example.org',
+      'autossh -M 0 -N -L 5432:127.0.0.1:5432 user@example.org',
+      'cmd /c "ssh.exe -fNL 6080:127.0.0.1:6080 host"',
+    ]
+    for (const command of tunnelCommands) {
+      expect(isLongLivedIdleServiceTask({ command }), command).toBe(true)
+    }
+
+    const nonTunnelSshCommands = [
+      'ssh host "ls"',
+      'ssh user@example.org "ls -la -N -L"',
+      'ssh host ls -R /tmp',
+      'ssh -i /keys/id_NL.pem user@example.org "uptime"',
+      'ssh -iNL.pem user@example.org "echo ok"',
+      'ssh -o BatchMode=yes -p 2222 user@example.org "pytest --watch"',
+      'autossh -M 0 user@example.org "echo hello"',
+    ]
+    for (const command of nonTunnelSshCommands) {
+      expect(isLongLivedIdleServiceTask({ command }), command).toBe(false)
+    }
+  })
+
+  it('identifies remote display, VNC, and external tunnel processes', () => {
+    const positiveCommands = [
+      'websockify --web /usr/share/novnc 6080 localhost:5900',
+      'python -m websockify 6080 localhost:5900',
+      'novnc --listen 6080',
+      '/usr/share/novnc/utils/novnc_proxy --vnc localhost:5900',
+      'x11vnc -display :0 -forever',
+      'vncserver :1',
+      'tigervnc :1',
+      'Xtigervnc :1 -geometry 1280x720',
+      'Xvfb :99 -screen 0 1280x720x24',
+      'sshuttle -r user@example.org 10.0.0.0/8',
+      'cloudflared tunnel --url http://localhost:3000',
+      'cloudflared --no-autoupdate --loglevel info tunnel run demo',
+      'ngrok http 8000',
+      'localtunnel --port 3000',
+      'npx -y localtunnel --port 3000',
+      'lt --port 3000',
+      'npx lt --port=3000',
+      'chisel client https://tunnel.example.org R:8000:localhost:8000',
+      'frpc -c frpc.toml',
+    ]
+    for (const command of positiveCommands) {
+      expect(isLongLivedIdleServiceTask({ command }), command).toBe(true)
+    }
+
+    const negativeCommands = [
+      'cloudflared --version',
+      'cloudflared update',
+      'ngrok --version',
+      'lt --help',
+      'xvfb-run pytest tests/e2e/',
+    ]
+    for (const command of negativeCommands) {
+      expect(isLongLivedIdleServiceTask({ command }), command).toBe(false)
+    }
+  })
+
+  it('identifies local servers and continuous watchers while rejecting one-shot jobs', () => {
+    const positiveCommands = [
+      'uvicorn app.main:app --host 127.0.0.1 --port 8000',
+      'py -m uvicorn app.main:app --reload',
+      'nohup env PORT=8000 gunicorn -w 4 app:app',
+      'nodemon server.js',
+      'npx nodemon src/index.ts',
+      'python -m http.server 8000',
+      'py -3 -m http.server --bind 127.0.0.1 8080',
+      'live-server --port=8080',
+      'npx live-server',
+      'storybook dev -p 6006',
+      'npx storybook dev -p 6006',
+      'flask run --port 5000',
+      'python -m flask --app app.py run',
+      'python manage.py runserver 0.0.0.0:8000',
+      'py backend/manage.py runserver',
+      'php -S 127.0.0.1:8000 -t public',
+      'next dev -p 3000',
+      'npx next dev',
+      'vite',
+      'vite --port 5173',
+      'vite --host 0.0.0.0 --port 5173',
+      'vite preview --port 4173',
+      'npx vite --port 5173',
+      'node node_modules/vite/bin/vite.js --port 5173',
+      'npm run dev',
+      'npm start',
+      'npm --prefix frontend run preview',
+      'pnpm dev',
+      'pnpm run serve',
+      'yarn dev',
+      'yarn run start',
+      'bun dev',
+      'bun run preview',
+      'bash -lc "cd frontend && npm run dev"',
+      'vitest --watch',
+      'tsc --watch',
+      'esbuild src/index.ts --bundle --watch',
+      'tail -f /var/log/app.log',
+      'tail -n 100 -f server.log',
+      'tail -F server.log',
+      'Get-Content app.log -Wait',
+      'powershell -NoProfile -Command "Get-Content ./server.log -Tail 20 -Wait"',
+    ]
+    for (const command of positiveCommands) {
+      expect(isLongLivedIdleServiceTask({ command }), command).toBe(true)
+    }
+
+    const antiFalsePositiveCommands = [
+      'ssh host "ls"',
+      'vite build',
+      'npx vite build',
+      'vite --host 0.0.0.0 build',
+      'vite optimize',
+      'vite --version',
+      'npm run build',
+      'npm --prefix frontend run build',
+      'pnpm build',
+      'yarn build',
+      'bun run build',
+      'pytest',
+      'pytest tests/unit/test_uvicorn.py',
+      'vitest',
+      'vitest run',
+      'vitest --watch=false',
+      'ffmpeg -i input.mp4 -c:v libx264 output.mp4',
+      'py -c "import time; time.sleep(60)"',
+      'py -c "print(\'--watch\')"',
+      'node script.mjs',
+      'tail -n 50 app.log',
+      'Get-Content app.log -Tail 20',
+      'storybook build',
+      'next build',
+      'flask db upgrade',
+      'python manage.py migrate',
+      'php artisan test',
+    ]
+    for (const command of antiFalsePositiveCommands) {
+      expect(isLongLivedIdleServiceTask({ command }), command).toBe(false)
+    }
   })
 })

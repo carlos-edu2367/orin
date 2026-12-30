@@ -348,6 +348,825 @@ function parseSubagentModeCounts(value: unknown): {
   }
 }
 
+export type BackgroundTaskDescriptor = {
+  command?: string | null
+  cmd?: string | null
+  label?: string | null
+  description?: string | null
+  kind?: string | null
+  url?: string | null
+  status?: string | null
+}
+
+const MAX_COMMAND_UNWRAP_DEPTH = 3
+
+const SHELL_WRAPPERS: ReadonlySet<string> = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ash',
+  'ksh',
+])
+
+const POWERSHELL_WRAPPERS: ReadonlySet<string> = new Set(['powershell', 'pwsh'])
+
+const TRANSPARENT_EXEC_PREFIXES: ReadonlySet<string> = new Set([
+  'nohup',
+  'exec',
+  'setsid',
+  'command',
+  'time',
+  'winpty',
+  'call',
+])
+
+const DIRECT_LONG_LIVED_SERVICES: ReadonlySet<string> = new Set([
+  'websockify',
+  'novnc',
+  'novnc_proxy',
+  'novnc_server',
+  'x11vnc',
+  'vncserver',
+  'tigervnc',
+  'tigervncserver',
+  'xtigervnc',
+  'xvfb',
+  'sshuttle',
+  'ngrok',
+  'localtunnel',
+  'chisel',
+  'frpc',
+  'uvicorn',
+  'gunicorn',
+  'nodemon',
+  'live-server',
+  'start-storybook',
+])
+
+const PYTHON_LONG_LIVED_MODULES: ReadonlySet<string> = new Set([
+  'http.server',
+  'uvicorn',
+  'gunicorn',
+  'websockify',
+  'sshuttle',
+])
+
+const PACKAGE_MANAGERS: ReadonlySet<string> = new Set(['npm', 'pnpm', 'yarn', 'bun'])
+
+const PACKAGE_RUNNERS: ReadonlySet<string> = new Set(['npx', 'pnpx', 'bunx'])
+
+const LONG_LIVED_PKG_SCRIPTS: ReadonlySet<string> = new Set([
+  'dev',
+  'start',
+  'serve',
+  'preview',
+])
+
+const INFO_ONLY_FLAGS: ReadonlySet<string> = new Set(['--version', '-v', '-V', '--help', '-h'])
+
+const SSH_TUNNEL_SHORT_FLAGS: ReadonlySet<string> = new Set(['N', 'L', 'R', 'D'])
+
+const SSH_ARG_SHORT_FLAGS: ReadonlySet<string> = new Set([
+  'B',
+  'b',
+  'c',
+  'E',
+  'e',
+  'F',
+  'I',
+  'i',
+  'J',
+  'l',
+  'm',
+  'O',
+  'o',
+  'p',
+  'Q',
+  'S',
+  'W',
+  'w',
+])
+
+const PKG_MANAGER_ARG_FLAGS: ReadonlySet<string> = new Set([
+  '--prefix',
+  '-C',
+  '--cwd',
+  '--dir',
+  '--filter',
+  '-F',
+  '-w',
+  '--workspace',
+  '--config',
+  '--registry',
+  '--loglevel',
+])
+
+const VITE_ARG_FLAGS: ReadonlySet<string> = new Set([
+  '-c',
+  '--config',
+  '--base',
+  '-l',
+  '--logLevel',
+  '-m',
+  '--mode',
+  '--port',
+  '--outDir',
+  '--assetsDir',
+])
+
+const FLASK_ARG_FLAGS: ReadonlySet<string> = new Set(['-A', '--app', '-e', '--env-file'])
+
+const PHP_ARG_FLAGS: ReadonlySet<string> = new Set([
+  '-c',
+  '-d',
+  '-f',
+  '-r',
+  '-B',
+  '-R',
+  '-F',
+  '-E',
+  '-t',
+  '-z',
+])
+
+const CLOUDFLARED_ARG_FLAGS: ReadonlySet<string> = new Set([
+  '--config',
+  '--loglevel',
+  '--transport-loglevel',
+  '--logfile',
+  '--origincert',
+  '--pidfile',
+  '--metrics',
+  '--protocol',
+  '--region',
+])
+
+const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
+const PYTHON_BIN_RE = /^(?:python(?:\d+(?:\.\d+)*)?|py)$/
+
+function readTrimmedString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function normalizeExecutableName(token: string): string {
+  const trimmed = token.trim()
+  if (!trimmed) return ''
+  const parts = trimmed.split(/[\\/]/)
+  const base = (parts[parts.length - 1] ?? '').toLowerCase()
+  return base.replace(/\.(exe|cmd|bat|ps1|sh)$/i, '')
+}
+
+function splitCommandSegments(raw: string): string[][] {
+  const segments: string[][] = []
+  let currentSegment: string[] = []
+  let currentToken = ''
+  let hasToken = false
+  let quote: '"' | "'" | null = null
+
+  const pushToken = () => {
+    if (!hasToken) return
+    currentSegment.push(currentToken)
+    currentToken = ''
+    hasToken = false
+  }
+
+  const pushSegment = () => {
+    pushToken()
+    if (currentSegment.length > 0) {
+      segments.push(currentSegment)
+      currentSegment = []
+    }
+  }
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null
+        continue
+      }
+      if (quote === '"' && ch === '\\' && i + 1 < raw.length && raw[i + 1] === '"') {
+        currentToken += '"'
+        hasToken = true
+        i += 1
+        continue
+      }
+      currentToken += ch
+      hasToken = true
+      continue
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      hasToken = true
+      continue
+    }
+
+    if (/\s/.test(ch)) {
+      pushToken()
+      continue
+    }
+
+    if (ch === ';' || ch === '\n' || ch === '\r') {
+      pushSegment()
+      continue
+    }
+
+    if (ch === '&' || ch === '|') {
+      if (raw[i + 1] === ch) {
+        pushSegment()
+        i += 1
+        continue
+      }
+      if (ch === '|') {
+        pushSegment()
+        continue
+      }
+    }
+
+    currentToken += ch
+    hasToken = true
+  }
+
+  pushSegment()
+  return segments
+}
+
+function stripLeadingWrappers(tokens: readonly string[]): string[] {
+  let idx = 0
+  while (idx < tokens.length) {
+    const token = tokens[idx]
+    if (ENV_ASSIGNMENT_RE.test(token)) {
+      idx += 1
+      continue
+    }
+    const bin = normalizeExecutableName(token)
+    if (TRANSPARENT_EXEC_PREFIXES.has(bin)) {
+      idx += 1
+      continue
+    }
+    if (bin === 'env') {
+      idx += 1
+      while (idx < tokens.length) {
+        const arg = tokens[idx]
+        if (ENV_ASSIGNMENT_RE.test(arg)) {
+          idx += 1
+          continue
+        }
+        if (arg === '-u' || arg === '-C' || arg === '--unset' || arg === '--chdir') {
+          idx += 2
+          continue
+        }
+        if (arg.startsWith('-')) {
+          idx += 1
+          continue
+        }
+        break
+      }
+      continue
+    }
+    if (bin === 'cross-env') {
+      idx += 1
+      while (idx < tokens.length && ENV_ASSIGNMENT_RE.test(tokens[idx])) {
+        idx += 1
+      }
+      continue
+    }
+    if (bin === 'stdbuf') {
+      idx += 1
+      while (idx < tokens.length && tokens[idx].startsWith('-')) {
+        const arg = tokens[idx]
+        idx += arg.length === 2 && (arg === '-i' || arg === '-o' || arg === '-e') ? 2 : 1
+      }
+      continue
+    }
+    if (bin === 'nice') {
+      idx += 1
+      if (idx < tokens.length && (tokens[idx] === '-n' || tokens[idx] === '--adjustment')) {
+        idx += 2
+      } else if (idx < tokens.length && /^-\d+$/.test(tokens[idx])) {
+        idx += 1
+      }
+      continue
+    }
+    if (bin === 'sudo') {
+      idx += 1
+      while (idx < tokens.length && tokens[idx].startsWith('-')) {
+        const arg = tokens[idx]
+        idx += arg === '-u' || arg === '-g' || arg === '-C' || arg === '-p' ? 2 : 1
+      }
+      continue
+    }
+    break
+  }
+  return tokens.slice(idx)
+}
+
+function hasOnlyInfoArgs(args: readonly string[]): boolean {
+  if (args.length === 0) return false
+  return args.some((arg) => INFO_ONLY_FLAGS.has(arg)) || args[0] === 'version' || args[0] === 'help'
+}
+
+function hasWatchFlag(args: readonly string[]): boolean {
+  for (const raw of args) {
+    const lower = raw.toLowerCase()
+    if (lower === '--watch') return true
+    if (lower.startsWith('--watch=')) {
+      const value = lower.slice('--watch='.length)
+      if (value !== 'false' && value !== '0' && value !== 'no' && value !== 'off') {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function isSshTunnelArgs(bin: string, args: readonly string[]): boolean {
+  const isAutossh = bin === 'autossh'
+  let skipNext = false
+  for (const token of args) {
+    if (skipNext) {
+      skipNext = false
+      continue
+    }
+    if (token === '--') break
+    if (!token.startsWith('-') || token === '-') {
+      // First positional argument is the destination host; everything after is the remote command.
+      break
+    }
+    if (token.startsWith('--')) continue
+
+    const flags = token.slice(1)
+    for (let i = 0; i < flags.length; i += 1) {
+      const ch = flags[i]
+      if (SSH_TUNNEL_SHORT_FLAGS.has(ch)) {
+        return true
+      }
+      if (SSH_ARG_SHORT_FLAGS.has(ch) || (isAutossh && ch === 'M')) {
+        // Remaining characters in this token are the option argument, not further flags.
+        if (i === flags.length - 1) {
+          skipNext = true
+        }
+        break
+      }
+    }
+  }
+  return false
+}
+
+function isTailFollowArgs(args: readonly string[]): boolean {
+  let skipNext = false
+  for (const token of args) {
+    if (skipNext) {
+      skipNext = false
+      continue
+    }
+    if (token === '--') break
+    if (!token.startsWith('-') || token === '-') continue
+    const lower = token.toLowerCase()
+    if (lower === '--follow') return true
+    if (lower.startsWith('--follow=')) {
+      const val = lower.slice('--follow='.length)
+      return val !== 'false' && val !== 'none' && val !== '0'
+    }
+    if (token.startsWith('--')) {
+      if (
+        lower === '--lines' ||
+        lower === '--bytes' ||
+        lower === '--pid' ||
+        lower === '--sleep-interval' ||
+        lower === '--max-unchanged-stats'
+      ) {
+        skipNext = true
+      }
+      continue
+    }
+    const flags = token.slice(1)
+    for (let i = 0; i < flags.length; i += 1) {
+      const ch = flags[i]
+      if (ch === 'f' || ch === 'F') return true
+      if (ch === 'n' || ch === 'c' || ch === 's') {
+        if (i === flags.length - 1) {
+          skipNext = true
+        }
+        break
+      }
+    }
+  }
+  return false
+}
+
+function isGetContentWaitArgs(args: readonly string[]): boolean {
+  for (const token of args) {
+    const lower = token.toLowerCase()
+    if (lower === '-wait' || lower === '-wait:$true') return true
+  }
+  return false
+}
+
+function isFlaskRunArgs(args: readonly string[]): boolean {
+  let skipNext = false
+  for (const token of args) {
+    if (skipNext) {
+      skipNext = false
+      continue
+    }
+    if (token === '--') break
+    if (FLASK_ARG_FLAGS.has(token)) {
+      skipNext = true
+      continue
+    }
+    if (token.startsWith('-')) continue
+    return token.toLowerCase() === 'run'
+  }
+  return false
+}
+
+function isPhpBuiltInServerArgs(args: readonly string[]): boolean {
+  let skipNext = false
+  for (const token of args) {
+    if (skipNext) {
+      skipNext = false
+      continue
+    }
+    if (token === '--') break
+    if (!token.startsWith('-') || token === '-') break
+    if (token === '-S' || (token.startsWith('-S') && token.length > 2)) {
+      return true
+    }
+    if (token === '-r') return false
+    if (PHP_ARG_FLAGS.has(token)) {
+      skipNext = true
+    }
+  }
+  return false
+}
+
+function isViteServerArgs(args: readonly string[]): boolean {
+  let skipNext = false
+  for (const token of args) {
+    if (skipNext) {
+      skipNext = false
+      continue
+    }
+    if (INFO_ONLY_FLAGS.has(token)) return false
+    if (token === '--') break
+    if (VITE_ARG_FLAGS.has(token)) {
+      skipNext = true
+      continue
+    }
+    if (token.startsWith('-')) continue
+    const sub = token.toLowerCase()
+    if (sub === 'build' || sub === 'optimize') return false
+  }
+  return true
+}
+
+function isStorybookServerArgs(args: readonly string[]): boolean {
+  if (hasOnlyInfoArgs(args)) return false
+  for (const token of args) {
+    if (token === '--') break
+    if (token.startsWith('-')) continue
+    const sub = token.toLowerCase()
+    if (sub === 'build' || sub === 'init' || sub === 'upgrade' || sub === 'info') {
+      return false
+    }
+    return true
+  }
+  return true
+}
+
+function isNextServerArgs(args: readonly string[]): boolean {
+  for (const token of args) {
+    if (token === '--') break
+    if (token.startsWith('-')) continue
+    const sub = token.toLowerCase()
+    return sub === 'dev' || sub === 'start'
+  }
+  return false
+}
+
+function isLocaltunnelShortArgs(args: readonly string[]): boolean {
+  for (const token of args) {
+    const lower = token.toLowerCase()
+    if (lower === '--port' || lower.startsWith('--port=') || lower === '-p' || /^-p\d+$/i.test(token)) {
+      return true
+    }
+  }
+  return false
+}
+
+function isCloudflaredTunnelArgs(args: readonly string[]): boolean {
+  if (hasOnlyInfoArgs(args)) return false
+  let skipNext = false
+  for (const token of args) {
+    if (skipNext) {
+      skipNext = false
+      continue
+    }
+    if (token === '--') break
+    if (CLOUDFLARED_ARG_FLAGS.has(token.toLowerCase())) {
+      skipNext = true
+      continue
+    }
+    if (token.startsWith('-')) continue
+    return token.toLowerCase() === 'tunnel'
+  }
+  return false
+}
+
+function evaluatePythonArgs(args: readonly string[]): 'service' | 'inline-code' | 'none' {
+  let skipNext = false
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]
+    if (skipNext) {
+      skipNext = false
+      continue
+    }
+    if (token === '--') break
+    if (token === '-c' || (token.startsWith('-c') && token.length > 2)) {
+      return 'inline-code'
+    }
+    if (token === '-m' || (token.startsWith('-m') && token.length > 2)) {
+      const mod = (token.length > 2 ? token.slice(2) : (args[i + 1] ?? '')).trim().toLowerCase()
+      const modArgs = token.length > 2 ? args.slice(i + 1) : args.slice(i + 2)
+      if (!mod) return 'none'
+      if (PYTHON_LONG_LIVED_MODULES.has(mod)) {
+        return hasOnlyInfoArgs(modArgs) ? 'none' : 'service'
+      }
+      if (mod === 'flask') {
+        return isFlaskRunArgs(modArgs) ? 'service' : 'none'
+      }
+      return 'none'
+    }
+    if (token === '-W' || token === '-X' || token === '--check-hash-based-pycs') {
+      skipNext = true
+      continue
+    }
+    if (token.startsWith('-')) continue
+
+    const scriptBase = (token.split(/[\\/]/).pop() ?? '').toLowerCase()
+    if (scriptBase === 'manage.py') {
+      const rest = args.slice(i + 1)
+      for (const arg of rest) {
+        if (arg.startsWith('-')) continue
+        return arg.toLowerCase() === 'runserver' ? 'service' : 'none'
+      }
+    }
+    return 'none'
+  }
+  return 'none'
+}
+
+function unwrapSubcommand(tokens: readonly string[], depth: number): boolean {
+  if (tokens.length === 0 || depth >= MAX_COMMAND_UNWRAP_DEPTH) return false
+  if (tokens.length === 1) {
+    return matchesLongLivedCommandString(tokens[0], depth + 1)
+  }
+  return matchesLongLivedSegment(tokens, depth + 1)
+}
+
+function matchesLongLivedSegment(rawTokens: readonly string[], depth: number): boolean {
+  if (depth > MAX_COMMAND_UNWRAP_DEPTH) return false
+  const tokens = stripLeadingWrappers(rawTokens)
+  if (tokens.length === 0) return false
+
+  const bin = normalizeExecutableName(tokens[0])
+  const args = tokens.slice(1)
+  if (!bin) return false
+
+  // Shell wrappers (bash -lc "...", sh -c '...', cmd /c ..., powershell -Command ...)
+  if (SHELL_WRAPPERS.has(bin)) {
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i]
+      if (arg === '--') break
+      if (arg.startsWith('-') && !arg.startsWith('--') && arg.slice(1).includes('c')) {
+        const inner = args[i + 1]
+        return inner ? matchesLongLivedCommandString(inner, depth + 1) : false
+      }
+    }
+    return false
+  }
+  if (bin === 'cmd') {
+    for (let i = 0; i < args.length; i += 1) {
+      const lower = args[i].toLowerCase()
+      if (lower === '/c' || lower === '/k') {
+        return unwrapSubcommand(args.slice(i + 1), depth)
+      }
+    }
+    return false
+  }
+  if (POWERSHELL_WRAPPERS.has(bin)) {
+    for (let i = 0; i < args.length; i += 1) {
+      const lower = args[i].toLowerCase()
+      if (lower === '-c' || lower === '/c' || lower === '-command' || lower === '-cmd') {
+        return unwrapSubcommand(args.slice(i + 1), depth)
+      }
+    }
+    return false
+  }
+
+  // Package / environment runners (npx, pnpx, bunx, uv run, poetry run, pipx run)
+  if (PACKAGE_RUNNERS.has(bin)) {
+    let idx = 0
+    while (idx < args.length) {
+      const arg = args[idx]
+      if (arg === '--') {
+        idx += 1
+        break
+      }
+      if (arg === '-p' || arg === '--package' || arg === '-c' || arg === '--call') {
+        idx += 2
+        continue
+      }
+      if (arg.startsWith('-')) {
+        idx += 1
+        continue
+      }
+      break
+    }
+    return unwrapSubcommand(args.slice(idx), depth)
+  }
+  if (bin === 'uv' || bin === 'poetry' || bin === 'pipx') {
+    const runIdx = args.findIndex((arg) => !arg.startsWith('-'))
+    if (runIdx >= 0 && args[runIdx].toLowerCase() === 'run') {
+      let nextIdx = runIdx + 1
+      while (nextIdx < args.length && args[nextIdx].startsWith('-')) {
+        if (args[nextIdx] === '--') {
+          nextIdx += 1
+          break
+        }
+        nextIdx += 1
+      }
+      return unwrapSubcommand(args.slice(nextIdx), depth)
+    }
+  }
+
+  // SSH / autossh tunnels (never flag plain `ssh host "command"` without tunnel flags)
+  if (bin === 'ssh' || bin === 'autossh') {
+    return isSshTunnelArgs(bin, args)
+  }
+
+  // Remote display, VNC, external tunnels, local servers
+  if (DIRECT_LONG_LIVED_SERVICES.has(bin)) {
+    return !hasOnlyInfoArgs(args)
+  }
+  if (bin === 'cloudflared') {
+    return isCloudflaredTunnelArgs(args)
+  }
+  if (bin === 'lt') {
+    return isLocaltunnelShortArgs(args)
+  }
+  if (bin === 'flask') {
+    if (isFlaskRunArgs(args)) return true
+  }
+  if (bin === 'manage.py') {
+    for (const arg of args) {
+      if (arg.startsWith('-')) continue
+      if (arg.toLowerCase() === 'runserver') return true
+      break
+    }
+  }
+  if (bin === 'php') {
+    if (isPhpBuiltInServerArgs(args)) return true
+  }
+  if (bin === 'next') {
+    if (isNextServerArgs(args)) return true
+  }
+  if (bin === 'vite') {
+    if (isViteServerArgs(args)) return true
+  }
+  if (bin === 'storybook') {
+    if (isStorybookServerArgs(args)) return true
+  }
+  if (bin === 'tail') {
+    if (isTailFollowArgs(args)) return true
+  }
+  if (bin === 'get-content') {
+    if (isGetContentWaitArgs(args)) return true
+  }
+
+  // Python modules (http.server, uvicorn, gunicorn, websockify, sshuttle, flask run) & manage.py runserver
+  if (PYTHON_BIN_RE.test(bin)) {
+    const pyResult = evaluatePythonArgs(args)
+    if (pyResult === 'service') return true
+    if (pyResult === 'inline-code') return false
+  }
+
+  // Node executing a known server binary directly (e.g. `node node_modules/vite/bin/vite.js`)
+  if (bin === 'node' || bin === 'nodejs') {
+    let skipNext = false
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i]
+      if (skipNext) {
+        skipNext = false
+        continue
+      }
+      if (arg === '-e' || arg === '--eval' || arg === '-p' || arg === '--print') {
+        return false
+      }
+      if (arg === '-r' || arg === '--require' || arg === '--import' || arg === '--loader') {
+        skipNext = true
+        continue
+      }
+      if (arg.startsWith('-')) continue
+      const scriptName = normalizeExecutableName(arg).replace(/\.(cjs|mjs|js|ts)$/i, '')
+      if (
+        scriptName === 'vite' ||
+        scriptName === 'next' ||
+        scriptName === 'nodemon' ||
+        scriptName === 'live-server' ||
+        scriptName === 'storybook'
+      ) {
+        return unwrapSubcommand([scriptName, ...args.slice(i + 1)], depth)
+      }
+      break
+    }
+  }
+
+  // Package manager scripts: (npm|pnpm|yarn|bun) (run )?(dev|start|serve|preview)
+  if (PACKAGE_MANAGERS.has(bin)) {
+    let idx = 0
+    while (idx < args.length) {
+      const arg = args[idx]
+      if (arg === '--') break
+      if (PKG_MANAGER_ARG_FLAGS.has(arg)) {
+        idx += 2
+        continue
+      }
+      if (arg.startsWith('-')) {
+        idx += 1
+        continue
+      }
+      break
+    }
+    const sub = (args[idx] ?? '').toLowerCase()
+    if (sub === 'run' || sub === 'run-script') {
+      let scriptIdx = idx + 1
+      while (scriptIdx < args.length && args[scriptIdx].startsWith('-')) {
+        scriptIdx += 1
+      }
+      const script = (args[scriptIdx] ?? '').toLowerCase()
+      if (LONG_LIVED_PKG_SCRIPTS.has(script)) return true
+    } else if (LONG_LIVED_PKG_SCRIPTS.has(sub)) {
+      return true
+    } else if (sub === 'exec' || (bin === 'bun' && sub === 'x')) {
+      let execIdx = idx + 1
+      while (execIdx < args.length && args[execIdx].startsWith('-')) {
+        if (args[execIdx] === '--') {
+          execIdx += 1
+          break
+        }
+        execIdx += 1
+      }
+      if (unwrapSubcommand(args.slice(execIdx), depth)) return true
+    }
+  }
+
+  // Generic continuous watchers (--watch)
+  return hasWatchFlag(args)
+}
+
+function matchesLongLivedCommandString(raw: string, depth = 0): boolean {
+  if (!raw || depth > MAX_COMMAND_UNWRAP_DEPTH) return false
+  const segments = splitCommandSegments(raw)
+  for (const segment of segments) {
+    if (matchesLongLivedSegment(segment, depth)) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Returns `true` when an active background task represents a long-lived idle
+ * service (preview server, SSH tunnel, remote display/VNC, external tunnel,
+ * local dev server or file watcher) that should not keep the session activity
+ * indicator pulsing as if work were still in progress.
+ */
+export function isLongLivedIdleServiceTask(
+  task: BackgroundTaskDescriptor | Readonly<Record<string, unknown>> | null | undefined,
+): boolean {
+  if (!task || typeof task !== 'object') return false
+  const raw = task as Record<string, unknown>
+
+  const kind = readTrimmedString(raw.kind).toLowerCase()
+  if (kind === 'preview') return true
+
+  const url = readTrimmedString(raw.url)
+  if (url.length > 0) return true
+
+  const commandText =
+    readTrimmedString(raw.command) ||
+    readTrimmedString(raw.cmd) ||
+    readTrimmedString(raw.label) ||
+    readTrimmedString(raw.description)
+  if (!commandText) return false
+
+  return matchesLongLivedCommandString(commandText)
+}
+
 function parseRunningProcessCount(value: unknown): number {
   if (!value || typeof value !== 'object') return 0
   const data = value as Record<string, unknown>
@@ -357,7 +1176,7 @@ function parseRunningProcessCount(value: unknown): number {
     if (!item || typeof item !== 'object') continue
     const raw = item as Record<string, unknown>
     const status = typeof raw.status === 'string' ? raw.status.trim().toLowerCase() : ''
-    if (ACTIVE_PROCESS_STATUSES.has(status)) {
+    if (ACTIVE_PROCESS_STATUSES.has(status) && !isLongLivedIdleServiceTask(raw)) {
       count += 1
     }
   }
