@@ -28,6 +28,153 @@ from agentos.agentic.tools.spec import ToolSpec, ToolInput
 
 # A process that is meant to keep running (a server, a watcher) is never waited for at the end of a turn.
 _LONG_LIVED_CMD_RE = re.compile(r"(--watch\b|\s-w\b|\bwatch\b|\bnodemon\b|tail\s+-f\b|Get-Content\b.*-Wait\b|\bserve\b)", re.IGNORECASE)
+_TUNNEL_OR_REMOTE_DISPLAY_CMD_RE = re.compile(
+    r"(?:"
+    r"\b(?:websockify|novnc(?:_proxy|_server)?|x11vnc|vncserver|tigervnc(?:server)?|xtigervnc|sshuttle|localtunnel)\b|"
+    r"\bxvfb\b(?!-run\b)|"
+    r"\bcloudflared(?:\.exe)?\s+(?:[^\n;&|]*\s)?tunnel\b(?!\s+(?:list|info|login|create|delete|cleanup|route)\b)|"
+    r"\bngrok(?:\.exe)?\b(?!\s+(?:version|--version|-v|help|--help|config|update|completion)\b)|"
+    r"\blt(?:\.cmd)?\s+(?:[^\n;&|]*\s)?(?:--port|-p)\b|"
+    r"\bchisel(?:\.exe)?\b(?!\s+(?:--version|--help)\b)|"
+    r"\bfrpc(?:\.exe)?\b(?!\s+(?:--version|-v|--help|-h)\b)"
+    r")",
+    re.IGNORECASE,
+)
+_SSH_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SSH_BINARIES = frozenset({"ssh", "ssh.exe", "autossh", "autossh.exe"})
+_SSH_SHELL_WRAPPERS = frozenset({"sh", "sh.exe", "bash", "bash.exe", "zsh", "dash", "pwsh", "pwsh.exe", "powershell", "powershell.exe"})
+_SSH_TRANSPARENT_WRAPPERS = frozenset({"nohup", "exec", "setsid", "command", "time", "env", "sudo", "stdbuf"})
+_SSH_TUNNEL_FLAGS = frozenset({"N", "L", "R", "D"})
+_SSH_VALUE_FLAGS = frozenset("BbcEeFIiJlmOopQSWw")
+_AUTOSSH_VALUE_FLAGS = _SSH_VALUE_FLAGS | frozenset({"M"})
+
+
+def _split_shell_segments(command: str) -> list[list[str]]:
+    """Split a shell command into pipeline/list segments while preserving quotes and Windows paths."""
+    segments: list[list[str]] = []
+    current_seg: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(command)
+
+    def _flush_token() -> None:
+        if buf:
+            current_seg.append("".join(buf))
+            buf.clear()
+
+    def _flush_segment() -> None:
+        _flush_token()
+        if current_seg:
+            segments.append(list(current_seg))
+            current_seg.clear()
+
+    while i < n:
+        ch = command[i]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            elif quote == '"' and ch == "\\" and i + 1 < n and command[i + 1] in ('"', "\\"):
+                buf.append(command[i + 1])
+                i += 2
+                continue
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch in (" ", "\t"):
+            _flush_token()
+            i += 1
+            continue
+        if ch in ("\n", "\r", ";"):
+            _flush_segment()
+            i += 1
+            continue
+        if ch == "|":
+            _flush_segment()
+            i += 2 if i + 1 < n and command[i + 1] == "|" else 1
+            continue
+        if ch == "&":
+            # Keep redirections like 2>&1 or >&2 inside the token instead of splitting.
+            prev_ch = command[i - 1] if i > 0 else ""
+            if prev_ch in (">", "<"):
+                buf.append(ch)
+                i += 1
+                continue
+            _flush_segment()
+            i += 2 if i + 1 < n and command[i + 1] == "&" else 1
+            continue
+        buf.append(ch)
+        i += 1
+    _flush_segment()
+    return segments
+
+
+def _command_basename(token: str) -> str:
+    clean = token.strip().replace("\\", "/")
+    if "/" in clean:
+        clean = clean.rsplit("/", 1)[-1]
+    return clean.lower()
+
+
+def _is_ssh_tunnel_command(command: str, *, _depth: int = 0) -> bool:
+    """True when ``command`` invokes ssh/ssh.exe/autossh with tunnel flags (-N/-L/-R/-D) before the host."""
+    if _depth > 1 or not command:
+        return False
+    for tokens in _split_shell_segments(command):
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if _SSH_ENV_ASSIGN_RE.match(tok):
+                idx += 1
+                continue
+            base = _command_basename(tok)
+            if base in _SSH_TRANSPARENT_WRAPPERS:
+                idx += 1
+                while idx < len(tokens) and (tokens[idx].startswith("-") or _SSH_ENV_ASSIGN_RE.match(tokens[idx])):
+                    idx += 1
+                continue
+            break
+        if idx >= len(tokens):
+            continue
+        base = _command_basename(tokens[idx])
+        if base in _SSH_SHELL_WRAPPERS:
+            rest = tokens[idx + 1 :]
+            for pos, arg in enumerate(rest):
+                low = arg.lower()
+                if low in {"-c", "-lc", "-command", "/c"} and pos + 1 < len(rest):
+                    if _is_ssh_tunnel_command(rest[pos + 1], _depth=_depth + 1):
+                        return True
+                    break
+            continue
+        if base not in _SSH_BINARIES:
+            continue
+        value_flags = _AUTOSSH_VALUE_FLAGS if base.startswith("autossh") else _SSH_VALUE_FLAGS
+        arg_idx = idx + 1
+        while arg_idx < len(tokens):
+            arg = tokens[arg_idx]
+            if arg == "--" or not arg.startswith("-") or arg == "-":
+                break  # destination host reached; everything after is the remote command
+            if arg.startswith("--"):
+                arg_idx += 1
+                continue
+            flags = arg[1:]
+            consume_next = False
+            for pos, flag in enumerate(flags):
+                if flag in _SSH_TUNNEL_FLAGS:
+                    return True
+                if flag in value_flags:
+                    if pos == len(flags) - 1:
+                        consume_next = True
+                    break  # remainder of this token is the option value, not flags
+            arg_idx += 2 if consume_next else 1
+    return False
+
+
 _EXPLICIT_BG_PYTHON_SERVER_RE = re.compile(
     r"\b(?:python(?:\d+(?:\.\d+)?)?|py)(?:\.exe)?\s+(?:-\S++\s++)*+(?:[\w./\\-]*?(?:server|app|main|manage|run|wsgi|asgi)\.py)\b",
     re.IGNORECASE,
@@ -39,9 +186,7 @@ _EXPLICIT_BG_INTERACTIVE_CMD_RE = re.compile(
     r"npm|yarn|pnpm|docker|podman|heroku|vercel|netlify|fly(?:ctl)?|"
     r"railway|stripe|supabase|firebase|wrangler|huggingface-cli|hf|"
     r"tailscale|cloudflared|ngrok)\s+(?:auth\s+)?login\b|"
-    r"\bssh\s+(?:[^\n;&|\"']*\s)?-[A-Za-z]*(?:[LRD]\S*|N(?=[A-Za-z]*(?:\s|$)))|"
     r"\bkubectl\s+port-forward\b|"
-    r"\b(?:ngrok\s+(?:http|tcp|tls|start)|cloudflared\s+tunnel)\b|"
     r"\btailscale\s+(?:up|funnel|serve)\b|"
     r"\bdocker(?:\s+compose|-compose)\s+up\b(?![^\n;&|]*(?:\s-d\b|\s--detach\b))|"
     r"\b(?:docker(?:\s+compose|-compose)?|kubectl)\s+logs\s+(?:[^\n;&|]*\s)?(?:-f|--follow)\b"
@@ -98,7 +243,13 @@ class ShellTaskTools:
         if entry.get("backgrounded_by_tool_cap") or entry.get("backgrounded_by_time"):
             return False  # a foreground job that outgrew one tool call: it is meant to finish
         command = str(entry.get("command") or "")
-        if entry.get("detected_url") or _DEV_SERVER_CMD_RE.search(command) or _LONG_LIVED_CMD_RE.search(command):
+        if (
+            entry.get("detected_url")
+            or _DEV_SERVER_CMD_RE.search(command)
+            or _LONG_LIVED_CMD_RE.search(command)
+            or _is_ssh_tunnel_command(command)
+            or (not is_verification_command(command) and _TUNNEL_OR_REMOTE_DISPLAY_CMD_RE.search(command))
+        ):
             return True
         if not entry.get("auto_backgrounded"):
             if _EXPLICIT_BG_PYTHON_SERVER_RE.search(command) or _EXPLICIT_BG_INTERACTIVE_CMD_RE.search(command):

@@ -69,7 +69,8 @@ def test_windows_case_insensitive(tmp_path: Path) -> None:
         ".bashrc", "sub/.bashrc", ".npmrc", ".mcp.json", ".envrc", ".pre-commit-config.yaml",
         ".git/config", "pkg/.git/hooks/pre-commit", ".orin/settings.json", ".orin/settings.local.json",
         ".orin/mcp.json", ".orin/launch.json", ".orin/permissions/req.json", ".orin/agents/x.md",
-        ".orin/skills/a/SKILL.md", ".orin/hooks/h.json", ".claude/settings.json", ".claude/agents/x.md",
+        ".orin/skills/a/SKILL.md", ".orin/hooks/h.json", ".orin/tmp/.bashrc", ".orin/tmp/.mcp.json",
+        ".orin/tmp/../settings.json", ".claude/settings.json", ".claude/agents/x.md",
         ".claude/commands/x.md", ".vscode/../.git/HEAD",
     ],
 )
@@ -79,7 +80,11 @@ def test_protected(relative: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "relative",
-    ["src/app.py", ".orin/plans/p.md", ".orin/worktrees/w/file.py", ".orin/tool-outputs/x.txt", "README.md", "CLAUDE.md", "ORIN.md", ".gitignore", ".github/workflows/ci.yml"],
+    [
+        "src/app.py", ".orin/plans/p.md", ".orin/worktrees/w/file.py", ".orin/tool-outputs/x.txt",
+        ".orin/tmp/helper.py", ".orin/tmp/nested/script.mjs",
+        "README.md", "CLAUDE.md", "ORIN.md", ".gitignore", ".github/workflows/ci.yml",
+    ],
 )
 def test_not_protected(relative: str, tmp_path: Path) -> None:
     assert not is_protected_path(tmp_path / relative, workspace_root=tmp_path), relative
@@ -98,3 +103,27 @@ def test_an_absolute_dir_rule_covers_the_directory_itself(tmp_path: Path) -> Non
     assert path_rule_matches(spec, folder, workspace_root=tmp_path / "ws", home=tmp_path / "home")
     assert path_rule_matches(spec, folder / "a.txt", workspace_root=tmp_path / "ws", home=tmp_path / "home")
     assert not path_rule_matches(spec, tmp_path / "systemd", workspace_root=tmp_path / "ws", home=tmp_path / "home")
+
+
+def test_orin_tmp_is_writable_while_orin_config_stays_protected(tmp_path: Path) -> None:
+    from agentos.permissions.engine import PermissionEngine
+    from agentos.settings import load_effective_settings
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    engine = PermissionEngine(ws, load_effective_settings(ws, trusted=False), home=tmp_path / "home")
+
+    tmp_write = engine.decide("write_file", {"path": ".orin/tmp/script.py", "content": "print(1)\n"}, "accept_edits")
+    assert tmp_write.behavior == "allow"
+
+    cfg_write = engine.decide("write_file", {"path": ".orin/settings.json", "content": "{}"}, "accept_edits")
+    assert cfg_write.behavior == "ask"
+    assert cfg_write.layer == "protected_path"
+
+    hook_write = engine.decide("write_file", {"path": ".orin/hooks/pre.json", "content": "{}"}, "accept_edits")
+    assert hook_write.behavior == "ask"
+    assert hook_write.layer == "protected_path"
+
+    mcp_write = engine.decide("write_file", {"path": ".orin/mcp.json", "content": "{}"}, "accept_edits")
+    assert mcp_write.behavior == "ask"
+    assert mcp_write.layer == "protected_path"
