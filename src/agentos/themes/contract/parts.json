@@ -362,7 +362,8 @@
         ".onboarding-family-tabs__btn",
         ".onboarding-locale-pill__btn",
         ".session-tab",
-        ".code-workbench__tab"
+        ".code-workbench__tab",
+        ".quick-setup__tab"
       ],
       "properties": [
         "background",
@@ -401,7 +402,8 @@
         ".composer__worktree",
         ".composer__live-toggle",
         ".discord-v2-chip",
-        ".onboarding-provider-chip",
+        ".quick-setup__provider-chip",
+        ".recommended-models__chip",
         ".onboarding-goal-chip",
         ".overview__agent",
         ".provider-panel__catalog-chip",
@@ -808,7 +810,7 @@
         ".agent-exchange__trigger",
         ".btw-pill__trigger",
         ".unified-settings-accordion__trigger",
-        ".onboarding-accordion__trigger",
+        ".quick-setup__disclosure-trigger",
         ".skill-instructions-accordion__trigger",
         ".thought-block__toggle",
         ".code-tool-batch__toggle",
@@ -837,8 +839,7 @@
         ".profile-menu__button",
         ".schedules-table__title-trigger",
         ".pulse-proactive-toast__open-area",
-        ".scene-hud__agent-btn",
-        ".onboarding-cli-item"
+        ".scene-hud__agent-btn"
       ],
       "reason": "Itens clicaveis de menus, paletas, listas, tabelas, arvores e areas de clique em toasts que ocupam a linha inteira ou herdam a superficie do conteiner."
     },
@@ -861,7 +862,8 @@
         ".skill-version-row__remove",
         ".providers-ref14__manage-btn",
         ".security-ref15__preview-diff-btn",
-        ".security-ref15__review-link"
+        ".security-ref15__review-link",
+        ".cli-setup-card__subtle-btn"
       ],
       "reason": "Botoes com aparencia de link ou acao textual inline (sem fundo nem borda proprios na regra-base) que devem acompanhar apenas os tokens do tema."
     },
@@ -1020,8 +1022,8 @@
     },
     "secrets-and-credentials": {
       "selectors": [
-        ".onboarding-key-toggle",
-        ".onboarding-input--masked",
+        ".quick-setup__key-toggle",
+        ".quick-setup__input--masked",
         ".remote-access-card__password-change",
         ".cli-accounts-panel__login-box"
       ],

@@ -115,6 +115,10 @@ def _env_lookup_ci(env: Mapping[str, str], key: str) -> str | None:
     return None
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def resolve_npm_binary(env: Mapping[str, str] | None = None) -> str | None:
     """Locate the `npm` executable safely across Windows, macOS and Linux."""
     source_env: Mapping[str, str] = os.environ if env is None else env
@@ -124,7 +128,7 @@ def resolve_npm_binary(env: Mapping[str, str] | None = None) -> str | None:
         else (_env_lookup_ci(source_env, "PATH") or "")
     )
 
-    if os.name == "nt":
+    if _is_windows():
         for name in ("npm.cmd", "npm.exe", "npm"):
             found = shutil.which(name, path=path_arg)
             if found:

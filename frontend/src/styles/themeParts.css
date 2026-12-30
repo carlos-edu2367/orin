@@ -1304,7 +1304,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.onboarding-family-tabs__btn),
 :where(.onboarding-locale-pill__btn),
 :where(.session-tab),
-:where(.code-workbench__tab) {
+:where(.code-workbench__tab),
+:where(.quick-setup__tab) {
   color: var(--orin-part-tab-color, inherit);
 }
 
@@ -1333,7 +1334,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.onboarding-family-tabs__btn),
 :where(.onboarding-locale-pill__btn),
 :where(.session-tab),
-:where(.code-workbench__tab) {
+:where(.code-workbench__tab),
+:where(.quick-setup__tab) {
   border-radius: var(--orin-part-tab-radius, 0px);
   box-shadow: var(--orin-part-tab-shadow, none);
 }
@@ -1363,7 +1365,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.onboarding-family-tabs__btn:not(input, select, textarea)),
 :where(.onboarding-locale-pill__btn:not(input, select, textarea)),
 :where(.session-tab:not(input, select, textarea)),
-:where(.code-workbench__tab:not(input, select, textarea)) {
+:where(.code-workbench__tab:not(input, select, textarea)),
+:where(.quick-setup__tab:not(input, select, textarea)) {
   background: var(--orin-part-tab-bg, transparent);
 }
 
@@ -1392,7 +1395,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a):where(.onboarding-family-tabs__btn),
 :is(button, a):where(.onboarding-locale-pill__btn),
 :is(button, a):where(.session-tab),
-:is(button, a):where(.code-workbench__tab) {
+:is(button, a):where(.code-workbench__tab),
+:is(button, a):where(.quick-setup__tab) {
   background: var(--orin-part-tab-bg, transparent);
 }
 
@@ -1421,7 +1425,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a, input, select, textarea):where(.onboarding-family-tabs__btn),
 :is(button, a, input, select, textarea):where(.onboarding-locale-pill__btn),
 :is(button, a, input, select, textarea):where(.session-tab),
-:is(button, a, input, select, textarea):where(.code-workbench__tab) {
+:is(button, a, input, select, textarea):where(.code-workbench__tab),
+:is(button, a, input, select, textarea):where(.quick-setup__tab) {
   color: var(--orin-part-tab-color, inherit);
 }
 
@@ -1450,7 +1455,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .onboarding-family-tabs__btn:not(:where(.is-active, .is-selected, [aria-selected="true"], [aria-pressed="true"])),
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .onboarding-locale-pill__btn:not(:where(.is-active, .is-selected, [aria-selected="true"], [aria-pressed="true"])),
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .session-tab:not(:where(.is-active, .is-selected, [aria-selected="true"], [aria-pressed="true"])),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .code-workbench__tab:not(:where(.is-active, .is-selected, [aria-selected="true"], [aria-pressed="true"])) {
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .code-workbench__tab:not(:where(.is-active, .is-selected, [aria-selected="true"], [aria-pressed="true"])),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .quick-setup__tab:not(:where(.is-active, .is-selected, [aria-selected="true"], [aria-pressed="true"])) {
   border-image: var(--orin-part-tab-frame, none);
 }
 
@@ -1479,7 +1485,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .onboarding-family-tabs__btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .onboarding-locale-pill__btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .session-tab:hover:not(:disabled)),
-:where(html[data-custom-theme] .code-workbench__tab:hover:not(:disabled)) {
+:where(html[data-custom-theme] .code-workbench__tab:hover:not(:disabled)),
+:where(html[data-custom-theme] .quick-setup__tab:hover:not(:disabled)) {
   --orin-part-tab-bg: var(--orin-part-tab-bg-hover);
   --orin-part-tab-color: var(--orin-part-tab-color-hover);
   --orin-part-tab-border-color: var(--orin-part-tab-border-color-hover);
@@ -1498,7 +1505,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.composer__worktree),
 :where(.composer__live-toggle),
 :where(.discord-v2-chip),
-:where(.onboarding-provider-chip),
+:where(.quick-setup__provider-chip),
+:where(.recommended-models__chip),
 :where(.onboarding-goal-chip),
 :where(.overview__agent),
 :where(.provider-panel__catalog-chip),
@@ -1533,7 +1541,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.composer__worktree),
 :where(.composer__live-toggle),
 :where(.discord-v2-chip),
-:where(.onboarding-provider-chip),
+:where(.quick-setup__provider-chip),
+:where(.recommended-models__chip),
 :where(.onboarding-goal-chip),
 :where(.overview__agent),
 :where(.provider-panel__catalog-chip),
@@ -1569,7 +1578,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.composer__worktree:not(input, select, textarea)),
 :where(.composer__live-toggle:not(input, select, textarea)),
 :where(.discord-v2-chip:not(input, select, textarea)),
-:where(.onboarding-provider-chip:not(input, select, textarea)),
+:where(.quick-setup__provider-chip:not(input, select, textarea)),
+:where(.recommended-models__chip:not(input, select, textarea)),
 :where(.onboarding-goal-chip:not(input, select, textarea)),
 :where(.overview__agent:not(input, select, textarea)),
 :where(.provider-panel__catalog-chip:not(input, select, textarea)),
@@ -1604,7 +1614,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a):where(.composer__worktree),
 :is(button, a):where(.composer__live-toggle),
 :is(button, a):where(.discord-v2-chip),
-:is(button, a):where(.onboarding-provider-chip),
+:is(button, a):where(.quick-setup__provider-chip),
+:is(button, a):where(.recommended-models__chip),
 :is(button, a):where(.onboarding-goal-chip),
 :is(button, a):where(.overview__agent),
 :is(button, a):where(.provider-panel__catalog-chip),
@@ -1639,7 +1650,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a, input, select, textarea):where(.composer__worktree),
 :is(button, a, input, select, textarea):where(.composer__live-toggle),
 :is(button, a, input, select, textarea):where(.discord-v2-chip),
-:is(button, a, input, select, textarea):where(.onboarding-provider-chip),
+:is(button, a, input, select, textarea):where(.quick-setup__provider-chip),
+:is(button, a, input, select, textarea):where(.recommended-models__chip),
 :is(button, a, input, select, textarea):where(.onboarding-goal-chip),
 :is(button, a, input, select, textarea):where(.overview__agent),
 :is(button, a, input, select, textarea):where(.provider-panel__catalog-chip),
@@ -1678,7 +1690,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .composer__worktree:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .composer__live-toggle:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .discord-v2-chip:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .onboarding-provider-chip:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .quick-setup__provider-chip:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .recommended-models__chip:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .onboarding-goal-chip:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .overview__agent:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .provider-panel__catalog-chip:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
@@ -1713,7 +1726,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .composer__worktree:hover:not(:disabled)),
 :where(html[data-custom-theme] .composer__live-toggle:hover:not(:disabled)),
 :where(html[data-custom-theme] .discord-v2-chip:hover:not(:disabled)),
-:where(html[data-custom-theme] .onboarding-provider-chip:hover:not(:disabled)),
+:where(html[data-custom-theme] .quick-setup__provider-chip:hover:not(:disabled)),
+:where(html[data-custom-theme] .recommended-models__chip:hover:not(:disabled)),
 :where(html[data-custom-theme] .onboarding-goal-chip:hover:not(:disabled)),
 :where(html[data-custom-theme] .overview__agent:hover:not(:disabled)),
 :where(html[data-custom-theme] .provider-panel__catalog-chip:hover:not(:disabled)),

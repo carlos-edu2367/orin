@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 from pathlib import Path
 import queue
 import subprocess
@@ -204,7 +203,7 @@ def test_resolve_npm_binary_finds_programfiles_nodejs_on_windows(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(cli_setup, "_is_windows", lambda: True)
     prog_files = tmp_path / "Program Files"
     npm_cmd = prog_files / "nodejs" / "npm.cmd"
     npm_cmd.parent.mkdir(parents=True)

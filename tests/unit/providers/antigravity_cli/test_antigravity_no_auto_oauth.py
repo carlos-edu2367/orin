@@ -30,7 +30,8 @@ def _reset_antigravity_auth_caches():
     agy_command.clear_antigravity_auth_caches()
 
 
-def test_quiet_profile_skipped_when_no_global_mcp_servers_or_plugins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.skipif(os.name != "nt", reason="quiet_antigravity_profile junction is Windows-only")
+def test_quiet_profile_skipped_when_no_global_mcp_servers_or_plugins(tmp_path: Path) -> None:
     """When the host profile has no global MCP servers or plugins, USERPROFILE must stay untouched."""
     home = tmp_path / "User"
     (home / ".gemini" / "antigravity-cli").mkdir(parents=True)
@@ -38,7 +39,6 @@ def test_quiet_profile_skipped_when_no_global_mcp_servers_or_plugins(tmp_path: P
     (home / ".gemini" / "config").mkdir(parents=True)
     (home / ".gemini" / "config" / "mcp_config.json").write_text('{"mcpServers": {}}\n', encoding="utf-8")
 
-    monkeypatch.setattr(os, "name", "nt")
     env = agy_command.build_isolated_antigravity_env({"USERPROFILE": str(home), "PATH": "x"})
     assert env["USERPROFILE"] == str(home)
 
