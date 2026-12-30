@@ -194,6 +194,8 @@ LISTING = {
 }
 SCOPED = {
     ("GET", "/v1/providers/{provider}"), ("PUT", "/v1/providers/{provider}"), ("DELETE", "/v1/providers/{provider}"),
+    ("GET", "/v1/custom-providers"), ("POST", "/v1/custom-providers"), ("POST", "/v1/custom-providers/test"),
+    ("DELETE", "/v1/custom-providers/{provider}"),
     ("GET", "/v1/providers/{provider}/keys"), ("POST", "/v1/providers/{provider}/keys"),
     ("PUT", "/v1/providers/{provider}/keys:reorder"), ("PUT", "/v1/providers/{provider}/keys:cooldown"),
     ("GET", "/v1/providers/{provider}/accounts"), ("POST", "/v1/providers/{provider}/accounts"),
@@ -729,6 +731,27 @@ def test_per_profile_settings_do_not_cross(world):
     assert discord_get_a["has_bot_token"] is True
     assert discord_get_a["masked_token_hint"] == "...A9Xz"
     assert discord_get_a["allowed_discord_user_ids"] == ["123456789012345678"]
+
+    # A custom provider has the same id in both profiles, but not the same address, name or key.
+    custom_a = a.api.post(
+        "/v1/custom-providers",
+        json={"display_name": "Servidor", "base_url": "http://a.example.internal:1234", "api_key": SECRET},
+        headers=a.headers(),
+    )
+    assert custom_a.status_code == 201, custom_a.text
+    assert SECRET not in custom_a.text
+    custom_id = custom_a.json()["provider"]
+    assert b.api.get("/v1/custom-providers").json()["items"] == []
+    assert b.api.get(f"/v1/providers/{custom_id}").status_code == 404
+    assert b.api.put(f"/v1/providers/{custom_id}", json={"base_url": "http://b.example.internal"}, headers=b.headers()).status_code == 404
+    assert b.api.post(f"/v1/providers/{custom_id}/keys", json={"api_key": "sk-b-key"}, headers=b.headers()).status_code == 404
+    assert b.api.post(
+        "/v1/custom-providers/test", json={"base_url": "http://a.example.internal:1234", "provider": custom_id}, headers=b.headers()
+    ).status_code == 404
+    assert b.api.delete(f"/v1/custom-providers/{custom_id}", headers=b.headers()).status_code == 404
+    assert [item["base_url"] for item in a.api.get("/v1/custom-providers").json()["items"]] == ["http://a.example.internal:1234/v1"]
+    bad = a.api.post("/v1/custom-providers", json={"display_name": "X", "base_url": "ftp://host/v1"}, headers=a.headers())
+    assert bad.status_code == 422
 
     # CLI multi-account profiles and routing preferences must stay strictly isolated per profile.
     acct_a_resp = a.api.post(

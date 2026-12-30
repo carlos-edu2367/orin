@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import {
   inspectProvider,
+  isCustomProvider,
+  isProviderName,
   listProviderModels,
   PROVIDER_NAMES,
   type ProviderModel,
@@ -12,8 +14,10 @@ import { useSession } from '../../app/useSession'
 import { useI18n } from '../../i18n'
 import { SettingsSection } from '../settings/SettingsSection'
 import { MediaModelsSetting } from './MediaModelsSetting'
+import type { ProviderCardState } from './ProviderCard'
 import { ProviderGrid, type ProviderCardStates } from './ProviderGrid'
 import { getRecommendedModelsForProvider } from './recommendedModels'
+import { useCustomProviders } from './useProviderNames'
 import { VisionModelSetting } from './VisionModelSetting'
 import './cliSetup.css'
 
@@ -105,10 +109,6 @@ function safeSetStorage(key: string, value: string): void {
   }
 }
 
-function isCatalogProvider(provider: string): provider is ProviderName {
-  return (PROVIDER_NAMES as readonly string[]).includes(provider)
-}
-
 export function ProvidersSection({
   client: providedClient,
   hideMediaAndVision = false,
@@ -133,17 +133,21 @@ export function ProvidersSection({
       ) as ProviderCardStates,
   )
 
+  const customProviders = useCustomProviders(client)
+  const [customStates, setCustomStates] = useState<ProviderCardStates>({})
+
   const primaryProviderOptions = useMemo<ReadonlyArray<PrimaryProviderOption>>(
-    () =>
-      omniroute
-        ? [...BASE_PRIMARY_PROVIDERS, { id: 'omniroute', label: 'OmniRoute' }]
-        : BASE_PRIMARY_PROVIDERS,
-    [omniroute],
+    () => [
+      ...BASE_PRIMARY_PROVIDERS,
+      ...(omniroute ? [{ id: 'omniroute', label: 'OmniRoute' }] : []),
+      ...customProviders.filter((item) => item.enabled).map((item) => ({ id: item.provider, label: item.display_name })),
+    ],
+    [customProviders, omniroute],
   )
 
   const [primaryProvider, setPrimaryProvider] = useState<string>(() => {
     const stored = safeGetStorage('agentos.provider')
-    if (stored && (BASE_PRIMARY_PROVIDERS.some((p) => p.id === stored) || stored === 'omniroute')) {
+    if (stored && (BASE_PRIMARY_PROVIDERS.some((p) => p.id === stored) || stored === 'omniroute' || isCustomProvider(stored))) {
       return stored
     }
     return 'openai'
@@ -153,7 +157,7 @@ export function ProvidersSection({
     const storedModel = safeGetStorage('agentos.model')
     if (storedModel) return storedModel
     const storedProvider = safeGetStorage('agentos.provider') || 'openai'
-    return CURATED_MODELS_BY_PROVIDER[storedProvider]?.[0]?.id ?? 'gpt-5.4'
+    return CURATED_MODELS_BY_PROVIDER[storedProvider]?.[0]?.id ?? (isCustomProvider(storedProvider) ? '' : 'gpt-5.4')
   })
 
   const [dynamicModels, setDynamicModels] = useState<ProviderModel[]>([])
@@ -213,7 +217,27 @@ export function ProvidersSection({
   }, [client, omniroute])
 
   useEffect(() => {
-    if (!isCatalogProvider(primaryProvider)) {
+    const controller = new AbortController()
+    Promise.all(
+      customProviders.map(async (item): Promise<[ProviderName, ProviderCardState]> => {
+        if (!item.enabled) return [item.provider, { status: 'unconfigured', detail: 'Desabilitado' }]
+        try {
+          const models = await listProviderModels(client, item.provider, controller.signal)
+          return [item.provider, { status: 'configured', detail: models.length === 1 ? '1 modelo' : `${models.length} modelos` }]
+        } catch {
+          return [item.provider, { status: 'configured', detail: 'Configurado' }]
+        }
+      }),
+    )
+      .then((entries) => {
+        if (!controller.signal.aborted) setCustomStates(Object.fromEntries(entries) as ProviderCardStates)
+      })
+      .catch(() => undefined)
+    return () => controller.abort()
+  }, [client, customProviders])
+
+  useEffect(() => {
+    if (!isProviderName(primaryProvider)) {
       return
     }
     const controller = new AbortController()
@@ -221,6 +245,11 @@ export function ProvidersSection({
       .then((items) => {
         if (!controller.signal.aborted) {
           setDynamicModels(items)
+          // A custom provider has no curated default: start from what its own server lists.
+          if (isCustomProvider(primaryProvider)) {
+            const first = items.find((item) => item.is_favorite) ?? items[0]
+            if (first) setPrimaryModel((current) => current || first.model_id)
+          }
         }
       })
       .catch(() => {
@@ -246,7 +275,9 @@ export function ProvidersSection({
         merged.push({ id: preset.modelId, label: preset.displayName })
       }
     }
-    const activeDynamicModels = isCatalogProvider(primaryProvider) ? dynamicModels : []
+    const activeDynamicModels = isCustomProvider(primaryProvider)
+      ? dynamicModels.filter((model) => model.provider === primaryProvider)
+      : isProviderName(primaryProvider) ? dynamicModels : []
     for (const model of activeDynamicModels) {
       if (!seen.has(model.model_id)) {
         seen.add(model.model_id)
@@ -275,8 +306,17 @@ export function ProvidersSection({
         })
       }
     }
+    for (const custom of customProviders) {
+      const st = customStates[custom.provider]
+      if (!custom.enabled) continue
+      items.push({
+        id: custom.provider,
+        name: custom.display_name,
+        statusLabel: st?.detail ? `Conectado · ${st.detail}` : 'Conectado',
+      })
+    }
     return items
-  }, [omniroute, states])
+  }, [customProviders, customStates, omniroute, states])
 
   function handleChangePrimaryProvider(nextProvider: string) {
     setPrimaryProvider(nextProvider)
@@ -523,7 +563,7 @@ export function ProvidersSection({
           <p className="providers-ref14__hint">
             {t('settings.aiModels.catalog.allProvidersHint')}
           </p>
-          <ProviderGrid states={states} />
+          <ProviderGrid states={{ ...states, ...customStates }} custom={customProviders} />
         </details>
         {!hideMediaAndVision && (
           <>

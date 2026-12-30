@@ -9,6 +9,7 @@ import {
 import type { PulseInstance } from '../../api/pulses'
 import { ApiError } from '../../api/errors'
 import { copyTextToClipboard } from '../../utils/clipboard'
+import { useProviderNames } from '../providers/useProviderNames'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import { useCustomThemeState } from '../themes/customThemeStore'
 import { publishConversationScope } from '../themes/runtime/scopeCache'
@@ -19,11 +20,10 @@ import { listSkills, type SkillSummary } from '../../api/skills'
 import {
   AUTO_MODEL_ID,
   AUTO_PROVIDER,
-  PROVIDER_NAMES,
+  isProviderName,
   getVisionModelSetting,
   listProviderModels,
   type ProviderModel,
-  type ProviderName,
   type SelectionProvider,
   type VisionModelSetting,
 } from '../../api/providers'
@@ -42,6 +42,7 @@ import {
   enqueueMessage, forkConversation, getFileHistory, listCommandCatalog, listQueue, removeQueued, renameConversation, rewindCode,
   rewindMessage, runShell, TOO_LARGE_TO_BACK_UP, type CatalogCommand, type FileHistoryItem, type QueuedInput,
 } from '../../api/sessionTools'
+import { listProviderNames } from '../../api/customProviders'
 import { QueuePanel } from './QueuePanel'
 import { ConversationGrantsBar } from './ConversationGrantsBar'
 import { RewindPicker, type RewindMode } from './RewindPicker'
@@ -202,7 +203,7 @@ const RUNNING_STATES = new Set(['queued', 'starting', 'running', 'streaming', 'c
 
 function asProviderName(value: string): SelectionProvider | null {
   if (value === AUTO_PROVIDER) return AUTO_PROVIDER
-  return PROVIDER_NAMES.includes(value as ProviderName) ? value as ProviderName : null
+  return isProviderName(value) ? value : null
 }
 
 /**
@@ -806,17 +807,18 @@ function ConversationPaneInner({
     setChatModels([])
   }, [selectChatAuto])
 
+  const providerNames = useProviderNames(client)
   const chatSelection = useMemo(
     () => effectiveChatProvider && effectiveChatModelId ? { provider: effectiveChatProvider, model_id: effectiveChatModelId } : undefined,
     [effectiveChatModelId, effectiveChatProvider],
   )
 
   useEffect(() => {
-    if (!provider || !modelId || !PROVIDER_NAMES.includes(provider as ProviderName)) return
+    if (!modelId || !isProviderName(provider)) return
     // Avoid a duplicate GET /v1/providers/{provider}/models when chatModels already loads this provider.
     if (provider === effectiveChatProvider) return
     const controller = new AbortController()
-    listProviderModels(client, provider as ProviderName, controller.signal)
+    listProviderModels(client, provider, controller.signal)
       .then((items) => {
         if (controller.signal.aborted) return
         setTurnModelCatalog(items.find((item) => item.model_id === modelId) ?? null)
@@ -841,7 +843,8 @@ function ConversationPaneInner({
   useEffect(() => {
     if (!needsVisionFallback || visionCatalogLoadedRef.current) return
     const controller = new AbortController()
-    Promise.allSettled(PROVIDER_NAMES.map((prov) => listProviderModels(client, prov, controller.signal)))
+    listProviderNames(client)
+      .then((names) => Promise.allSettled(names.map((prov) => listProviderModels(client, prov, controller.signal))))
       .then((results) => {
         if (controller.signal.aborted) return
         visionCatalogLoadedRef.current = true
@@ -2527,7 +2530,7 @@ function ConversationPaneInner({
       }
       hidePulseIdentity={isPulseHeroVisible}
       provider={effectiveChatProvider}
-      providers={[...PROVIDER_NAMES]}
+      providers={providerNames}
       onProviderChange={changeChatProvider}
       models={chatModels}
       modelId={effectiveChatModelId}
@@ -2619,7 +2622,7 @@ function ConversationPaneInner({
     <ModelPicker
       variant="unified"
       compactAutoLabel
-      providers={[...PROVIDER_NAMES]}
+      providers={providerNames}
       provider={effectiveChatProvider}
       onProviderChange={changeChatProvider}
       models={chatModels}

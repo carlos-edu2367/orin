@@ -4,6 +4,7 @@ import { getInstallationStatus } from '../../api/installation'
 import { listManagedMemories } from '../../api/memory'
 import { listMcpServers } from '../../api/mcp'
 import { listPlugins } from '../../api/plugins'
+import { loadCustomProviders } from '../../api/customProviders'
 import { PROVIDER_NAMES, inspectProvider } from '../../api/providers'
 import { listScheduledChats } from '../../api/schedules'
 import { createSkillsClient } from '../../api/skills'
@@ -93,7 +94,11 @@ async function loadBadges(client: ApiClient): Promise<BadgeMap> {
   const result: BadgeMap = {}
   const [memory, providers, skills, mcp, plugins, schedules, installation] = await Promise.allSettled([
     listManagedMemories(client, { scope: 'user' }),
-    Promise.all(PROVIDER_NAMES.map((provider) => inspectProvider(client, provider).catch(() => null))),
+    // The list of custom providers already says which ones are enabled.
+    Promise.all([
+      loadCustomProviders(client).catch(() => []),
+      ...PROVIDER_NAMES.map((provider) => inspectProvider(client, provider).catch(() => null)),
+    ]).then((states) => states.flat()),
     createSkillsClient(client).list(),
     listMcpServers(client),
     listPlugins(client),

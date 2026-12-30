@@ -54,6 +54,11 @@ def _default_client_timeout(provider: str, base_url: str) -> httpx.Timeout:
                 write=30.0,
                 pool=15.0,
             )
+    from agentos.provider_catalog.custom import is_custom_provider, is_private_endpoint
+
+    if is_custom_provider(provider) and is_private_endpoint(base_url):
+        # Same reason as local Ollama: loading the model and reading a long prompt can take minutes.
+        return httpx.Timeout(connect=15.0, read=OLLAMA_LOCAL_READ_TIMEOUT_SECONDS, write=30.0, pool=15.0)
     return httpx.Timeout(DEFAULT_HTTP_TIMEOUT_SECONDS)
 
 

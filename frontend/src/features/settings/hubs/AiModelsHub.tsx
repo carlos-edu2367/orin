@@ -8,6 +8,7 @@ import {
   type OnboardingStatus,
   type ProviderName,
 } from '../../../api/providers'
+import { customProviderLabel } from '../../../api/customProviders'
 import { useI18n } from '../../../i18n'
 import { MediaModelsSetting } from '../../providers/MediaModelsSetting'
 import { ProvidersSection } from '../../providers/ProvidersSection'
@@ -130,7 +131,7 @@ export function AiModelsHub({
       seenIds.add(provider)
       items.push({
         id: provider,
-        label: PROVIDER_SHORT_LABELS[provider] ?? provider,
+        label: PROVIDER_SHORT_LABELS[provider] ?? customProviderLabel(provider),
       })
     }
     return items

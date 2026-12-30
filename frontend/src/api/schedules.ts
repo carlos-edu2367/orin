@@ -1,6 +1,7 @@
 import type { ApiClient } from './client'
 import { invalidResponseError } from './errors'
 import type { ProviderName } from './providers'
+import { customProviderLabel } from './customProviders'
 
 export type ScheduleRecurrence =
   | { kind: 'once'; fire_at: string }
@@ -128,7 +129,7 @@ const PROVIDER_SHORT_LABELS: Record<string, string> = {
 }
 
 export function formatProviderShort(provider: string): string {
-  return PROVIDER_SHORT_LABELS[provider] ?? provider
+  return PROVIDER_SHORT_LABELS[provider] ?? customProviderLabel(provider)
 }
 
 export function formatModelDisplayName(

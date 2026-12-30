@@ -122,6 +122,8 @@ html[data-desktop="true"] .settings-shell__bar { padding-right: max(156px, calc(
 .provider-card__name { font-size: 14px; font-weight: 560; letter-spacing: -.01em; }
 .provider-card__status { color: var(--mono-readable); font: 10px var(--mono); letter-spacing: .04em; }
 .provider-card.is-unavailable .provider-card__status { color: var(--warn); }
+.provider-card--new { border-style: dashed; }
+.provider-card--new .provider-card__mark { color: var(--muted); font-size: 18px; }
 .settings-drawer { position: sticky; top: 24px; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; max-width: 100%; box-sizing: border-box; align-content: start; gap: 18px; margin-top: 22px; padding: 22px; border: var(--orin-part-modal-border-width, var(--orin-border-w)) var(--orin-part-modal-border-style, solid) var(--orin-part-modal-border-color, var(--line-strong)); border-radius: var(--orin-part-modal-radius, var(--radius)); background: var(--orin-part-modal-bg, linear-gradient(150deg, var(--raised-strong), rgb(var(--orin-surface-rgb) / .9))); box-shadow: var(--orin-part-modal-shadow, 0 24px 60px rgb(var(--orin-ink-rgb) / .55)); }
 .settings-drawer:focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; }
 .settings-drawer__head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }

@@ -12,6 +12,7 @@ import opencodeLogo from '../../assets/providers/opencode.svg'
 import opencodeMark from '../../assets/providers/opencode.svg?raw'
 import openrouterLogo from '../../assets/providers/openrouter.svg'
 import openrouterMark from '../../assets/providers/openrouter.svg?raw'
+import { customProviderLabel } from '../../api/customProviders'
 import { PROVIDER_NAMES, type ProviderName } from '../../api/providers'
 
 export const PROVIDER_ORDER: readonly ProviderName[] = PROVIDER_NAMES
@@ -156,8 +157,8 @@ export function providerBrand(provider: ProviderName): ProviderBrand {
   return (
     BRANDS[provider] ?? {
       id: provider,
-      name: String(provider),
-      label: String(provider),
+      name: customProviderLabel(provider),
+      label: customProviderLabel(provider),
       accent: '#9a94ad',
       mark: FALLBACK_MARK,
       logoUrl: '',

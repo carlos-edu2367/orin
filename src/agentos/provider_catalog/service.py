@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+import re
 import threading
 import time
 from typing import Callable, Mapping, Protocol, Sequence
@@ -10,14 +11,16 @@ from typing import Callable, Mapping, Protocol, Sequence
 import httpx
 
 from .context_reference import ContextWindowLookup, context_window_from_id
+from .custom import CustomModelCatalogClient, is_private_endpoint, normalize_custom_base_url
 from .modalities import VALID_OUTPUT_MODALITIES, infer_output_modalities
 from .models import (
-    PROVIDERS_WITH_OPTIONAL_KEY,
     SUBSCRIPTION_CLI_PROVIDERS,
     PricingSummary,
     ProviderCatalogContext,
     ProviderModelRecord,
     RefreshReceipt,
+    is_custom_provider,
+    key_is_optional,
 )
 from .nvidia import (
     DEFAULT_NVIDIA_BASE_URL,
@@ -89,12 +92,14 @@ class ProviderModelCatalogService:
         *,
         clients: Mapping[str, ProviderCatalogUpstream] | None = None,
         nvidia_client: NvidiaModelCatalogClient | None = None,
+        custom_client: CustomModelCatalogClient | None = None,
         context_reference: ContextWindowReference | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._repository = repository
         self._upstreams = dict(upstreams or clients or {})
         self._nvidia_client = nvidia_client or NvidiaModelCatalogClient()
+        self._custom_client = custom_client or CustomModelCatalogClient()
         self._context_reference = context_reference
         self._now = now
         self._auto_refresh_backoff: dict[tuple[str, str], float] = {}
@@ -149,6 +154,17 @@ class ProviderModelCatalogService:
             else:
                 raw_payload = self._nvidia_client.fetch_models(api_key, base_url=base_url)
             return self._fill_context_windows(self._normalize("nvidia", raw_payload, refreshed_at))
+
+        if is_custom_provider(normalized_provider):
+            base_url = normalize_custom_base_url(base_url_raw)
+            custom_records = [
+                record
+                for model in self._custom_client.fetch(api_key, base_url=base_url)
+                if (record := _normalize_custom(normalized_provider, model, refreshed_at)) is not None
+            ]
+            # A server at home usually runs a model with far less context than the model
+            # allows; guessing the full window there would overflow every long conversation.
+            return custom_records if is_private_endpoint(base_url) else self._fill_context_windows(custom_records)
 
         if normalized_provider in {"openai-codex", "google-antigravity"} and normalized_provider not in self._upstreams:
             from agentos.providers.cli_registry import cli_adapter_for
@@ -226,7 +242,7 @@ class ProviderModelCatalogService:
         api_key = credential.get("api_key")
         if not isinstance(api_key, str) or (
             not api_key
-            and normalized_provider not in PROVIDERS_WITH_OPTIONAL_KEY
+            and not key_is_optional(normalized_provider)
             and normalized_provider not in SUBSCRIPTION_CLI_PROVIDERS
         ):
             raise ProviderCatalogUnavailable("provider credential is unavailable")
@@ -238,7 +254,11 @@ class ProviderModelCatalogService:
             normalized_base = normalize_nvidia_base_url(str(base_url_raw or DEFAULT_NVIDIA_BASE_URL))
             if is_nvidia_cloud(normalized_base) and not api_key.strip():
                 raise ValueError("provider API key is required for NVIDIA NIM Cloud")
-        elif normalized_provider not in self._upstreams and normalized_provider not in {"openai-codex", "google-antigravity"}:
+        elif (
+            normalized_provider not in self._upstreams
+            and normalized_provider not in {"openai-codex", "google-antigravity"}
+            and not is_custom_provider(normalized_provider)
+        ):
             raise ProviderCatalogUnavailable("provider catalog is not supported")
 
         refreshed_at = self._now()
@@ -488,7 +508,12 @@ class ProviderModelCatalogService:
                     explicit.append(norm)
         resolved_output = tuple(explicit) if explicit else infer_output_modalities(normalized_id)
         resolved_input: tuple[str, ...] = ("text",)
-        if normalized_provider == "google-antigravity":
+        capabilities: tuple[str, ...] = ()
+        context_window: int | None = None
+        if is_custom_provider(normalized_provider):
+            resolved_input, capabilities = _custom_traits(normalized_id, {})
+            context_window = context_window_from_id(normalized_id)
+        elif normalized_provider == "google-antigravity":
             from agentos.providers.antigravity_cli.catalog import antigravity_input_modalities
 
             resolved_input = antigravity_input_modalities(normalized_id)
@@ -501,7 +526,7 @@ class ProviderModelCatalogService:
             normalized_provider,
             ProviderModelRecord(
                 provider=normalized_provider, model_id=normalized_id, display_name=normalized_name,
-                context_window=None, capabilities=(), input_modalities=resolved_input, output_modalities=resolved_output,
+                context_window=context_window, capabilities=capabilities, input_modalities=resolved_input, output_modalities=resolved_output,
                 pricing=None, refreshed_at=self._now(), is_custom=True,
             ),
         )
@@ -576,7 +601,7 @@ def _provider(value: str) -> str:
         "nvidia",
         "openai-codex",
         "google-antigravity",
-    }:
+    } and not is_custom_provider(normalized):
         raise ProviderCatalogUnavailable("unsupported provider")
     return normalized
 
@@ -765,6 +790,72 @@ def _normalize_nvidia(raw: dict[str, object], refreshed_at: datetime) -> Provide
         capabilities=tuple(sorted(caps)),
         input_modalities=input_modalities,
         output_modalities=infer_output_modalities(model_id, _modalities(raw.get("output_modalities"))),
+        pricing=_pricing(pricing),
+        refreshed_at=refreshed_at,
+    )
+
+
+# A bare ``/v1/models`` says nothing about what a model can do, so the well-known
+# families are read from the id. A server that does declare it always wins.
+_CUSTOM_VISION_RE = re.compile(
+    r"(?:^|[/._:-])(?:vl|vlm|vision|llava|pixtral|internvl|minicpm-v|gpt-4o|gpt-4\.1|gpt-5|gpt-6|claude|gemini|gemma-?3|llama-?4)"
+    r"|\dvl(?:$|[._:-])",
+    re.IGNORECASE,
+)
+_CUSTOM_REASONING_RE = re.compile(
+    r"deepseek-r1|deepseek-reasoner|qwq|thinking|reasoning|gpt-oss|magistral|(?:^|/)(?:o[1-9](?:$|-)|gpt-[5-9])",
+    re.IGNORECASE,
+)
+# Neither can chat nor back a media tool, so they would only clutter the picker.
+_CUSTOM_NON_CHAT_RE = re.compile(r"(?:^|[/._:-])(?:text-embedding|embed|embedding|embeddings|rerank|reranker)(?:$|[/._:-])", re.IGNORECASE)
+_CUSTOM_WINDOW_KEYS = ("context_length", "max_model_len", "context_window", "max_context_length", "n_ctx")
+
+
+def _custom_traits(model_id: str, raw: Mapping[str, object]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(input modalities, capabilities) of a custom provider's model."""
+    declared_caps = raw.get("capabilities")
+    names = (
+        [name for name, value in declared_caps.items() if value is True or (isinstance(value, Mapping) and value.get("supported") is True)]
+        if isinstance(declared_caps, Mapping)
+        else _list(declared_caps)
+    )
+    caps = {str(name).strip().lower() for name in (*_list(raw.get("supported_parameters")), *names) if _text(name)} | {"tools"}
+    architecture = raw.get("architecture") if isinstance(raw.get("architecture"), Mapping) else {}
+    inputs = _modalities(raw.get("input_modalities")) or _modalities(architecture.get("input_modalities"))
+    if _CUSTOM_REASONING_RE.search(model_id):
+        caps.add("reasoning")
+    if "image" in inputs or "vision" in caps or (not inputs and _CUSTOM_VISION_RE.search(model_id)):
+        caps.add("vision")
+        inputs = tuple(dict.fromkeys(("text", *inputs, "image")))
+    return inputs or ("text",), tuple(sorted(caps))
+
+
+def _normalize_custom(provider: str, raw: Mapping[str, object], refreshed_at: datetime) -> ProviderModelRecord | None:
+    model_id = _text(raw.get("id"))
+    if model_id is None or len(model_id) > 512 or _CUSTOM_NON_CHAT_RE.search(model_id):
+        return None
+    meta = raw.get("meta") if isinstance(raw.get("meta"), Mapping) else {}
+    context_window = next(
+        (
+            value
+            for source in (raw, meta)
+            for key in _CUSTOM_WINDOW_KEYS
+            if isinstance(value := source.get(key), int) and not isinstance(value, bool) and value > 0
+        ),
+        None,
+    )
+    inputs, capabilities = _custom_traits(model_id, raw)
+    architecture = raw.get("architecture") if isinstance(raw.get("architecture"), Mapping) else {}
+    outputs = _modalities(raw.get("output_modalities")) or _modalities(architecture.get("output_modalities"))
+    pricing = raw.get("pricing") if isinstance(raw.get("pricing"), Mapping) else {}
+    return ProviderModelRecord(
+        provider=provider,
+        model_id=model_id,
+        display_name=(_text(raw.get("display_name")) or _text(raw.get("name")) or model_id)[:512],
+        context_window=context_window,
+        capabilities=capabilities,
+        input_modalities=inputs,
+        output_modalities=infer_output_modalities(model_id, outputs),
         pricing=_pricing(pricing),
         refreshed_at=refreshed_at,
     )

@@ -9,7 +9,6 @@ from typing import Any, Iterable, Mapping
 from agentos.agentic.tools._shared import AgentToolError, ToolOutcome, _TEXT, _schema
 from agentos.agentic.tools.spec import ToolSpec
 from agentos.provider_catalog.models import (
-    PROVIDERS_WITH_OPTIONAL_KEY,
     SUBSCRIPTION_CLI_PROVIDERS,
 )
 
@@ -300,8 +299,8 @@ class ModelCatalogTools:
                     provider_model_favorites,
                 )
                 from agentos.provider_catalog.models import (
-                    PROVIDERS_WITH_OPTIONAL_KEY,
                     SUBSCRIPTION_CLI_PROVIDERS,
+                    key_is_optional,
                 )
                 from agentos.providers.cli_registry import cli_adapter_for
 
@@ -354,7 +353,7 @@ class ModelCatalogTools:
                             if prov == "google-antigravity" and row.get("risk_acknowledged_at") is None:
                                 continue
                             requires_key = (
-                                prov not in PROVIDERS_WITH_OPTIONAL_KEY
+                                not key_is_optional(prov)
                                 and prov not in SUBSCRIPTION_CLI_PROVIDERS
                             )
                             has_secret = bool(str(row.get("secret_ref") or "").strip()) or (
@@ -515,7 +514,7 @@ SPECS: tuple[ToolSpec, ...] = (
         description=(
             "List configured AI providers and models available to this user (including subscription CLI providers "
             "like google-antigravity and openai-codex, API providers like anthropic, openrouter, openai, nvidia, "
-            "and local providers like ollama/omniroute) with capabilities, favorites, context window, and pricing."
+            "local providers like ollama/omniroute, and the person's own OpenAI-compatible ones, named custom-*) with capabilities, favorites, context window, and pricing."
         ),
         legacy_schema=_schema(
             {
