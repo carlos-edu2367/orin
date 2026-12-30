@@ -1695,6 +1695,30 @@ class NativeTurnHandle:
         self.close()
         tail = self._build_output_tail()
         stderr_tail = "".join(self._stderr_chunks).strip() or tail
+        if getattr(self._adapter, "name", "") == "antigravity":
+            from agentos.providers.antigravity_cli.command import (
+                invalidate_antigravity_login_cache,
+                is_antigravity_auth_prompt_text,
+            )
+
+            if is_antigravity_auth_prompt_text(stderr_tail):
+                invalidate_antigravity_login_cache()
+                self._end_reason = "auth_required"
+                self._notify_account_outcome(
+                    ok=False,
+                    is_auth_error=True,
+                    error_text=stderr_tail[:400],
+                )
+                raise ProviderTransportError(
+                    "Google Antigravity CLI requer autenticação (auth_required). "
+                    "Execute `agy login` no terminal ou conecte sua conta em Configurações → Contas CLI.",
+                    status_code=401,
+                    exhausted=True,
+                    end_reason="auth_required",
+                    output_tail=tail,
+                    exit_code=self._exit_code,
+                    error_kind=CliErrorKind.AUTH,
+                )
         if not self._had_visible_output and self._parser.init is None:
             raise NativeLoopUnavailable(
                 f"Claude CLI exited before initialization (code={self._exit_code}): {stderr_tail}",
@@ -2550,6 +2574,52 @@ def start_native_turn_for_provider(
                 if provider._popen_factory is None and str(cmd[0]).lower().endswith(".py")
                 else cmd
             )
+            if (
+                getattr(adapter, "name", "") == "antigravity"
+                and sandbox_runner is None
+                and provider._popen_factory is None
+                and not str(cmd[0]).lower().endswith(".py")
+            ):
+                from agentos.providers.antigravity_cli.command import (
+                    check_antigravity_login_status,
+                )
+
+                agy_authed, agy_auth_detail = check_antigravity_login_status(
+                    str(cmd[0]),
+                    isolated_env,
+                    timeout=5.0,
+                )
+                if not agy_authed:
+                    if (
+                        cli_account_service is not None
+                        and cli_account_provider
+                        and resolved_cli_account is not None
+                    ):
+                        try:
+                            cli_account_service.record_turn_outcome(
+                                user_id=str(effective_user_id),
+                                provider=str(cli_account_provider),
+                                conversation_id=request.conversation_id or None,
+                                account_id=resolved_cli_account.account.id,
+                                route_name=resolved_cli_account.route_name,
+                                ok=False,
+                                sticky_by_conversation=bool(
+                                    resolved_cli_account.sticky_by_conversation
+                                ),
+                                is_rate_limited=False,
+                                is_auth_error=True,
+                                error_text=agy_auth_detail[:400] or "account is not signed in",
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    raise ProviderTransportError(
+                        "Google Antigravity CLI não está autenticado (auth_required). "
+                        "Execute `agy login` no terminal ou conecte sua conta em Configurações → Contas CLI.",
+                        status_code=401,
+                        exhausted=True,
+                        end_reason="auth_required",
+                        error_kind=CliErrorKind.AUTH,
+                    )
         popen_fn = provider._popen_factory or subprocess.Popen
         creationflags = (
             getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -2668,12 +2738,32 @@ def start_native_turn_for_provider(
             finally:
                 stdout_queue.put(None)
 
+        from agentos.providers.claude_cli.provider import kill_process_tree, log_cli_run
+
+        is_antigravity_adapter = getattr(adapter, "name", "") == "antigravity"
+
         def _read_stderr() -> None:
             try:
                 if proc.stderr is not None:
-                    data = proc.stderr.read()
-                    if data:
-                        stderr_chunks.append(data)
+                    lines_iter = (
+                        iter(proc.stderr.readline, "")
+                        if hasattr(proc.stderr, "readline")
+                        else (proc.stderr.read() or "").splitlines(keepends=True)
+                    )
+                    for raw_err_line in lines_iter:
+                        if not raw_err_line:
+                            break
+                        stderr_chunks.append(raw_err_line)
+                        if is_antigravity_adapter:
+                            from agentos.providers.antigravity_cli.command import (
+                                invalidate_antigravity_login_cache,
+                                is_antigravity_auth_prompt_text,
+                            )
+
+                            if is_antigravity_auth_prompt_text(raw_err_line):
+                                invalidate_antigravity_login_cache()
+                                kill_process_tree(proc)
+                                break
             except Exception:
                 pass
 
@@ -2695,8 +2785,6 @@ def start_native_turn_for_provider(
                     proc.stdin.close()
                 except (BrokenPipeError, OSError):
                     pass
-
-        from agentos.providers.claude_cli.provider import kill_process_tree, log_cli_run
 
         account_outcome_cb: Callable[..., None] | None = None
         if (
@@ -2822,6 +2910,11 @@ def start_native_turn_for_provider(
                 exc.circuit_binary = circuit_binary
             raise
         if isinstance(exc, CliSecurityAbort):
+            raise
+        if (
+            isinstance(exc, ProviderTransportError)
+            and getattr(exc, "error_kind", None) == CliErrorKind.AUTH
+        ):
             raise
         raise NativeLoopUnavailable(
             f"Failed to start native Claude CLI turn: {exc}",

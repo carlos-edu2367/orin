@@ -867,6 +867,15 @@ class CliImageGenerationClient:
             for sys_key in ("SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT"):
                 if sys_key not in isolated_env and sys_key in os.environ:
                     isolated_env[sys_key] = os.environ[sys_key]
+        if self._popen_factory is None and not str(binary).lower().endswith(".py"):
+            from agentos.providers.antigravity_cli.command import check_antigravity_login_status
+
+            authenticated, _ = check_antigravity_login_status(str(binary), isolated_env, timeout=5.0)
+            if not authenticated:
+                raise MediaGenerationError(
+                    "Google Antigravity CLI não está autenticado (auth_required). "
+                    "Faça login executando `agy login` ou conecte sua conta em Configurações → Contas CLI."
+                )
 
         cmd: list[str] = [
             str(binary),

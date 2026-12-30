@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 import os
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from typing import Mapping, Sequence
 
 from agentos.providers.antigravity_cli.command import (
     build_isolated_antigravity_env,
+    check_antigravity_login_status,
     clean_antigravity_model_id,
 )
 from agentos.providers.cli_adapter import CliModelInfo
@@ -208,6 +210,14 @@ def discover_antigravity_models(
         getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     )
     low = str(binary).lower()
+    if not low.endswith(".py") and Path(binary).is_file():
+        authenticated, _ = check_antigravity_login_status(
+            str(binary),
+            isolated_env,
+            timeout=min(float(timeout), 5.0),
+        )
+        if not authenticated:
+            return FALLBACK_ANTIGRAVITY_MODELS
     if low.endswith(".py"):
         cmd = [sys.executable, str(binary), "models"]
     elif os.name == "nt" and low.endswith((".cmd", ".bat")):

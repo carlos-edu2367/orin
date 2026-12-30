@@ -33,11 +33,15 @@ _MODEL_NOT_FOUND_TERMS: tuple[str, ...] = (
 
 _STRONG_AUTH_TERMS: tuple[str, ...] = (
     "not logged in",
+    "not signed in",
     "api key not valid",
     "api_key_invalid",
     "unauthenticated",
     "authentication",
     "unauthorized",
+    "please visit the url to log in",
+    "waiting for authentication",
+    "paste the authorization code here",
 )
 
 _AUTH_TERMS: tuple[str, ...] = (

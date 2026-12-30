@@ -745,6 +745,16 @@ class AgyUsageCommandProbe(_BaseProbe):
         if result.error:
             raise ProbeError(f"agy /usage could not run: {result.error}")
 
+        from agentos.providers.antigravity_cli.command import (
+            invalidate_antigravity_login_cache,
+            is_antigravity_auth_prompt_text,
+        )
+
+        combined_out = f"{result.stdout or ''}\n{result.stderr or ''}"
+        if is_antigravity_auth_prompt_text(combined_out) or "not signed in" in combined_out.lower():
+            invalidate_antigravity_login_cache()
+            raise ProbeError("agy account is not signed in (auth_required)")
+
         payload = _try_parse_json_object(result.stdout)
         # If a CLI version rejects running `/usage` without `--model` (or reports a model selection error),
         # retry once with a dynamically discovered model from `agy models` instead of a hardcoded slug.
@@ -818,10 +828,20 @@ def _default_agy_binary() -> str | None:
 
 
 def _default_agy_connected() -> bool:
-    from agentos.providers.antigravity_cli.command import resolve_antigravity_home
+    from agentos.providers.antigravity_cli.command import (
+        check_antigravity_login_status,
+        resolve_antigravity_home,
+    )
 
+    binary = _default_agy_binary()
+    if not binary:
+        return False
+    env = _default_agy_env()
+    if not str(binary).lower().endswith(".py"):
+        authenticated, _ = check_antigravity_login_status(binary, env, timeout=5.0)
+        return authenticated
     try:
-        return (resolve_antigravity_home() / "jetski_state.pbtxt").is_file()
+        return (resolve_antigravity_home(env) / "jetski_state.pbtxt").is_file()
     except OSError:
         return False
 

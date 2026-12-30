@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from typing import Any, Mapping, Sequence
 
 from agentos.providers.antigravity_cli.media_gate import (
@@ -242,6 +244,228 @@ def _write_if_changed(path: Path, data: bytes) -> None:
     _write_owner_only_bytes(path, data)
 
 
+_LOGIN_STATUS_POSITIVE_CACHE_TTL_S: float = 45.0
+_QUIET_PROFILE_AUTH_CACHE_TTL_S: float = 300.0
+_AUTH_CACHE_LOCK = threading.Lock()
+_LOGIN_STATUS_CACHE: dict[tuple[str, str, str, str], tuple[float, bool, str]] = {}
+_QUIET_PROFILE_AUTH_CACHE: dict[tuple[str, str, str], tuple[float, bool]] = {}
+
+_INTERACTIVE_OAUTH_PROMPT_MARKERS: tuple[str, ...] = (
+    "authentication required",
+    "please visit the url to log in",
+    "waiting for authentication",
+    "paste the authorization code here",
+)
+
+_QUIET_PROFILE_ROOT_AUTH_FILES: tuple[str, ...] = (
+    "oauth_creds.json",
+    "google_accounts.json",
+    "antigravity-oauth-token",
+    "antigravity-oauth-token-unified",
+)
+
+
+def is_antigravity_auth_prompt_text(text: str | None) -> bool:
+    """Return True when `agy` stderr/stdout shows it entered an interactive OAuth login prompt."""
+    lower = str(text or "").lower()
+    if not lower:
+        return False
+    return any(marker in lower for marker in _INTERACTIVE_OAUTH_PROMPT_MARKERS)
+
+
+def _login_cache_key(binary: str, env: Mapping[str, str]) -> tuple[str, str, str, str]:
+    return (
+        str(binary),
+        str(env.get("USERPROFILE") or ""),
+        str(env.get("HOME") or ""),
+        str(env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") or ""),
+    )
+
+
+def clear_antigravity_auth_caches() -> None:
+    """Reset in-memory login-status and quiet-profile auth verification caches (tests & logout)."""
+    with _AUTH_CACHE_LOCK:
+        _LOGIN_STATUS_CACHE.clear()
+        _QUIET_PROFILE_AUTH_CACHE.clear()
+
+
+def invalidate_antigravity_login_cache(
+    binary: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Drop cached positive login status after an auth error or account change."""
+    with _AUTH_CACHE_LOCK:
+        if binary is None or env is None:
+            _LOGIN_STATUS_CACHE.clear()
+            return
+        _LOGIN_STATUS_CACHE.pop(_login_cache_key(binary, env), None)
+
+
+def _run_agy_login_status(
+    binary: str,
+    env: Mapping[str, str],
+    *,
+    timeout: float = 5.0,
+) -> tuple[bool, str]:
+    """Run strictly non-interactive `agy login --status` (never launches a browser)."""
+    run_env = dict(env)
+    if os.name == "nt":
+        for sys_key in ("SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT"):
+            if sys_key not in run_env and sys_key in os.environ:
+                run_env[sys_key] = os.environ[sys_key]
+    creationflags = (
+        getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    )
+    low = str(binary).lower()
+    if low.endswith(".py"):
+        cmd = [sys.executable, str(binary), "login", "--status"]
+    elif os.name == "nt" and low.endswith((".cmd", ".bat")):
+        comspec = run_env.get("COMSPEC") or os.environ.get("COMSPEC") or "cmd.exe"
+        cmd = [comspec, "/d", "/s", "/c", str(binary), "login", "--status"]
+    else:
+        cmd = [str(binary), "login", "--status"]
+    try:
+        completed = subprocess.run(
+            cmd,
+            env=run_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=creationflags,
+            check=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return False, f"agy login --status failed: {exc}"
+    combined = f"{completed.stdout or ''} {completed.stderr or ''}".strip()
+    authenticated = completed.returncode == 0 and "signed in" in combined.lower()
+    return authenticated, combined
+
+
+def check_antigravity_login_status(
+    binary: str,
+    env: Mapping[str, str],
+    *,
+    timeout: float = 5.0,
+    use_cache: bool = True,
+) -> tuple[bool, str]:
+    """Check whether `agy` has an active login for ``env`` without ever opening a browser.
+
+    Positive results are cached briefly so back-to-back turns add zero latency;
+    negative results are never cached for long so signing in takes effect right away.
+    """
+    key = _login_cache_key(binary, env)
+    now = time.monotonic()
+    if use_cache:
+        with _AUTH_CACHE_LOCK:
+            cached = _LOGIN_STATUS_CACHE.get(key)
+            if cached is not None and cached[1] and (now - cached[0]) < _LOGIN_STATUS_POSITIVE_CACHE_TTL_S:
+                return True, cached[2]
+
+    authenticated, detail = _run_agy_login_status(binary, env, timeout=timeout)
+    if use_cache:
+        with _AUTH_CACHE_LOCK:
+            if authenticated:
+                _LOGIN_STATUS_CACHE[key] = (now, True, detail)
+            else:
+                _LOGIN_STATUS_CACHE.pop(key, None)
+    return authenticated, detail
+
+
+def _has_global_agy_servers_or_plugins(gemini_dir: Path) -> bool:
+    """Return True only when the user's real `~/.gemini` configures global MCP servers or plugins.
+
+    When neither exists, replacing `USERPROFILE` brings zero benefit and only risks
+    hiding host-scoped Antigravity credentials on newer `agy` releases.
+    """
+    mcp_cfg = gemini_dir / "config" / "mcp_config.json"
+    if mcp_cfg.is_file():
+        try:
+            data = json.loads(mcp_cfg.read_text(encoding="utf-8"))
+            if isinstance(data, Mapping):
+                servers = data.get("mcpServers")
+                if isinstance(servers, Mapping) and len(servers) > 0:
+                    return True
+        except Exception:  # noqa: BLE001 - unreadable config conservatively triggers isolation
+            return True
+
+    plugins_dir = gemini_dir / "config" / "plugins"
+    try:
+        if plugins_dir.is_dir() and any(plugins_dir.iterdir()):
+            return True
+    except OSError:
+        return True
+
+    config_json = gemini_dir / "config" / "config.json"
+    if config_json.is_file():
+        try:
+            data = json.loads(config_json.read_text(encoding="utf-8"))
+            if isinstance(data, Mapping):
+                for section in ("plugins", "sidecars"):
+                    val = data.get(section)
+                    if isinstance(val, Mapping) and len(val) > 0:
+                        return True
+        except Exception:  # noqa: BLE001
+            pass
+
+    root_settings = gemini_dir / "settings.json"
+    if root_settings.is_file():
+        try:
+            data = json.loads(root_settings.read_text(encoding="utf-8"))
+            if isinstance(data, Mapping):
+                servers = data.get("mcpServers")
+                if isinstance(servers, Mapping) and len(servers) > 0:
+                    return True
+        except Exception:  # noqa: BLE001
+            return True
+
+    return False
+
+
+def _quiet_profile_preserves_auth(
+    real_env: Mapping[str, str],
+    quiet_env: Mapping[str, str],
+) -> bool:
+    """Ensure switching to ``quiet_env`` does not hide an active host `agy` login.
+
+    Cached per `(binary, real_profile, quiet_profile)` for 5 minutes. If `agy` is
+    not installed/resolvable from `real_env`, returns True (nothing to verify).
+    """
+    binary = resolve_antigravity_binary(real_env)
+    if not binary or str(binary).lower().endswith(".py") or not Path(binary).is_file():
+        return True
+
+    cache_key = (
+        str(binary),
+        str(real_env.get("USERPROFILE") or ""),
+        str(quiet_env.get("USERPROFILE") or ""),
+    )
+    now = time.monotonic()
+    with _AUTH_CACHE_LOCK:
+        cached = _QUIET_PROFILE_AUTH_CACHE.get(cache_key)
+        if cached is not None and (now - cached[0]) < _QUIET_PROFILE_AUTH_CACHE_TTL_S:
+            return cached[1]
+
+    quiet_ok, _ = check_antigravity_login_status(binary, quiet_env, timeout=5.0, use_cache=True)
+    if quiet_ok:
+        preserves = True
+    else:
+        real_ok, _ = check_antigravity_login_status(binary, real_env, timeout=5.0, use_cache=False)
+        preserves = not real_ok
+        if not preserves:
+            _LOGGER.warning(
+                "quiet_antigravity_profile hid an active agy login (real USERPROFILE=%s); "
+                "falling back to the host profile to preserve authentication",
+                real_env.get("USERPROFILE"),
+            )
+
+    with _AUTH_CACHE_LOCK:
+        _QUIET_PROFILE_AUTH_CACHE[cache_key] = (now, preserves)
+    return preserves
+
+
 def quiet_antigravity_profile(
     user_profile: str | Path,
     profile_dir: Path | None = None,
@@ -265,6 +489,14 @@ def quiet_antigravity_profile(
         config.mkdir(parents=True, exist_ok=True)
         _link_antigravity_state(profile / ".gemini" / "antigravity-cli", state)
         _write_if_changed(config / "mcp_config.json", b'{"mcpServers": {}}\n')
+        # Mirror root OAuth/account credential files when present alongside antigravity-cli.
+        for auth_file in _QUIET_PROFILE_ROOT_AUTH_FILES:
+            src_auth = source / auth_file
+            dst_auth = profile / ".gemini" / auth_file
+            if src_auth.is_file():
+                _write_if_changed(dst_auth, src_auth.read_bytes())
+            else:
+                dst_auth.unlink(missing_ok=True)
         # The person's own rules are text, not programs: they keep applying.
         for relative in ("GEMINI.md", "config/GEMINI.md"):
             rules = source / relative
@@ -328,9 +560,14 @@ def build_isolated_antigravity_env(
             isolated["XDG_DATA_HOME"] = str(Path(profile_str) / ".local" / "share")
             isolated["XDG_CACHE_HOME"] = str(Path(profile_str) / ".cache")
         elif os.name == "nt" and isolated.get("USERPROFILE"):
-            quiet_profile = quiet_antigravity_profile(isolated["USERPROFILE"])
-            if quiet_profile is not None:
-                isolated["USERPROFILE"] = str(quiet_profile)
+            real_profile = Path(isolated["USERPROFILE"]).expanduser()
+            if _has_global_agy_servers_or_plugins(real_profile / ".gemini"):
+                quiet_profile = quiet_antigravity_profile(real_profile)
+                if quiet_profile is not None:
+                    candidate_env = dict(isolated)
+                    candidate_env["USERPROFILE"] = str(quiet_profile)
+                    if _quiet_profile_preserves_auth(isolated, candidate_env):
+                        isolated["USERPROFILE"] = str(quiet_profile)
 
         if force_file_token_storage:
             isolated["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
@@ -2051,6 +2288,10 @@ __all__ = [
     "antigravity_version",
     "build_antigravity_command",
     "build_isolated_antigravity_env",
+    "check_antigravity_login_status",
+    "clear_antigravity_auth_caches",
+    "invalidate_antigravity_login_cache",
+    "is_antigravity_auth_prompt_text",
     "quiet_antigravity_profile",
     "clean_antigravity_model_id",
     "encode_antigravity_user_turn",

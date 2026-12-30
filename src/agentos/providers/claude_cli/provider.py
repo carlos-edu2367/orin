@@ -46,7 +46,7 @@ from agentos.providers.claude_cli.errors import (
     classify_result_error,
     error_info_to_transport_error,
 )
-from agentos.providers.cli_adapter import CliAgentAdapter, CliTurnRequest
+from agentos.providers.cli_adapter import CliAgentAdapter, CliErrorKind, CliTurnRequest
 from agentos.providers.cli_queue import CliSlotQueue, CliSlotTicket, cli_slot_queue
 from agentos.providers.claude_cli.stream import (
     CliEvent,
@@ -1038,6 +1038,29 @@ class ClaudeCliProvider:
                 max_output_tokens=max_output_tokens,
                 tool_timeout_ms=None,
             )
+            if (
+                getattr(self.adapter, "name", "") == "antigravity"
+                and self._popen_factory is None
+                and cmd
+                and not str(cmd[0]).lower().endswith(".py")
+            ):
+                from agentos.providers.antigravity_cli.command import (
+                    check_antigravity_login_status,
+                )
+
+                agy_authed, _ = check_antigravity_login_status(
+                    str(cmd[0]),
+                    isolated_env,
+                    timeout=5.0,
+                )
+                if not agy_authed:
+                    raise ProviderTransportError(
+                        "Google Antigravity CLI não está autenticado (auth_required). "
+                        "Execute `agy login` no terminal ou conecte sua conta em Configurações → Contas CLI.",
+                        status_code=401,
+                        exhausted=True,
+                        error_kind=CliErrorKind.AUTH,
+                    )
             creationflags = (
                 getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
             )
@@ -1123,13 +1146,32 @@ class ClaudeCliProvider:
                 finally:
                     line_queue.put(None)
 
+            is_antigravity_adapter = getattr(self.adapter, "name", "") == "antigravity"
+
             def _read_stderr() -> None:
                 try:
                     stderr_stream = getattr(proc, "stderr", None)
                     if stderr_stream is not None:
-                        data = stderr_stream.read()
-                        if data:
-                            stderr_chunks.append(str(data))
+                        lines_iter = (
+                            iter(stderr_stream.readline, "")
+                            if hasattr(stderr_stream, "readline")
+                            else (stderr_stream.read() or "").splitlines(keepends=True)
+                        )
+                        for raw_err_line in lines_iter:
+                            if not raw_err_line:
+                                break
+                            text_line = str(raw_err_line)
+                            stderr_chunks.append(text_line)
+                            if is_antigravity_adapter:
+                                from agentos.providers.antigravity_cli.command import (
+                                    invalidate_antigravity_login_cache,
+                                    is_antigravity_auth_prompt_text,
+                                )
+
+                                if is_antigravity_auth_prompt_text(text_line):
+                                    invalidate_antigravity_login_cache()
+                                    kill_process_tree(proc)
+                                    break
                 except Exception:
                     pass
 
@@ -1371,6 +1413,21 @@ class ClaudeCliProvider:
                     and not emitted_any_tool_call
                     and stderr_text
                 ):
+                    if is_antigravity_adapter:
+                        from agentos.providers.antigravity_cli.command import (
+                            invalidate_antigravity_login_cache,
+                            is_antigravity_auth_prompt_text,
+                        )
+
+                        if is_antigravity_auth_prompt_text(stderr_text):
+                            invalidate_antigravity_login_cache()
+                            raise ProviderTransportError(
+                                "Google Antigravity CLI requer autenticação (auth_required). "
+                                "Execute `agy login` no terminal ou conecte sua conta em Configurações → Contas CLI.",
+                                status_code=401,
+                                exhausted=True,
+                                error_kind=CliErrorKind.AUTH,
+                            )
                     raise ProviderTransportError(
                         f"Claude Code CLI exited unexpectedly (code={exit_code}): {stderr_text or 'no output'}"
                     )
