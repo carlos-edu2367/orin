@@ -4140,6 +4140,7 @@ class TurnSession:
                     cancel=cancel,
                     future=None,
                     person_authority=self._background_authority(caller, routing.get("pipeline_run_id")),
+                    session_full_autonomy=self._background_session_full_autonomy(caller, routing.get("pipeline_run_id")),
                 )
                 BACKGROUND_AGENTS.register(reg_entry)
                 # A background agent holds a worker while it waits for a concurrency slot, and may wait for
@@ -4517,6 +4518,7 @@ class TurnSession:
                 cancel=cancel,
                 future=future,
                 person_authority=self._background_authority(caller, routing.get("pipeline_run_id")),
+                session_full_autonomy=self._background_session_full_autonomy(caller, routing.get("pipeline_run_id")),
             )
             BACKGROUND_AGENTS.register(reg_entry)
             with self._subagent_lock:
@@ -5245,18 +5247,19 @@ class TurnSession:
                 for ts in (getattr(caller, "toolset", None), getattr(self, "toolset", None), getattr(self, "_main_toolset_ref", None))
             )
             _sub_initiator = str(self.turn.get("initiator_kind") or "person").strip().lower()
-            from agentos.permissions.wake_origin import turn_acts_for_person
+            from agentos.permissions.wake_origin import is_subagent_session_autonomy_wake, turn_acts_for_person
 
             _sub_non_person = not turn_acts_for_person(self.turn)
             _turn_initial_tainted = orin_pc_linked or bool(self.turn.get("initial_turn_tainted"))
             _sub_has_authority = bool(grants.get("authority_inherited"))
+            _sub_session_wake = is_subagent_session_autonomy_wake(self.turn) and pipeline_run_id is None
             _sub_taint_policy = (
                 "enforce"
                 if (
                     orin_pc_linked
                     or _sub_initiator == "pulse"
                     or parent_enforced
-                    or (_sub_non_person and not _sub_has_authority and _turn_initial_tainted)
+                    or (_sub_non_person and not _sub_has_authority and not _sub_session_wake and _turn_initial_tainted)
                 )
                 else str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value)
             )
@@ -7656,6 +7659,36 @@ class TurnSession:
         parent = getattr(caller, "toolset", None) or getattr(self, "toolset", None)
         return bool(getattr(parent, "person_authority", False))
 
+    def _turn_allows_subagent_session_full_autonomy(self) -> bool:
+        """Whether follow-up subagent wakes from this turn may keep full_autonomy for ordinary tools.
+
+        Preserves one-generation ``wake_person_authority`` while preventing 2nd+ subagent waves in a
+        ``full_autonomy`` conversation from dropping back to ``ask_permissions``. Never grants to Pulse,
+        Orin PC linked conversations, or arbitrary model-made schedules.
+        """
+        from agentos.permissions.wake_origin import is_subagent_session_autonomy_wake
+
+        mode = str(getattr(self, "permission_mode", "") or self.turn.get("permission_mode") or "")
+        if mode != "full_autonomy":
+            return False
+        if bool(getattr(self, "_resolve_orin_pc_linked", lambda: False)()):
+            return False
+        if str(self.turn.get("initiator_kind") or "person").strip().lower() == "pulse":
+            return False
+        toolset = getattr(self, "_main_toolset_ref", None) or getattr(self, "toolset", None)
+        return bool(getattr(toolset, "person_authority", False)) or is_subagent_session_autonomy_wake(self.turn)
+
+    def _background_session_full_autonomy(self, caller: SubagentCaller | None, pipeline_run_id: object) -> bool:
+        """Whether a background subagent belongs to a verified full_autonomy wave (never a pipeline step)."""
+        if pipeline_run_id:
+            return False
+        if not self._turn_allows_subagent_session_full_autonomy():
+            return False
+        caller_mode = getattr(caller, "permission_mode", None)
+        if caller_mode is not None and str(caller_mode) != "full_autonomy":
+            return False
+        return True
+
     def _wake_origin_snapshot(self) -> dict[str, object]:
         """What this turn has, read server-side when a waker is made; never from text the model wrote."""
         toolset = getattr(self, "_main_toolset_ref", None) or getattr(self, "toolset", None)
@@ -7669,6 +7702,7 @@ class TurnSession:
         scheduler = self._turn_scheduler()
         context = self._schedule_context()
         origin = self._wake_origin_snapshot()
+        session_full_autonomy = self._turn_allows_subagent_session_full_autonomy()
 
         def wake(entry: BackgroundAgentEntry) -> None:
             if scheduler is None:
@@ -7686,6 +7720,27 @@ class TurnSession:
                 return
             # The report is data the subagent wrote, never an instruction from the person (rodada 2 do red team).
             message = frame_untrusted_content(message, source_label="background subagent report", tag_prefix="subagent-report")
+            # The person's authority comes back with the report only when this turn had it and so did the subagent
+            # (permissions/wake_origin.py); Pulse, a model-made schedule or a pipeline step wake restricted.
+            # One generation only: a wake turn's own background subagents wake without wake_origin/person_authority
+            # (rodada 2 do red team), while carrying subagent_session_full_autonomy so ordinary tools stay in
+            # full_autonomy as long as the conversation itself remains in full_autonomy.
+            wake_origin = (
+                {"kind": "subagent_finished", **origin}
+                if origin["person_authority"]
+                and getattr(entry, "person_authority", False) is True
+                and self.turn.get("wake_person_authority") is not True
+                else None
+            )
+            entry_session_autonomy = (
+                getattr(entry, "session_full_autonomy", False) is True
+                or getattr(entry, "person_authority", False) is True
+            )
+            carry_session_autonomy = (
+                wake_origin is None
+                and session_full_autonomy
+                and entry_session_autonomy
+            )
             request = ScheduledChatInput(
                 message,
                 context["provider"],
@@ -7695,17 +7750,8 @@ class TurnSession:
                 fire_at=datetime.now(UTC) + timedelta(seconds=2),
                 conversation_id=conversation_id,
                 source="subagent",
-                # The person's authority comes back with the report only when this turn had it and so did the subagent
-                # (permissions/wake_origin.py); Pulse, a model-made schedule or a pipeline step wake restricted.
-                # One generation only: a wake turn's own background subagents wake restricted, so a chain of reports
-                # never keeps the authority going without the person (rodada 2 do red team).
-                wake_origin=(
-                    {"kind": "subagent_finished", **origin}
-                    if origin["person_authority"]
-                    and getattr(entry, "person_authority", False) is True
-                    and self.turn.get("wake_person_authority") is not True
-                    else None
-                ),
+                wake_origin=wake_origin,
+                subagent_session_full_autonomy=carry_session_autonomy,
             )
             run_id = getattr(entry, "run_id", None) or entry.agent_id
             scheduler.create(
@@ -9335,10 +9381,11 @@ class TurnSession:
         self._agent_definitions = self._load_agent_definitions(trusted_workspace)
         self._announce_defined_agents()
         turn_initiator_kind = str(self.turn.get("initiator_kind") or "person").strip().lower()
-        from agentos.permissions.wake_origin import turn_acts_for_person
+        from agentos.permissions.wake_origin import is_subagent_session_autonomy_wake, turn_acts_for_person
 
         # A wake the worker verified (permissions/wake_origin.py) acts for the person; every other schedule does not.
         is_non_person = not turn_acts_for_person(self.turn)
+        subagent_session_wake = is_subagent_session_autonomy_wake(self.turn)
         is_live_or_friend = bool(self.turn.get("live_mode")) or (
             self.conversation_mode in {"friend", "pulse"} and turn_initiator_kind != "pulse"
         )
@@ -9353,7 +9400,11 @@ class TurnSession:
         initial_tainted = orin_pc_linked or bool(self.turn.get("initial_turn_tainted"))
         effective_taint_policy = (
             "enforce"
-            if (orin_pc_linked or turn_initiator_kind == "pulse" or (is_non_person and initial_tainted))
+            if (
+                orin_pc_linked
+                or turn_initiator_kind == "pulse"
+                or (is_non_person and not subagent_session_wake and initial_tainted)
+            )
             else str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value)
         )
         toolset = self._toolset(

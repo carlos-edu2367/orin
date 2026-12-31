@@ -130,6 +130,9 @@ class ScheduledChatInput:
     # Server-only (fase 2, avisos de subagente): what the turn that woke this conversation had, written by the session's
     # own wakers and never by the API or a tool. Only a ``source="subagent"`` schedule may carry it (see wake_origin.py).
     wake_origin: Mapping[str, object] | None = None
+    # Server-only (follow-up subagent waves): carries full_autonomy for ordinary tools across subsequent subagent
+    # wakes in a full-autonomy conversation without extending one-generation person_authority.
+    subagent_session_full_autonomy: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,6 +353,8 @@ class ScheduledChatService:
             request.full_autonomy
             or (request.source == "user" and resolved_permission_mode == "full_autonomy")
         )
+        if request.subagent_session_full_autonomy and request.source != "subagent":
+            raise ValueError("subagent session full autonomy can only be set on a subagent wake schedule")
         wake_origin = None
         if request.wake_origin is not None:
             from agentos.permissions.wake_origin import clean_wake_origin
@@ -412,6 +417,11 @@ class ScheduledChatService:
                     **({"full_autonomy": True} if effective_full_autonomy else {}),
                     **({"permission_mode": resolved_permission_mode} if resolved_permission_mode is not None else {}),
                     **({"wake_origin": wake_origin} if wake_origin is not None else {}),
+                    **(
+                        {"subagent_session_full_autonomy": True}
+                        if request.subagent_session_full_autonomy
+                        else {}
+                    ),
                 },
                 state="ACTIVE", version=1, next_fire_at=next_fire, starts_at=now,
                 ends_at=_utc(request.ends_at) if request.ends_at is not None else None,
@@ -1024,6 +1034,7 @@ class ScheduledChatService:
                     new_policies.pop("permission_mode", None)
             # The wake origin describes the text the session wrote; any edit drops it, so an edited wake runs restricted.
             new_policies.pop("wake_origin", None)
+            new_policies.pop("subagent_session_full_autonomy", None)
 
             becoming_active = new_state == "ACTIVE" and str(row["state"]) != "ACTIVE"
             if recurrence_changed or timezone_changed:

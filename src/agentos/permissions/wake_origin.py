@@ -31,7 +31,11 @@ WAKE_SUBAGENT_FINISHED = "subagent_finished"
 WAKE_PERSON_MESSAGE = "person_message"
 WAKE_KINDS: frozenset[str] = frozenset({WAKE_SUBAGENT_FINISHED, WAKE_PERSON_MESSAGE})
 # Turn keys only the worker's hydration may set; anything else that carries them has them stripped first.
-WAKE_TURN_KEYS: tuple[str, ...] = ("wake_person_authority", "wake_person_message")
+WAKE_TURN_KEYS: tuple[str, ...] = (
+    "wake_person_authority",
+    "wake_person_message",
+    "subagent_session_full_autonomy",
+)
 
 
 def clean_wake_origin(raw: object) -> dict[str, object] | None:
@@ -84,6 +88,20 @@ def lower_mode(snapshot: str, current: str | None) -> str:
     return clean_current if _MODE_RANK.get(clean_current, 0) <= _MODE_RANK.get(snapshot, 0) else snapshot
 
 
+def is_subagent_session_autonomy_wake(turn: Mapping[str, object]) -> bool:
+    """True when a hydrated turn is a follow-up subagent wake in a full-autonomy conversation.
+
+    Unlike ``wake_person_authority`` (limited to the first wake generation), this flag keeps ordinary working tools
+    (edits, shell, non-destructive MCP) in ``full_autonomy`` across subsequent waves while keeping
+    ``person_authority=False`` so high-impact gates stay enforced.
+    """
+    return (
+        turn.get("subagent_session_full_autonomy") is True
+        and str(turn.get("initiator_kind") or "").strip().lower() == "schedule"
+        and bool(turn.get("scheduled_by_schedule_id"))
+    )
+
+
 def turn_acts_for_person(turn: Mapping[str, object]) -> bool:
     """True when a hydrated turn acts with the person's standing: their own turn, or a wake that carries it.
 
@@ -131,6 +149,7 @@ __all__ = [
     "WAKE_SUBAGENT_FINISHED",
     "WAKE_TURN_KEYS",
     "clean_wake_origin",
+    "is_subagent_session_autonomy_wake",
     "lower_mode",
     "turn_acts_for_person",
 ]

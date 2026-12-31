@@ -110,6 +110,9 @@ class BackgroundAgentEntry:
     # Whether it started with the person's authority (its parent had it and it is no pipeline step): its wake turn
     # inherits the authority only then (permissions/wake_origin.py).
     person_authority: bool = field(default=False, repr=False)
+    # Whether this subagent belongs to a verified full-autonomy conversation wave (person turn or follow-up wave,
+    # never Pulse, pipeline step, or Orin PC linked) so subsequent wakes keep full_autonomy for ordinary tools.
+    session_full_autonomy: bool = field(default=False, repr=False)
 
 
 class BackgroundAgentRegistry:
