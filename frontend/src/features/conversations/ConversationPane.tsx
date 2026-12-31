@@ -13,10 +13,9 @@ import { useProviderNames } from '../providers/useProviderNames'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import { useCustomThemeState } from '../themes/customThemeStore'
 import { publishConversationScope } from '../themes/runtime/scopeCache'
-import { listCustomAgents } from '../../api/customAgents'
 import { createProject, listProjects, type Project } from '../../api/projects'
-import { listPluginCommands, type PluginCommand } from '../../api/plugins'
-import { listSkills, type SkillSummary } from '../../api/skills'
+import type { PluginCommand } from '../../api/plugins'
+import type { SkillSummary } from '../../api/skills'
 import {
   AUTO_MODEL_ID,
   AUTO_PROVIDER,
@@ -31,6 +30,7 @@ import { getSharedPoolStatus } from '../../api/sharedPool'
 import { deleteUpload, uploadFile } from '../../api/uploads'
 import {
   getCodeModeSettings, listWorkspaceFiles, manageConversationWorktree,
+  normalizeCodePermissionMode,
   type CodePermissionMode,
 } from '../../api/codeMode'
 import { getEffectiveSettings, readBrowserHumanHandoffEnabled } from '../../api/settings'
@@ -132,6 +132,12 @@ import { formatTurnWorkDuration } from './activitySummary'
 import type { ConversationActivityEvent, StructuredPatchHunk } from './activityTypes'
 import { resolveTurnId } from './turnTimelineFold'
 import { INITIAL_MESSAGE_WINDOW, useConversationStream } from './hooks/useConversationStream'
+import {
+  getCachedConversationSnapshot,
+  getCachedCustomAgents,
+  getCachedPluginCommands,
+  getCachedSkills,
+} from './conversationSnapshotCache'
 import { useChatApprovals } from './hooks/useChatApprovals'
 import { useChatVoiceAndScene } from './hooks/useChatVoiceAndScene'
 import {
@@ -264,13 +270,20 @@ function ConversationPaneInner({
   const reduced = useReducedMotion()
   const customTheme = useCustomThemeState()
 
-  const [conversation, setConversation] = useState<Conversation | null>(null)
+  const [initialCached] = useState(() => getCachedConversationSnapshot(client, conversationId))
+  const [conversation, setConversation] = useState<Conversation | null>(() => initialCached?.conversation ?? null)
   const [chats, setChats] = useState<Array<{ conversation_id: string; title: string; state: string }>>([])
   const [message, setMessage] = useState('')
   const submitInFlight = useRef(false) // W7-R13
   const composerTextRef = useRef('') // W7-R9: what the composer holds when an async send fails
   useEffect(() => { composerTextRef.current = message }, [message])
-  const [codePermissionMode, setCodePermissionMode] = useState<CodePermissionMode>('ask_permissions')
+  const [codePermissionMode, setCodePermissionMode] = useState<CodePermissionMode>(() => {
+    if (!initialCached) return 'ask_permissions'
+    const resolvedPerm =
+      initialCached.conversation.permission_mode ??
+      (initialCached.conversation.mode === 'code' ? 'accept_edits' : 'ask_permissions')
+    return normalizeCodePermissionMode(resolvedPerm)
+  })
   const [codeSystemNotifications, setCodeSystemNotifications] = useState(false)
   const [browserHumanHandoffEnabled, setBrowserHumanHandoffEnabled] = useState(false)
   const codeNoticePrefsRef = useRef({ notify_permissions: true, notify_completion: true, notification_sound: true })
@@ -301,7 +314,18 @@ function ConversationPaneInner({
   const [cancelledTurnIds, setCancelledTurnIds] = useState<Set<string>>(() => new Set())
   const [atBottom, setAtBottom] = useState(true)
   const [newActivityCount, setNewActivityCount] = useState(0)
-  const [activity, dispatch] = useReducer(activityReducer, undefined, createActivityState)
+  const [activity, dispatch] = useReducer(
+    activityReducer,
+    initialCached,
+    (cached) =>
+      cached
+        ? activityReducer(createActivityState(cached.cursor), {
+            type: 'snapshot',
+            events: cached.events,
+            cursor: cached.cursor,
+          })
+        : createActivityState(),
+  )
   const [optimisticAgentMsgs, setOptimisticAgentMsgs] = useState<AgentMessagesState>({})
   const agentMessages = useMemo(() => activity.events.reduce(applyAgentMessageEvent, optimisticAgentMsgs), [activity.events, optimisticAgentMsgs])
   const agentProgress = useMemo(() => reduceAgentProgressEvents(activity.events), [activity.events])
@@ -451,6 +475,7 @@ function ConversationPaneInner({
     loading,
     setLoading,
     loadFailure,
+    setLoadFailure,
     hasOlderActivities,
     setHasOlderActivities,
     oldestActivityId,
@@ -462,7 +487,9 @@ function ConversationPaneInner({
     loadingOlderMessages,
     setLoadingOlderMessages,
     hasMoreTurns,
+    setHasMoreTurns,
     oldestTurnCursor,
+    setOldestTurnCursor,
     loadingOlderTurns,
     visibleMessageCount,
     setVisibleMessageCount,
@@ -479,6 +506,8 @@ function ConversationPaneInner({
     conversationId,
     loadAttempt,
     codeSystemNotifications,
+    conversation,
+    activity,
     dispatch,
     setConversation,
     setChats,
@@ -594,7 +623,7 @@ function ConversationPaneInner({
   useEffect(() => {
     if (!conversationLoaded) return
     const controller = new AbortController()
-    listCustomAgents(client, controller.signal)
+    getCachedCustomAgents(client, controller.signal)
       .then((agents) => {
         if (!controller.signal.aborted) {
           setMentionAgents(agents.filter((agent) => agent.enabled).map((agent) => ({ name: agent.name, description: agent.description })))
@@ -624,8 +653,8 @@ function ConversationPaneInner({
     if (!conversationLoaded) return
     const controller = new AbortController()
     Promise.allSettled([
-      listPluginCommands(client, controller.signal),
-      listSkills(client, { limit: 100 }, controller.signal),
+      getCachedPluginCommands(client, controller.signal),
+      getCachedSkills(client, 100, controller.signal),
     ]).then(([commands, availableSkills]) => {
       if (controller.signal.aborted) return
       setPluginCommands(commands.status === 'fulfilled' ? commands.value : [])
@@ -712,6 +741,7 @@ function ConversationPaneInner({
   const [selectionFor, setSelectionFor] = useState('')
   const [renderedConversationId, setRenderedConversationId] = useState(conversationId)
   if (conversationId !== renderedConversationId) {
+    const cached = getCachedConversationSnapshot(client, conversationId)
     setRenderedConversationId(conversationId)
     setSelectionFor('')
     setChatProvider(null)
@@ -722,6 +752,7 @@ function ConversationPaneInner({
     setAnswerQueueIds(new Set())
     setStopping(false)
     setError(null)
+    setLoadFailure(null)
     setOversizedInput(null)
     setSceneOpen(false)
     setTeamPaused(false)
@@ -730,14 +761,35 @@ function ConversationPaneInner({
     setBrowserHandoffOpenedForKey(null)
     setSelectedWorkbenchFile(null)
     setChangedFilesExpanded(false)
-    setHasOlderActivities(false)
-    setOldestActivityId(null)
-    setHasOlderMessages(false)
-    setOldestMessageSequence(null)
     setLoadingOlderMessages(false)
     setVisibleMessageCount(INITIAL_MESSAGE_WINDOW)
-    setHistoricalMessageIds(new Set())
-    dispatch({ type: 'snapshot', events: [], cursor: '0' })
+    if (cached) {
+      const resolvedPerm =
+        cached.conversation.permission_mode ??
+        (cached.conversation.mode === 'code' ? 'accept_edits' : 'ask_permissions')
+      setConversation(cached.conversation)
+      setCodePermissionMode(normalizeCodePermissionMode(resolvedPerm))
+      setLoading(false)
+      setHasOlderActivities(cached.hasOlderActivities)
+      setOldestActivityId(cached.oldestActivityId)
+      setHasOlderMessages(cached.hasOlderMessages)
+      setOldestMessageSequence(cached.oldestMessageSequence)
+      setHasMoreTurns(cached.hasMoreTurns)
+      setOldestTurnCursor(cached.oldestTurnCursor)
+      setHistoricalMessageIds(new Set(cached.conversation.messages.map((m) => m.message_id)))
+      dispatch({ type: 'snapshot', events: cached.events, cursor: cached.cursor })
+    } else {
+      setConversation(null)
+      setLoading(true)
+      setHasOlderActivities(false)
+      setOldestActivityId(null)
+      setHasOlderMessages(false)
+      setOldestMessageSequence(null)
+      setHasMoreTurns(false)
+      setOldestTurnCursor(null)
+      setHistoricalMessageIds(new Set())
+      dispatch({ type: 'snapshot', events: [], cursor: '0' })
+    }
   } else if (conversation && conversation.conversation_id === conversationId && selectionFor !== conversationId) {
     const initialProvider = asProviderName(conversation.provider)
     if (initialProvider) {
