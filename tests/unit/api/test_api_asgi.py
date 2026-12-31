@@ -922,7 +922,9 @@ def test_configuring_ollama_does_not_require_a_key_at_the_gateway() -> None:
     import inspect
 
     from agentos.api import gateway
+    from agentos.provider_catalog.models import key_is_optional
 
+    assert key_is_optional("ollama") and key_is_optional("custom-lm-studio") and not key_is_optional("openai")
     source = inspect.getsource(gateway)
-    assert 'provider_name not in PROVIDERS_WITH_OPTIONAL_KEY and payload.api_key is None' in source
+    assert 'not key_is_optional(provider_name) and payload.api_key is None' in source
     assert '@app.post("/v1/providers/ollama/test")' in source

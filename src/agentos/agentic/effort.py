@@ -137,6 +137,8 @@ def apply_effort(
     if level is None:
         return payload
 
+    from agentos.provider_catalog.models import is_custom_provider
+
     name = str(provider or "").strip().lower()
     effective_model = str(model_id or payload.get("model") or "").strip()
     caps = tuple(capabilities or ())
@@ -178,7 +180,7 @@ def apply_effort(
         payload["reasoning"] = {"effort": OPENAI_EFFORT.get(applied_or, applied_or)}
         return payload
 
-    if name in _OPENAI_STYLE_PROVIDERS:
+    if name in _OPENAI_STYLE_PROVIDERS or is_custom_provider(name):
         applied_oai = level
         if effective_model or caps:
             info_oai = levels_for(name, effective_model, caps)

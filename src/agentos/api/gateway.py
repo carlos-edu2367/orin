@@ -44,7 +44,8 @@ from .contracts import (
     SecurityService,
 )
 from agentos.provider_catalog.models import (
-    PROVIDERS_WITH_OPTIONAL_KEY,
+    is_custom_provider,
+    key_is_optional,
     SUBSCRIPTION_CLI_PROVIDERS,
     ProviderCatalogContext,
 )
@@ -157,10 +158,26 @@ class ReadStreamRequest(_RequestModel):
 class ProviderSetupRequest(_RequestModel):
     api_key: SecretStr | None = Field(default=None)
     base_url: str | None = Field(default=None, min_length=8, max_length=2048)
+    # Only custom providers have a name of their own.
+    display_name: str | None = Field(default=None, min_length=1, max_length=80)
     enabled: bool = True
     purpose: str = Field(default="provider.configure", min_length=1, max_length=128)
     risk_acknowledged: bool | None = None
     risk_acknowledged_at: datetime | str | None = None
+
+
+class CustomProviderCreateRequest(_RequestModel):
+    display_name: str = Field(min_length=1, max_length=80)
+    base_url: str = Field(min_length=8, max_length=2048)
+    api_key: SecretStr | None = Field(default=None)
+    enabled: bool = True
+
+
+class CustomProviderTestRequest(_RequestModel):
+    base_url: str = Field(min_length=8, max_length=2048)
+    api_key: SecretStr | None = Field(default=None)
+    # Set when testing a saved provider without retyping its key.
+    provider: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class ProviderApiKeyCreateRequest(_RequestModel):
@@ -3493,10 +3510,64 @@ def create_app(services: ApiServices) -> FastAPI:
 
         return await run_in_threadpool(_sync)
 
+    @app.get("/v1/custom-providers")
+    async def list_custom_providers(request: Request) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request)
+            services.security.check_rate_limit(principal, action="provider.custom.list", origin=request.headers.get("origin"))
+            services.security.authorize(principal, action="provider.inspect", resource_id="custom", purpose="provider.inspect")
+            items = _require_port(services.provider_configuration).list_custom({"user_id": principal.user_id})
+            return JSONResponse({"items": [_provider_public(item) for item in items]})
+
+        return await run_in_threadpool(_sync)
+
+    @app.post("/v1/custom-providers", status_code=201)
+    async def create_custom_provider(payload: CustomProviderCreateRequest, request: Request) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request, mutable=True)
+            services.security.check_rate_limit(principal, action="provider.configure", origin=request.headers.get("origin"))
+            services.security.authorize(principal, action="provider.configure", resource_id="custom", purpose="provider.configure")
+            _idempotency(request)
+            result = _require_port(services.provider_configuration).create_custom({
+                "user_id": principal.user_id, "display_name": payload.display_name, "base_url": payload.base_url,
+                "api_key": payload.api_key.get_secret_value() if payload.api_key is not None else "", "enabled": payload.enabled,
+            })
+            return JSONResponse(_provider_public(result), status_code=201)
+
+        return await run_in_threadpool(_sync)
+
+    @app.post("/v1/custom-providers/test")
+    async def test_custom_provider(payload: CustomProviderTestRequest, request: Request) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request, mutable=True)
+            services.security.check_rate_limit(principal, action="provider.test", origin=request.headers.get("origin"))
+            services.security.authorize(principal, action="provider.test", resource_id=payload.provider or "custom", purpose="provider.test")
+            result = _require_port(services.provider_configuration).test_custom({
+                "user_id": principal.user_id, "base_url": payload.base_url, "provider": payload.provider,
+                "api_key": payload.api_key.get_secret_value() if payload.api_key is not None else "",
+            })
+            keys = ("status", "reachable", "authenticated", "model_count", "http_status", "base_url")
+            return JSONResponse({key: result.get(key) for key in keys})
+
+        return await run_in_threadpool(_sync)
+
+    @app.delete("/v1/custom-providers/{provider}", status_code=204)
+    async def delete_custom_provider(provider: str, request: Request) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            provider_name = _provider_name(provider)
+            principal = principal_for(request, mutable=True)
+            services.security.check_rate_limit(principal, action="provider.revoke", origin=request.headers.get("origin"))
+            services.security.authorize(principal, action="provider.revoke", resource_id=provider_name, purpose="provider.revoke")
+            _idempotency(request)
+            _require_port(services.provider_configuration).delete_custom({"provider": provider_name, "user_id": principal.user_id})
+            return JSONResponse(status_code=204, content=None)
+
+        return await run_in_threadpool(_sync)
+
     @app.put("/v1/providers/{provider}")
     def configure_provider(provider: str, payload: ProviderSetupRequest, request: Request) -> JSONResponse:
         provider_name = _provider_name(provider)
-        if provider_name not in SUBSCRIPTION_CLI_PROVIDERS and provider_name not in PROVIDERS_WITH_OPTIONAL_KEY and payload.api_key is None:
+        if provider_name not in SUBSCRIPTION_CLI_PROVIDERS and not key_is_optional(provider_name) and payload.api_key is None:
             raise ApplicationValidationError("API key is required for this provider")
         if provider_name == "anthropic" and not (payload.base_url and is_claude_cli_bridge_url(payload.base_url)) and payload.api_key is None:
             raise ApplicationValidationError("API key is required for this provider")
@@ -3520,6 +3591,7 @@ def create_app(services: ApiServices) -> FastAPI:
             "purpose": payload.purpose, "enabled": payload.enabled,
             "api_key": payload.api_key.get_secret_value() if payload.api_key is not None else "", "idempotency_key": _idempotency(request),
             "base_url": payload.base_url,
+            **({"display_name": payload.display_name} if payload.display_name is not None else {}),
             **({"risk_acknowledged": payload.risk_acknowledged} if payload.risk_acknowledged is not None else {}),
             **({"risk_acknowledged_at": payload.risk_acknowledged_at} if payload.risk_acknowledged_at is not None else {}),
         }
@@ -4223,7 +4295,7 @@ def create_app(services: ApiServices) -> FastAPI:
         def _sync() -> JSONResponse:
             provider_name = _provider_name(provider)
             principal = principal_for(request)
-            services.security.check_rate_limit(principal, action="provider.catalog.list", origin=request.headers.get("origin"))
+            services.security.check_rate_limit(principal, action="provider.custom.catalog" if is_custom_provider(provider_name) else "provider.catalog.list", origin=request.headers.get("origin"))
             services.security.authorize(principal, action="provider.catalog.list", resource_id=provider_name, purpose="provider.catalog.list")
             items = _require_port(services.provider_catalog).list(ProviderCatalogContext(principal.user_id, "provider.catalog.list"), provider_name, favorites_only)
             public_items = [_catalog_model_public(item) for item in items]
@@ -5050,7 +5122,7 @@ def _provider_name(value: str, *, allow_auto: bool = False) -> str:
     }
     if allow_auto:
         allowed.add("auto")
-    if normalized not in allowed:
+    if normalized not in allowed and not is_custom_provider(normalized):
         raise ApplicationValidationError("unsupported provider")
     return normalized
 

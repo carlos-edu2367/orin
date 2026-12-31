@@ -56,6 +56,7 @@ EXPECTED_013_CHAIN = [
     "0091_cli_provider_accounts",
     "0092_user_themes",
     "0093_pulse_session_permission_mode",
+    "0094_custom_provider_display_name",
 ]
 
 

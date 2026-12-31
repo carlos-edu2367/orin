@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import type { ApiClient } from '../../api/client'
-import { EFFORT_LEVELS, listProviderModels, PROVIDER_NAMES, type EffortLevel, type ProviderModel } from '../../api/providers'
+import { EFFORT_LEVELS, listProviderModels, type EffortLevel, type ProviderModel } from '../../api/providers'
 import { deleteAgent, getAgents, saveAgent, type AgentAccessMode, type AgentDefinition, type AgentDraft, type AgentIsolationMode, type AgentMemoryMode } from '../../api/settings'
+import { listProviderNames } from '../../api/customProviders'
 import { SettingsSection } from '../settings/SettingsSection'
 import { Card, describeError, ErrorNote, FolderBanner, useFolderConversation, useLoaded, useSettingsClient } from './shared'
 
@@ -116,9 +117,9 @@ export function AgentsSection({ client: clientProp }: { client?: ApiClient } = {
 
   useEffect(() => {
     const controller = new AbortController()
-    void Promise.allSettled(
-      PROVIDER_NAMES.map((provider) => listProviderModels(client, provider, controller.signal)),
-    ).then((results) => {
+    void listProviderNames(client).then((names) => Promise.allSettled(
+      names.map((provider) => listProviderModels(client, provider, controller.signal)),
+    )).then((results) => {
       if (controller.signal.aborted) return
       const loaded: ProviderModel[] = []
       for (const result of results) {

@@ -26,7 +26,7 @@ from agentos.agentic.provider_stream import HTTPProviderStreamTransport
 from agentos.agentic.provider_key_fallback import MultiKeyProviderStreamTransport
 from agentos.persistence.postgres.provider_api_keys import PostgresProviderApiKeyAdapter
 from agentos.persistence.postgres.provider_models import PostgresProviderCatalogRepository
-from agentos.provider_catalog.models import PROVIDERS_WITH_BASE_URL
+from agentos.provider_catalog.models import accepts_base_url
 from agentos.provider_catalog.claude_code import (
     DEFAULT_CLAUDE_CLI_BRIDGE_URL,
     is_claude_cli_bridge_url,
@@ -2458,7 +2458,7 @@ class ChatWorker:
             )
             chosen = key_pool.next_available_key(user_id, provider)
             if chosen is None:
-                if provider not in PROVIDERS_WITH_BASE_URL or (
+                if not accepts_base_url(provider) or (
                     provider == "anthropic" and not is_claude_cli_bridge_url(str(credential["base_url"] or ""))
                 ):
                     return None

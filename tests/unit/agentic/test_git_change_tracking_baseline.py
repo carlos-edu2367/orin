@@ -133,3 +133,56 @@ def test_change_tracking_across_git_init_and_deleted_file_recreation(tmp_path: P
     artifacts_recreated = ws.end_change_tracking(baseline_deleted)
     assert [a["path"] for a in artifacts_recreated] == ["existing.py"]
 
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions only exist on Windows")
+@pytest.mark.parametrize("with_git", [True, False])
+@pytest.mark.parametrize("link", ["link", "data/perfil é/link"])
+def test_change_tracking_does_not_walk_through_a_junction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_git: bool, link: str
+) -> None:
+    """A junction to a huge outside tree made each command wait minutes before and after it ran."""
+    import _winapi
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for index in range(5):
+        (outside / f"external{index}.txt").write_text("x", encoding="utf-8")
+    root = tmp_path / "repo"
+    (root / link).parent.mkdir(parents=True, exist_ok=True)
+    if with_git:
+        _init_git_repo(root)
+    _winapi.CreateJunction(str(outside), str(root / link))
+    beside = (root / link).parent / "beside.txt"
+    beside.write_text("project file", encoding="utf-8")
+
+    ws = ConversationWorkspace.at_root(root)
+    if with_git:
+        listed = ws._git_status_paths()
+        assert listed is not None and len(listed) == 1
+    else:
+        from agentos.agentic import workspace as workspace_module
+
+        checked: list[str] = []
+        real = workspace_module.resolve_contained
+        monkeypatch.setattr(
+            workspace_module, "resolve_contained", lambda item, base: (checked.append(Path(item).name), real(item, base))[1]
+        )
+        assert list(ws.file_snapshot()) == [beside.relative_to(root).as_posix()]
+        assert checked == ["beside.txt"]
+
+    baseline = ws.begin_change_tracking()
+    (root / "created.py").write_text("x = 1\n", encoding="utf-8")
+    (outside / "external0.txt").write_text("changed outside", encoding="utf-8")
+    assert [item["path"] for item in ws.end_change_tracking(baseline)] == ["created.py"]
+
+
+def test_git_status_never_takes_the_index_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A status killed by its timeout would leave `index.lock` behind and block the person's next commit."""
+    _init_git_repo(tmp_path)
+    calls: list[list[str]] = []
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: (calls.append(list(cmd)), real(cmd, **kwargs))[1])
+
+    ConversationWorkspace.at_root(tmp_path).begin_change_tracking()
+
+    assert calls and all("--no-optional-locks" in cmd for cmd in calls)

@@ -38,8 +38,8 @@ from agentos.persistence.postgres.schema import (
     provider_model_favorites,
 )
 from agentos.provider_catalog.models import (
-    PROVIDERS_WITH_OPTIONAL_KEY,
     SUBSCRIPTION_CLI_PROVIDERS,
+    key_is_optional,
 )
 from agentos.providers.cli_registry import cli_adapter_for
 from agentos.uploads.media import MAX_MEDIA_UPLOAD_BYTES, MAX_UPLOAD_BYTES, UploadRejected
@@ -2247,7 +2247,7 @@ class DiscordBridgeService:
                     if prov == "google-antigravity" and row.get("risk_acknowledged_at") is None:
                         continue
                     requires_key = (
-                        prov not in PROVIDERS_WITH_OPTIONAL_KEY
+                        not key_is_optional(prov)
                         and prov not in SUBSCRIPTION_CLI_PROVIDERS
                     )
                     has_secret = bool(str(row.get("secret_ref") or "").strip()) or (

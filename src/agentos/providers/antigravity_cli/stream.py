@@ -44,6 +44,7 @@ FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS: frozenset[str] = frozenset(
         "command_status",
         "define_subagent",
         "delete_knowledge",
+        "edit_file",
         "execute_browser_javascript",
         "find_by_name",
         "finish",
@@ -78,6 +79,7 @@ FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS: frozenset[str] = frozenset(
         "view_file",
         "wait",
         "wait_5_seconds",
+        "write_file",
         "write_to_file",
         "forbidden_builtin_tool",
     }
@@ -106,8 +108,8 @@ FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS: frozenset[str] = frozenset(
 #   read_file: only reaches here when it is NOT an allowed media read (a Gemini turn's audio/video/image
 #       file inside the workspace passes untouched); read only, and the media gate hook denies it anyway.
 # Everything else stays a security abort, as before: shell and command input (run_command,
-# send_command_input), file writes (write_to_file, replace_file_content, multi_replace_file_content,
-# sed_file, delete_knowledge), the browser (browser_*, open_browser_url, read_browser_page,
+# send_command_input), file writes (write_to_file, replace_file_content and their agy 1.6.6 names write_file and
+# edit_file, multi_replace_file_content, sed_file, delete_knowledge), the browser (browser_*, open_browser_url, read_browser_page,
 # capture_browser_*, click_browser_pixel, execute_browser_javascript, list_browser_pages), the network
 # (read_url_content, search_web, search_marketplace), agy's own subagents (invoke_subagent,
 # define_subagent, manage_subagents, browser_subagent), notebooks (notebook_edit, notebook_execution),

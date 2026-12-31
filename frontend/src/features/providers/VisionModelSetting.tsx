@@ -3,7 +3,6 @@ import { ApiClient, type MutationIntent } from '../../api/client'
 import { readBrowserSessionBootstrap, type BrowserSessionBootstrap } from '../../api/browserSession'
 import { ApiError } from '../../api/errors'
 import {
-  PROVIDER_NAMES,
   listProviderModels,
   getVisionModelSetting,
   setVisionModelSetting,
@@ -11,6 +10,7 @@ import {
   type ProviderName,
   type VisionModelSetting as VisionModelSettingValue,
 } from '../../api/providers'
+import { customProviderLabel, listProviderNames } from '../../api/customProviders'
 
 const AUTOMATIC_VALUE = 'automatic'
 
@@ -38,7 +38,7 @@ export function VisionModelSetting({ client, bootstrap: providedBootstrap }: Vis
 
   useEffect(() => {
     const controller = new AbortController()
-    Promise.allSettled(PROVIDER_NAMES.map((provider) => listProviderModels(client, provider, controller.signal)))
+    listProviderNames(client).then((names) => Promise.allSettled(names.map((provider) => listProviderModels(client, provider, controller.signal))))
       .then((results) => {
         if (controller.signal.aborted) return
         const items = results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
@@ -132,6 +132,8 @@ function providerLabel(provider: ProviderName): string {
       return 'OmniRoute'
     case 'ollama':
       return 'Ollama'
+    default:
+      return customProviderLabel(provider)
   }
 }
 

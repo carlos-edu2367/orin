@@ -532,6 +532,8 @@ function providerLabel(provider: ProviderName): string {
       return 'OmniRoute'
     case 'ollama':
       return 'Ollama'
+    default:
+      return provider
   }
 }
 

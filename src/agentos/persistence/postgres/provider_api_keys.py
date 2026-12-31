@@ -26,6 +26,7 @@ from agentos.api.contracts import ApplicationNotFoundError
 
 from .schema import provider_api_keys, provider_configurations
 from agentos.persistence.provider_secrets import ProviderSecretCipher
+from agentos.provider_catalog.models import is_custom_provider
 
 
 _ALLOWED_PROVIDERS = frozenset({
@@ -45,7 +46,7 @@ _ALLOWED_PROVIDERS = frozenset({
 
 def _provider(value: object) -> str:
     normalized = str(value or "").strip().lower()
-    if normalized not in _ALLOWED_PROVIDERS:
+    if normalized not in _ALLOWED_PROVIDERS and not is_custom_provider(normalized):
         raise ValueError("unsupported provider")
     return normalized
 
@@ -133,6 +134,9 @@ class PostgresProviderApiKeyAdapter:
                         provider_configurations.c.provider == provider,
                     )
                 ).first()
+                if existing_config is None and is_custom_provider(provider):
+                    # A built-in has a known address; a custom one only exists once it was registered with its own.
+                    raise ApplicationNotFoundError(provider)
                 if existing_config is None:
                     connection.execute(
                         insert(provider_configurations).values(

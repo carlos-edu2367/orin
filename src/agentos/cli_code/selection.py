@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from agentos.provider_catalog.models import is_custom_provider
+
 from .errors import CliRuntimeError
 
 KNOWN_PROVIDERS: tuple[str, ...] = ("anthropic", "openai", "openai-codex", "google-antigravity", "openrouter", "nvidia", "opencode", "ollama", "omniroute")
@@ -36,6 +38,20 @@ class ModelCatalog:
         self._api = api
         self._enabled: dict[str, bool] = {}
         self._models: dict[str, frozenset[str]] = {}
+        self._custom: tuple[str, ...] | None = None
+
+    def custom_providers(self) -> tuple[str, ...]:
+        """The person's own OpenAI-compatible providers (ids ``custom-*``)."""
+        if self._custom is None:
+            try:
+                body = self._api.get("/v1/custom-providers")
+            except CliRuntimeError:
+                body = None
+            items = body.get("items") if isinstance(body, dict) else None
+            self._custom = tuple(
+                str(item["provider"]) for item in items or () if isinstance(item, dict) and is_custom_provider(item.get("provider"))
+            )
+        return self._custom
 
     def enabled(self, provider: str) -> bool:
         if provider not in self._enabled:
@@ -62,13 +78,17 @@ class ModelCatalog:
         return self.enabled(provider) and model_id in self.models(provider)
 
     def enabled_providers(self) -> list[str]:
-        return [name for name in KNOWN_PROVIDERS if self.enabled(name)]
+        return [name for name in (*KNOWN_PROVIDERS, *self.custom_providers()) if self.enabled(name)]
+
+
+def _known(provider: str) -> bool:
+    return provider in KNOWN_PROVIDERS or is_custom_provider(provider)
 
 
 def _explicit(catalog: ModelCatalog, value: str) -> Selection | None:
     for separator in ("/", ":"):
         head, found, tail = value.partition(separator)
-        if found and head.lower() in KNOWN_PROVIDERS and tail and catalog.offers(head.lower(), tail):
+        if found and _known(head.lower()) and tail and catalog.offers(head.lower(), tail):
             return Selection(head.lower(), tail)
     return None
 
@@ -79,7 +99,7 @@ def resolve_model(catalog: ModelCatalog, value: str, provider: str | None = None
         raise CliRuntimeError("--model is empty")
     if provider:
         name = provider.strip().lower()
-        if name not in KNOWN_PROVIDERS:
+        if not _known(name):
             raise CliRuntimeError(f"unknown provider {provider!r}; Orin knows {', '.join(KNOWN_PROVIDERS)}")
         if not catalog.enabled(name):
             raise CliRuntimeError(f"the provider {name} is not set up in Orin (Settings > Providers)")
