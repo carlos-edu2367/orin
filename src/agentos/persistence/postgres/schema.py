@@ -463,6 +463,8 @@ provider_configurations = Table(
     Column("user_id", String(255), nullable=False),
     Column("provider", String(32), nullable=False),
     Column("enabled", Boolean, nullable=False),
+    # The person's name for a custom OpenAI-compatible provider; NULL for built-ins.
+    Column("display_name", String(255), nullable=True),
     # Retained only for migration compatibility. New credential records never
     # store or interpret a selected model; agent revisions own that selection.
     Column("model", String(255), nullable=True),

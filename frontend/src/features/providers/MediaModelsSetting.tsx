@@ -3,7 +3,6 @@ import { ApiClient, type MutationIntent } from '../../api/client'
 import { readBrowserSessionBootstrap, type BrowserSessionBootstrap } from '../../api/browserSession'
 import { ApiError } from '../../api/errors'
 import {
-  PROVIDER_NAMES,
   listProviderModels,
   getMediaModelSettings,
   setMediaModelSetting,
@@ -14,6 +13,7 @@ import {
   type ProviderModel,
   type VoiceHardwareDiagnostic,
 } from '../../api/providers'
+import { customProviderLabel, listProviderNames } from '../../api/customProviders'
 
 const AUTOMATIC_VALUE = 'automatic'
 
@@ -167,7 +167,7 @@ export function MediaModelsSetting({ client: providedClient, bootstrap: provided
 
   useEffect(() => {
     const controller = new AbortController()
-    Promise.allSettled(PROVIDER_NAMES.map((provider) => listProviderModels(client, provider, controller.signal))).then(
+    listProviderNames(client).then((names) => Promise.allSettled(names.map((provider) => listProviderModels(client, provider, controller.signal)))).then(
       (results) => {
         if (controller.signal.aborted) return
         const items = results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
@@ -484,6 +484,8 @@ function providerLabel(provider: MediaProviderName): string {
       return 'Deepgram'
     case 'cartesia':
       return 'Cartesia'
+    default:
+      return customProviderLabel(provider)
   }
 }
 

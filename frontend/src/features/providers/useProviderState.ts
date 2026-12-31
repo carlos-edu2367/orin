@@ -4,7 +4,7 @@ import { ApiClient, createBrowserApiClient, type MutationIntent } from '../../ap
 import { readBrowserSessionBootstrap, type BrowserSessionBootstrap } from '../../api/browserSession'
 import { ApiError } from '../../api/errors'
 import {
-  addProviderCustomModel, configureProvider, getOmniRouteInstallationStatus, inspectProvider, installOmniRoute, listProviderModels,
+  addProviderCustomModel, configureProvider, getOmniRouteInstallationStatus, inspectProvider, installOmniRoute, isCustomProvider, listProviderModels,
   refreshProviderModels, removeProviderCustomModel, revokeProvider, setProviderModelFavorite, testAnthropicConnection, testNvidiaConnection, testOllamaConnection, testOmniRouteConnection, testOpenCodeConnection,
   type ModelOutputModality, type NvidiaTestResult, type ProviderModel, type ProviderName, type ProviderPublicState,
 } from '../../api/providers'
@@ -171,6 +171,7 @@ export function useProviderState(client: ApiClient = createBrowserApiClient(), p
     return () => controller.abort()
   }, [client, provider])
 
+  const catalogRead = useRef(0)
   const intentFor = (key: string) => {
     const existing = intents.current.get(key)
     if (existing) return existing
@@ -179,7 +180,26 @@ export function useProviderState(client: ApiClient = createBrowserApiClient(), p
     return intent
   }
   const canRevoke = load.status === 'loaded' && load.state.enabled === true
+
+  // The models are the point of a custom provider: show what is saved without asking for a click.
+  const showsCatalogOnOpen = isCustomProvider(provider) && canRevoke
+  useEffect(() => {
+    if (!showsCatalogOnOpen) return
+    const controller = new AbortController()
+    const read = catalogRead.current
+    listProviderModels(client, provider, controller.signal)
+      .then((items) => {
+        // A refresh that started meanwhile knows better than this answer.
+        if (controller.signal.aborted || read !== catalogRead.current) return
+        setModels(items)
+        setCatalog({ loaded: true, error: null })
+      })
+      .catch(() => undefined)
+    return () => controller.abort()
+  }, [client, provider, showsCatalogOnOpen])
+
   const requiresApiKey =
+    !isCustomProvider(provider) &&
     provider !== 'omniroute' &&
     provider !== 'openai-codex' &&
     provider !== 'google-antigravity' &&
@@ -237,6 +257,7 @@ export function useProviderState(client: ApiClient = createBrowserApiClient(), p
   }
 
   async function loadModels() {
+    catalogRead.current += 1
     setCatalogLoading(true)
     try { setModels(await listProviderModels(client, provider)); setCatalog({ loaded: true, error: null }) }
     catch (error) { setModels([]); setCatalog({ loaded: true, error: toApiError(error) }) }

@@ -66,7 +66,8 @@ class PostgresProviderModelCatalog:
     def list_models(self, query: AuthorizedModelListQuery) -> ModelPage:
         context = ProviderCatalogContext(str(query.context.user_id), str(query.context.purpose))
         items = []
-        for provider in ("openrouter", "opencode", "openai", "openai-codex", "google-antigravity", "anthropic", "omniroute", "ollama", "nvidia"):
+        builtin = ("openrouter", "opencode", "openai", "openai-codex", "google-antigravity", "anthropic", "omniroute", "ollama", "nvidia")
+        for provider in (*builtin, *self._repository.custom_providers(context)):
             for record in self._repository.list(context, provider):
                 descriptor = _descriptor(record)
                 items.append(replace(

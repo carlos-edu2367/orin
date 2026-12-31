@@ -5,11 +5,13 @@ import { FULL_AUTONOMY_LABEL, FULL_AUTONOMY_PROMISE, FULL_AUTONOMY_STILL_APPLIES
 import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import {
   listProviderModels,
-  PROVIDER_NAMES,
+  isProviderName,
   type ProviderModel,
   type ProviderName,
 } from '../../api/providers'
 import { inspectNewWorkspaceFolder } from '../../api/workspace'
+import { customProviderLabel } from '../../api/customProviders'
+import { useProviderNames } from '../providers/useProviderNames'
 import type { CodeSessionProposalRequest } from './activityTypes'
 
 export type CodeSessionProposalDecision = {
@@ -51,7 +53,7 @@ const PROVIDER_DISPLAY_LABELS: Record<ProviderName, string> = {
   ollama: 'Ollama',
 }
 
-const FALLBACK_MODELS_BY_PROVIDER: Record<ProviderName, string[]> = {
+const FALLBACK_MODELS_BY_PROVIDER: Partial<Record<ProviderName, string[]>> = {
   openai: ['gpt-5', 'gpt-4.1', 'o4-mini'],
   'openai-codex': ['gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-sol'],
   'google-antigravity': ['gemini-4-argon-medium', 'gemini-3.8-flash-high', 'claude-sonnet-5-5-medium'],
@@ -83,13 +85,13 @@ function resolveInitialProvider(
   fallback?: ProviderName,
 ): ProviderName {
   const explicitModel = sanitizeProposalModelId(proposalModelId, candidate)
-  if (!explicitModel && fallback && PROVIDER_NAMES.includes(fallback)) {
+  if (!explicitModel && isProviderName(fallback)) {
     return fallback
   }
-  if (candidate && PROVIDER_NAMES.includes(candidate as ProviderName)) {
-    return candidate as ProviderName
+  if (isProviderName(candidate)) {
+    return candidate
   }
-  if (fallback && PROVIDER_NAMES.includes(fallback)) {
+  if (isProviderName(fallback)) {
     return fallback
   }
   return 'openai'
@@ -130,7 +132,8 @@ export function CodeSessionProposalCard({
     sanitizedProposalModel ||
     defaultModelId?.trim() ||
     models?.[initialProvider]?.[0]?.model_id ||
-    FALLBACK_MODELS_BY_PROVIDER[initialProvider][0]
+    FALLBACK_MODELS_BY_PROVIDER[initialProvider]?.[0] ||
+    ''
 
   const [workspacePath, setWorkspacePath] = useState(proposal.workspace_path ?? '')
   const [provider, setProvider] = useState<ProviderName>(initialProvider)
@@ -148,13 +151,14 @@ export function CodeSessionProposalCard({
   const [error, setError] = useState<string | null>(null)
   const [fetchedModels, setFetchedModels] = useState<Partial<Record<ProviderName, ProviderModel[]>>>({})
   const userEditedSelectionRef = useRef(false)
+  const providerNames = useProviderNames(client)
   const [launched, setLaunched] = useState<LaunchedSessionRecord | null>(() =>
     readLaunchedSession(proposal.proposal_id),
   )
 
   useEffect(() => {
     if (userEditedSelectionRef.current || sanitizedProposalModel) return
-    if (defaultProvider && PROVIDER_NAMES.includes(defaultProvider)) {
+    if (isProviderName(defaultProvider)) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- syncs late-arriving provider/model defaults from props
       setProvider(defaultProvider)
     }
@@ -366,9 +370,9 @@ export function CodeSessionProposalCard({
                   }
                 }}
               >
-                {PROVIDER_NAMES.map((p) => (
+                {providerNames.map((p) => (
                   <option key={p} value={p}>
-                    {PROVIDER_DISPLAY_LABELS[p] ?? p}
+                    {PROVIDER_DISPLAY_LABELS[p] ?? customProviderLabel(p)}
                   </option>
                 ))}
               </select>

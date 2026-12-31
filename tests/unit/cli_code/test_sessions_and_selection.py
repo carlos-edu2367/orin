@@ -68,6 +68,8 @@ class _Api:
 
     def get(self, path: str, **params: str) -> object:
         self.calls.append(path)
+        if path == "/v1/custom-providers":
+            return {"items": [{"provider": name} for name in self.catalogs if name.startswith("custom-")]}
         provider = path.split("/")[3]
         if provider not in self.catalogs:
             raise CliRuntimeError("404")
@@ -101,6 +103,17 @@ def test_ambiguous_unknown_and_disabled_models_are_errors() -> None:
         resolve_model(catalog, "gpt-4o", "openai")
     with pytest.raises(CliRuntimeError, match="unknown provider"):
         resolve_model(catalog, "x", "nowhere")
+
+
+def test_a_custom_provider_is_chosen_like_any_other() -> None:
+    catalog = ModelCatalog(_Api({**CATALOGS, "custom-lm-studio": ["phi-5", "org/phi-5-mini"]}))
+    expected = Selection("custom-lm-studio", "phi-5")
+    assert resolve_model(catalog, "phi-5") == expected
+    assert resolve_model(catalog, "custom-lm-studio/phi-5") == expected
+    assert resolve_model(catalog, "phi-5", "custom-lm-studio") == expected
+    assert resolve_model(catalog, "custom-lm-studio/org/phi-5-mini") == Selection("custom-lm-studio", "org/phi-5-mini")
+    with pytest.raises(CliRuntimeError, match="not set up"):
+        resolve_model(catalog, "phi-5", "custom-gone")
 
 
 def test_the_catalog_is_asked_once_per_provider() -> None:

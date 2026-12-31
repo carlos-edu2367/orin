@@ -415,6 +415,15 @@ export const PROTECTED_SURFACE_ENTRIES: readonly ProtectedSurfaceEntry[] = [
     implemented: true,
   },
   {
+    id: 'custom-provider-setup',
+    component: 'CustomProviderSetup',
+    file: 'src/features/providers/CustomProviderSetup.tsx',
+    category: 'secrets',
+    protectedElement: '<form className="ollama-flow custom-provider-flow">',
+    hasOrinSeal: false,
+    implemented: true,
+  },
+  {
     id: 'nvidia-setup',
     component: 'NvidiaSetup',
     file: 'src/features/providers/NvidiaSetup.tsx',
