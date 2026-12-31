@@ -14,7 +14,8 @@ import {
   type CustomAgentDraft,
 } from '../../api/customAgents'
 import { ApiError } from '../../api/errors'
-import { EFFORT_LEVELS, listProviderModels, PROVIDER_NAMES, type EffortLevel, type ProviderModel, type ProviderName } from '../../api/providers'
+import { EFFORT_LEVELS, listProviderModels, type EffortLevel, type ProviderModel, type ProviderName } from '../../api/providers'
+import { customProviderLabel, listProviderNames } from '../../api/customProviders'
 import { clampEffort } from '../conversations/useEffortSelection'
 import { ErrorNote, type describeError } from '../codeSettings/shared'
 
@@ -179,7 +180,7 @@ type Problem = ReturnType<typeof describeError>
 type Field = 'name' | 'description' | 'prompt' | 'models' | 'maxTurns' | 'tools'
 
 export function providerLabel(provider: string): string {
-  return PROVIDER_LABELS[provider as ProviderName] ?? provider
+  return PROVIDER_LABELS[provider as ProviderName] ?? customProviderLabel(provider)
 }
 
 function names(text: string): string[] {
@@ -276,13 +277,14 @@ function useProviderModels(client: ApiClient): { catalog: Partial<Record<string,
   const [state, setState] = useState<{ catalog: Partial<Record<string, ProviderModel[]>>; loading: boolean }>({ catalog: {}, loading: true })
   useEffect(() => {
     const controller = new AbortController()
-    void Promise.allSettled(PROVIDER_NAMES.map((provider) => listProviderModels(client, provider, controller.signal))).then((results) => {
+    void listProviderNames(client).then(async (names) => {
+      const results = await Promise.allSettled(names.map((provider) => listProviderModels(client, provider, controller.signal)))
       if (controller.signal.aborted) return
       const catalog: Partial<Record<string, ProviderModel[]>> = {}
       results.forEach((result, index) => {
         if (result.status !== 'fulfilled') return
         const models = result.value.filter((model) => !model.model_id.toLowerCase().endsWith(':batch'))
-        if (models.length > 0) catalog[PROVIDER_NAMES[index]] = models
+        if (models.length > 0) catalog[names[index]] = models
       })
       setState({ catalog, loading: false })
     })

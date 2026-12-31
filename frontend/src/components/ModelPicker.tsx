@@ -1,6 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Link } from 'react-router-dom'
+import { customProviderLabel } from '../api/customProviders'
 import {
   AUTO_MODEL_ID,
   AUTO_PROVIDER,
@@ -163,7 +164,7 @@ export function ModelPicker(props: ModelPickerProps) {
           type="button"
           className={`chip model-picker__segment model-picker__segment--provider${hideRedundantAutoProvider ? ' visually-hidden' : ''}`}
           data-testid="model-picker-provider-trigger"
-          aria-label={`${t('header.modelPill.selectModel')}: ${props.provider === AUTO_PROVIDER ? orinAutoLabel : props.provider || t('common.status.auto')}`}
+          aria-label={`${t('header.modelPill.selectModel')}: ${props.provider === AUTO_PROVIDER ? orinAutoLabel : customProviderLabel(props.provider) || t('common.status.auto')}`}
           aria-haspopup="listbox"
           aria-expanded={open === 'provider'}
           disabled={props.disabled}
@@ -171,7 +172,7 @@ export function ModelPicker(props: ModelPickerProps) {
         >
           <span className="chip__dot" aria-hidden="true" />
           <span className="model-picker__provider-text">
-            {props.provider === AUTO_PROVIDER ? orinAutoLabel : props.provider}
+            {props.provider === AUTO_PROVIDER ? orinAutoLabel : customProviderLabel(props.provider)}
           </span>
           <span className="chip__caret" aria-hidden="true">⌄</span>
         </button>
@@ -221,7 +222,7 @@ export function ModelPicker(props: ModelPickerProps) {
                   className={item === props.provider ? 'picker-option is-selected' : 'picker-option'}
                   onClick={() => { props.onProviderChange(item); setOpen(null) }}
                 >
-                  {item}
+                  {customProviderLabel(item)}
                 </button>
               </li>
             ))}
@@ -253,7 +254,7 @@ export function ModelPicker(props: ModelPickerProps) {
                     className={`picker-provider-tab${item === props.provider ? ' is-selected' : ''}`}
                     onClick={() => props.onProviderChange(item)}
                   >
-                    {item}
+                    {customProviderLabel(item)}
                   </button>
                 ))}
               </div>

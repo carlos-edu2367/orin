@@ -1,10 +1,23 @@
 """Unit tests for FileCheckpointStore short hashed backup paths and legacy compatibility."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
+import tempfile
 import pytest
+
+
+@pytest.fixture()
+def short_tmp_path() -> Iterator[Path]:
+    """A short temporary folder: pytest-xdist nests tmp_path under popen-gwN, which pushes Windows paths past MAX_PATH."""
+    path = Path(tempfile.mkdtemp(prefix="ocp"))
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
 
 from agentos.agentic.change_measure import measure_turn_changes
 from agentos.code_mode.checkpoints import FileCheckpointStore
@@ -160,10 +173,10 @@ def test_forget_snapshot_removes_orphaned_hashed_backup(tmp_path: Path) -> None:
     assert list(cp["files_by_path"].keys()) == ["src/keep.py"]
 
 
-def test_windows_max_path_budget_holds_across_standard_workspace_and_chained_rewinds(tmp_path: Path) -> None:
+def test_windows_max_path_budget_holds_across_standard_workspace_and_chained_rewinds(short_tmp_path: Path) -> None:
     workspace_name = f"workspace-{'a' * 64}"
     turn_id = f"turn_{'b' * 32}"
-    workspace_root = tmp_path / workspace_name
+    workspace_root = short_tmp_path / workspace_name
     workspace_root.mkdir(parents=True, exist_ok=True)
     store = FileCheckpointStore(workspace_root)
 

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Orin Pulse",
     "slug": "orin-pulse",
-    "version": "1.7.2",
+    "version": "1.7.4",
     "orientation": "portrait",
     "scheme": "orin",
     "icon": "./assets/icon.png",
@@ -19,7 +19,7 @@
     },
     "android": {
       "package": "dev.orin.pulse",
-      "versionCode": 10702,
+      "versionCode": 10704,
       "icon": "./assets/icon.png",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",

@@ -209,6 +209,7 @@ Orin is provider-agnostic. Mix existing subscriptions, API keys, and local offli
 | :--- | :--- | :--- |
 | **CLI Subscriptions** | **Anthropic Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, **Google Antigravity (`agy`)** | Uses your existing subscription with live 5-hour and weekly quota rings. Native CLI tools are disabled; every tool call runs through Orin's permission-checked MCP bridge. |
 | **Cloud APIs** | **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, **NVIDIA NIM**, **OpenCode Zen** | Single-key onboarding, cost tracking, and automatic `Orin Auto` routing across text, vision, reasoning, audio, and media models. |
+| **Custom (OpenAI-compatible)** | Any server that speaks the OpenAI API over `http` or `https`: **LM Studio**, **vLLM**, **llama.cpp**, **LiteLLM**, private gateways | Register as many as you need, each with its own name, keys, and catalog refresh. |
 | **Local & Self-Hosted** | **Ollama** (local and cloud), **OpenCode** (`opencode serve`), **OmniRoute** | 100% offline inference and local semantic search embeddings, plus optional local failover routing via OmniRoute. |
 
 ### Orin Code and Pipelines

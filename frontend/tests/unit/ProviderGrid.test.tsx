@@ -20,7 +20,7 @@ function renderGrid(pathname = '/settings/providers') {
 describe('ProviderGrid', () => {
   it('renders real providers, detail links, status words and animation indexes', () => {
     renderGrid()
-    expect(screen.getAllByRole('link')).toHaveLength(7)
+    expect(screen.getAllByRole('link')).toHaveLength(8)
     const openai = screen.getByRole('link', { name: /OpenAI/ })
     expect(within(openai).getByText('42 modelos')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Anthropic/ })).toHaveAttribute('href', '/settings/providers/anthropic')

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -87,3 +88,20 @@ class RefreshReceipt:
 PROVIDERS_WITH_BASE_URL = frozenset({"omniroute", "ollama", "opencode", "nvidia", "anthropic"})
 PROVIDERS_WITH_OPTIONAL_KEY = frozenset({"omniroute", "ollama", "opencode", "nvidia", "anthropic"})
 SUBSCRIPTION_CLI_PROVIDERS = frozenset({"openai-codex", "google-antigravity"})
+
+# OpenAI-compatible APIs the person registers. The ids are open-ended, so they
+# are recognized by shape; 32 characters is the size of every provider column.
+CUSTOM_PROVIDER_PREFIX = "custom-"
+_CUSTOM_PROVIDER_RE = re.compile(r"custom-[a-z0-9](?:[a-z0-9-]{0,23}[a-z0-9])?")
+
+
+def is_custom_provider(provider: object) -> bool:
+    return isinstance(provider, str) and _CUSTOM_PROVIDER_RE.fullmatch(provider) is not None
+
+
+def accepts_base_url(provider: str) -> bool:
+    return provider in PROVIDERS_WITH_BASE_URL or is_custom_provider(provider)
+
+
+def key_is_optional(provider: str) -> bool:
+    return provider in PROVIDERS_WITH_OPTIONAL_KEY or is_custom_provider(provider)

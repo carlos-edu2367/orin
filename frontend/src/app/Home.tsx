@@ -14,12 +14,12 @@ import { listPluginCommands, type PluginCommand } from '../api/plugins'
 import {
   AUTO_MODEL_ID,
   AUTO_PROVIDER,
-  PROVIDER_NAMES,
   listProviderModels,
   type ProviderModel,
   type SelectionProvider,
 } from '../api/providers'
 import { getSharedPoolStatus } from '../api/sharedPool'
+import { useProviderNames } from '../features/providers/useProviderNames'
 import { deleteUpload, uploadFile } from '../api/uploads'
 import { listSkills, type SkillSummary } from '../api/skills'
 import { AmbientField } from '../components/three/AmbientField'
@@ -460,6 +460,7 @@ export function Home({ client, bootstrap }: HomeProps) {
     [ambient, submitting],
   )
 
+  const providerNames = useProviderNames(apiClient)
   const homeHeaderLeft = useMemo(
     () => (
       <>
@@ -468,7 +469,7 @@ export function Home({ client, bootstrap }: HomeProps) {
         </span>
         <ModelPicker
           variant="unified"
-          providers={[...PROVIDER_NAMES]}
+          providers={providerNames}
           provider={provider}
           onProviderChange={changeProvider}
           models={models}
@@ -482,7 +483,7 @@ export function Home({ client, bootstrap }: HomeProps) {
         />
       </>
     ),
-    [catalogFailed, changeProvider, loadingModels, modelId, models, provider, selectAuto, sharedPoolReady, submitting],
+    [catalogFailed, changeProvider, loadingModels, modelId, models, provider, providerNames, selectAuto, sharedPoolReady, submitting],
   )
 
   const homeShellSlots = useMemo(

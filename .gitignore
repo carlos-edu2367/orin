@@ -37,6 +37,8 @@ data/*.db-wal
 data/run/
 data/plugins/
 data/retrieval/
+# Holds a junction to the real ~/.gemini/antigravity-cli, which git would walk through.
+data/antigravity-cli/
 .cache/
 packaging/vendor/ripgrep/rg
 packaging/vendor/ripgrep/rg.exe

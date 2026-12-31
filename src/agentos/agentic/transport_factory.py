@@ -14,7 +14,8 @@ from agentos.provider_catalog.claude_code import (
     is_claude_cli_bridge_url,
     normalize_anthropic_base_url,
 )
-from agentos.provider_catalog.models import PROVIDERS_WITH_BASE_URL
+from agentos.provider_catalog.custom import normalize_custom_base_url
+from agentos.provider_catalog.models import accepts_base_url, is_custom_provider
 from agentos.provider_catalog.nvidia import DEFAULT_NVIDIA_BASE_URL, normalize_nvidia_base_url
 from agentos.provider_catalog.ollama import DEFAULT_OLLAMA_BASE_URL, normalize_ollama_base_url
 from agentos.provider_catalog.omniroute import DEFAULT_OMNIROUTE_BASE_URL, normalize_omniroute_base_url
@@ -89,6 +90,9 @@ def resolve_ollama_num_ctx(
 def resolve_provider_base_url(provider: str, credential: Mapping[str, object]) -> str:
     """Resolve the normalized endpoint base URL for a configured provider."""
     configured = str(credential.get("base_url") or "")
+    if is_custom_provider(provider):
+        # Never the OpenRouter default below: that would send this provider's key to someone else.
+        return normalize_custom_base_url(configured)
     if provider == "anthropic":
         if configured and is_claude_cli_bridge_url(configured):
             return normalize_anthropic_base_url(configured)
@@ -297,7 +301,7 @@ def build_provider_transport(
             num_ctx=effective_num_ctx,
         )
 
-    key_is_required = resolved_provider not in PROVIDERS_WITH_BASE_URL or (
+    key_is_required = not accepts_base_url(resolved_provider) or (
         resolved_provider == "anthropic" and not is_claude_cli_bridge_url(base_url)
     ) or resolved_provider == "nvidia"
     if first_key is None:

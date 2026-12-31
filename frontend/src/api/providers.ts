@@ -2,7 +2,18 @@ import { createBrowserApiClient, type ApiClient, type MutationIntent } from './c
 import { invalidResponseError } from './errors'
 
 export const PROVIDER_NAMES = ['openai', 'openai-codex', 'anthropic', 'google-antigravity', 'openrouter', 'nvidia', 'opencode', 'omniroute', 'ollama'] as const
-export type ProviderName = (typeof PROVIDER_NAMES)[number]
+/** An OpenAI-compatible API the person registered (`api/customProviders.ts`); the ids are open-ended. */
+export type CustomProviderName = `custom-${string}`
+export type ProviderName = (typeof PROVIDER_NAMES)[number] | CustomProviderName
+
+export function isCustomProvider(value: unknown): value is CustomProviderName {
+  return typeof value === 'string' && /^custom-[a-z0-9](?:[a-z0-9-]{0,23}[a-z0-9])?$/.test(value)
+}
+
+export function isProviderName(value: unknown): value is ProviderName {
+  return (PROVIDER_NAMES as readonly unknown[]).includes(value) || isCustomProvider(value)
+}
+
 export const AUTO_PROVIDER = 'auto' as const
 export const AUTO_MODEL_ID = 'auto' as const
 export type SelectionProvider = ProviderName | typeof AUTO_PROVIDER
@@ -30,6 +41,8 @@ export type ConfigureProviderInput = {
   apiKey: string
   enabled?: boolean
   baseUrl?: string
+  /** Only custom providers have a name of their own. */
+  displayName?: string
   riskAcknowledged?: boolean
 }
 
@@ -181,6 +194,7 @@ export function configureProvider(
       api_key: input.apiKey,
       ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
       ...(input.baseUrl === undefined ? {} : { base_url: input.baseUrl }),
+      ...(input.displayName === undefined ? {} : { display_name: input.displayName }),
       ...(input.riskAcknowledged === undefined ? {} : { risk_acknowledged: input.riskAcknowledged }),
     },
     intent,
@@ -621,7 +635,7 @@ function parseCliSetupStatus(value: unknown, fallbackProvider?: CliSetupProvider
 
   const defaults = CLI_SETUP_DEFAULTS[provider]
   const orinProvider =
-    typeof data.orin_provider === 'string' && PROVIDER_NAMES.includes(data.orin_provider as ProviderName)
+    typeof data.orin_provider === 'string' && isProviderName(data.orin_provider)
       ? (data.orin_provider as ProviderName)
       : defaults.orin_provider
 
@@ -1075,7 +1089,7 @@ export const MEDIA_PROVIDER_NAMES = [
   'deepgram',
   'cartesia',
 ] as const
-export type MediaProviderName = (typeof MEDIA_PROVIDER_NAMES)[number]
+export type MediaProviderName = (typeof MEDIA_PROVIDER_NAMES)[number] | CustomProviderName
 export type VisionModelSetting = { provider: MediaProviderName | null; modelId: string | null; mode: 'automatic' | 'manual' }
 export type MediaModality = 'image' | 'audio' | 'stt' | 'video'
 
@@ -1175,7 +1189,7 @@ export function setMediaModelSetting(
 function parseVisionModelSetting(value: unknown): VisionModelSetting {
   const data = record(value)
   if (data.mode !== 'automatic' && data.mode !== 'manual') throw invalidResponseError()
-  const provider = MEDIA_PROVIDER_NAMES.includes(data.provider as MediaProviderName) ? (data.provider as MediaProviderName) : null
+  const provider = (MEDIA_PROVIDER_NAMES as readonly unknown[]).includes(data.provider) || isCustomProvider(data.provider) ? (data.provider as MediaProviderName) : null
   return { provider, modelId: nullableString(data.model_id), mode: data.mode }
 }
 
@@ -1189,7 +1203,7 @@ function isSensitiveFieldName(name: string): boolean {
 function parseProviderPublicState(value: unknown): ProviderPublicState {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw invalidResponseError()
   const record = value as Record<string, unknown>
-  const provider = PROVIDER_NAMES.includes(record.provider as ProviderName) ? record.provider as ProviderName : null
+  const provider = isProviderName(record.provider) ? record.provider : null
   const enabled = typeof record.enabled === 'boolean' ? record.enabled : null
   const extra: Record<string, unknown> = {}
   for (const [key, item] of Object.entries(record)) {
@@ -1202,9 +1216,9 @@ function parseProviderPublicState(value: unknown): ProviderPublicState {
 function parseProviderModel(value: unknown): ProviderModel {
   const data = record(value)
   const provider = data.provider
-  if (!PROVIDER_NAMES.includes(provider as ProviderName)) throw invalidResponseError()
+  if (!isProviderName(provider)) throw invalidResponseError()
   return {
-    provider: provider as ProviderName,
+    provider,
     model_id: string(data.model_id),
     display_name: string(data.display_name),
     context_window: data.context_window === null ? null : positiveInteger(data.context_window),

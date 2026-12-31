@@ -359,12 +359,8 @@ def find_forbidden_item_kinds(
             isinstance(init_obj, Mapping)
             and "forbidden_builtin_tool" in forbidden_set
         ):
-            from agentos.providers.antigravity_cli.stream import is_foreign_mcp_tool_name
-
             raw_tools = init_obj.get("tools")
             if isinstance(raw_tools, list):
-                # The list only says what agy ships; a built-in Orin does not know yet is logged by the
-                # translator and stays blocked when called. Another MCP server's tool still stops the run.
                 for item in raw_tools:
                     if not isinstance(item, str) or not item.strip():
                         continue
@@ -376,7 +372,6 @@ def find_forbidden_item_kinds(
                             ("mcp_orin_", "orin/", "mcp__orin__")
                         )
                         and t_str not in forbidden_set
-                        and is_foreign_mcp_tool_name(t_str)
                     ):
                         candidates.append("forbidden_builtin_tool")
         for val in obj.values():

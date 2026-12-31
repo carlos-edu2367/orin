@@ -23,6 +23,7 @@ from agentos.persistence.postgres.schema import (
 )
 from agentos.persistence.provider_secrets import ProviderSecretCipher
 from agentos.provider_catalog.claude_code import is_claude_cli_bridge_url
+from agentos.provider_catalog.models import is_custom_provider
 from agentos.quota.normalize import normalize_provider_name
 
 from .budget import SharedPoolBudgetService
@@ -383,6 +384,8 @@ def _resolve_user_provider(
                 usable = False
         elif prov == "anthropic" and base_url and is_claude_cli_bridge_url(base_url):
             usable = True
+        elif is_custom_provider(prov):
+            usable = bool(base_url)
         elif prov in KEYLESS_SHARED_PROVIDERS:
             has_key = key_adapter.next_available_key(user_id, prov) is not None
             usable = has_key or bool(base_url) or prov in {"ollama", "omniroute"}

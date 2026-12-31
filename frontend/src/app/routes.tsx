@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { useMemo } from 'react'
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { createBrowserApiClient } from '../api/client'
-import { PROVIDER_NAMES, type ProviderName } from '../api/providers'
+import { isProviderName } from '../api/providers'
 import { ChatPage } from '../features/conversations/ChatPage'
 import { ExecutionPage } from '../features/executions/ExecutionPage'
 import { ExecutionRoute } from '../features/executions/ExecutionRoute'
@@ -17,6 +17,8 @@ import { ProjectPage } from '../features/projects/ProjectPage'
 import { ProjectsGalleryPage } from '../features/projects/ProjectsGalleryPage'
 import { PulseManagePage } from '../features/pulse/PulseManagePage'
 import { PulseWorkspacePage } from '../features/pulse/PulseWorkspacePage'
+import { NewCustomProvider } from '../features/providers/NewCustomProvider'
+import { NEW_CUSTOM_PROVIDER } from '../features/providers/newCustomProviderPath'
 import { ProviderDetail } from '../features/providers/ProviderDetail'
 import { ProvidersSection } from '../features/providers/ProvidersSection'
 import { SchedulesPage } from '../features/schedules/SchedulesPage'
@@ -230,12 +232,12 @@ function ProviderSettingsRoute() {
   const { provider: rawProvider } = useParams()
   const navigate = useNavigate()
   const client = useMemo(() => createBrowserApiClient(), [])
-  const provider = PROVIDER_NAMES.includes(rawProvider as ProviderName)
-    ? (rawProvider as ProviderName)
-    : null
+  const location = useLocation()
+  const provider = isProviderName(rawProvider) ? rawProvider : null
+  const creating = rawProvider === NEW_CUSTOM_PROVIDER
   const badges = useSettingsBadges()
   const { capabilities } = useSession()
-  if (rawProvider && !provider) return <Navigate to="/settings/ai-models#providers" replace />
+  if (rawProvider && !provider && !creating) return <Navigate to="/settings/ai-models#providers" replace />
   if (provider === 'omniroute' && !capabilities.omniroute) {
     return <Navigate to="/settings/ai-models#providers" replace />
   }
@@ -243,10 +245,20 @@ function ProviderSettingsRoute() {
     <SettingsShell
       badges={badges}
       drawer={
-        provider ? (
+        creating ? (
+          <NewCustomProvider
+            client={client}
+            onSaved={(created, catalogOk) =>
+              navigate(`/settings/providers/${created}`, { replace: true, state: { catalogUnavailable: !catalogOk } })
+            }
+            onClose={() => navigate('/settings/ai-models#providers')}
+          />
+        ) : provider ? (
           <ProviderDetail
+            key={provider}
             provider={provider}
             client={client}
+            catalogUnavailable={(location.state as { catalogUnavailable?: boolean } | null)?.catalogUnavailable === true}
             onClose={() =>
               navigate('/settings/ai-models#providers', { state: { focusProvider: provider } })
             }

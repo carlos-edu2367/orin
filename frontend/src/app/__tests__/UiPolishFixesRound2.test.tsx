@@ -123,6 +123,8 @@ describe('UI Polish Fixes Round 2 (Dropdowns, Update Progress, Project Folder Pi
     expect(trigger).toBeInTheDocument()
     expect(trigger).toHaveTextContent('Sempre pedir aprovação')
 
+    // Disabled until the saved settings arrive: an earlier click is ignored.
+    await waitFor(() => expect(trigger).toBeEnabled())
     fireEvent.click(trigger)
     const listbox = await screen.findByRole('listbox')
     expect(listbox).toBeInTheDocument()

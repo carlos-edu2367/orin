@@ -28,6 +28,7 @@ MAX_READ_LINES = 800
 MAX_LIST_DEPTH = 5
 MAX_LIST_ENTRIES = 500
 GIT_STATUS_TIMEOUT_SECONDS = 10
+MAX_GIT_STATUS_EXCLUDES = 100
 UPLOAD_DIRECTORY = ".orin/uploads"
 LEGACY_UPLOAD_DIRECTORY = "uploads"
 
@@ -45,6 +46,8 @@ _IGNORED_CHANGE_PREFIXES = (
     ".venv/",
     "__pycache__/",
 )
+
+_IGNORED_CHANGE_SEGMENTS = frozenset({".orin", ".git", "node_modules", ".venv", "__pycache__"})
 
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
 _PROJECT_WORKSPACE_ID = re.compile(r"^workspace:[A-Za-z0-9._-]+$")
@@ -414,7 +417,13 @@ class ConversationWorkspace:
         snapshot: dict[str, dict[str, int]] = {}
         for current_dir, dirnames, filenames in os.walk(self.root):
             current = Path(current_dir)
-            dirnames[:] = [name for name in dirnames if not ignore.ignores(self.relative(current / name), is_dir=True)]
+            # ``os.walk`` does not follow symlinks but does enter Windows junctions, whose target may be a huge
+            # tree outside the workspace: every file there is then resolved only to be rejected.
+            dirnames[:] = [
+                name for name in dirnames
+                if not os.path.isjunction(current / name)
+                and not ignore.ignores(self.relative(current / name), is_dir=True)
+            ]
             for name in filenames:
                 if len(snapshot) >= MAX_SNAPSHOT_FILES:
                     return snapshot
@@ -451,7 +460,7 @@ class ConversationWorkspace:
         if clean.startswith(_IGNORED_CHANGE_PREFIXES):
             return True
         parts = clean.split("/")
-        if any(part in {".orin", ".git", "node_modules", ".venv", "__pycache__"} for part in parts[:-1]):
+        if any(part in _IGNORED_CHANGE_SEGMENTS for part in parts[:-1]):
             return True
         return False
 
@@ -478,6 +487,53 @@ class ConversationWorkspace:
             return True, (int(entry["mtime_ns"]), int(entry["size_bytes"]))
         return True, None
 
+    def _run_git_status(self, *arguments: str) -> str | None:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        try:
+            completed = subprocess.run(
+                # Without the flag, a status killed by the timeout leaves `index.lock` behind and blocks later commits.
+                ["git", "--no-optional-locks", "status", "--porcelain", *arguments],
+                cwd=self.root, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=GIT_STATUS_TIMEOUT_SECONDS, check=False, creationflags=creationflags,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return completed.stdout if completed.returncode == 0 else None
+
+    def _untracked_junction_excludes(self) -> list[str]:
+        """Pathspecs that keep ``git status -uall`` out of junctions (and dependency folders) in untracked folders.
+
+        Git for Windows walks through a junction as if it were a plain folder. One pointing at a large tree
+        outside the project made every command wait minutes for a listing of files that are not the project's.
+        """
+        if os.name != "nt":
+            return []
+        listing = self._run_git_status("-unormal", "-z")
+        excludes: list[str] = []
+        for entry in (listing or "").split("\0"):
+            if not entry.startswith("?? ") or not entry.endswith("/"):
+                continue
+            top = self.root / entry[3:].rstrip("/")
+            if os.path.isjunction(top) or top.name in _IGNORED_CHANGE_SEGMENTS:
+                found = [top]
+            else:
+                found = []
+                for current_dir, dirnames, _filenames in os.walk(top):
+                    keep: list[str] = []
+                    for name in dirnames:
+                        path = Path(current_dir) / name
+                        if name in _IGNORED_CHANGE_SEGMENTS or os.path.isjunction(path):
+                            found.append(path)
+                        else:
+                            keep.append(name)
+                    dirnames[:] = keep
+                    if len(excludes) + len(found) >= MAX_GIT_STATUS_EXCLUDES:
+                        break
+            excludes.extend(f":(exclude,literal){path.relative_to(self.root).as_posix()}" for path in found)
+            if len(excludes) >= MAX_GIT_STATUS_EXCLUDES:
+                break
+        return excludes[:MAX_GIT_STATUS_EXCLUDES]
+
     def _git_status_paths(self) -> list[str] | None:
         """Relative paths ``git`` considers new or modified, or ``None`` when
         git cannot answer.
@@ -489,19 +545,12 @@ class ConversationWorkspace:
         """
         if not (self.root / ".git").exists() or shutil.which("git") is None:
             return None
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-        try:
-            completed = subprocess.run(
-                ["git", "status", "--porcelain", "-uall"],
-                cwd=self.root, capture_output=True, text=True, timeout=GIT_STATUS_TIMEOUT_SECONDS, check=False,
-                creationflags=creationflags,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if completed.returncode != 0:
+        excludes = self._untracked_junction_excludes()
+        output = self._run_git_status("-uall", *(["--", ".", *excludes] if excludes else []))
+        if output is None:
             return None
         paths: list[str] = []
-        for line in completed.stdout.splitlines():
+        for line in output.splitlines():
             if len(line) < 4:
                 continue
             raw = line[3:].strip()

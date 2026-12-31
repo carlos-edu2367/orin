@@ -8,7 +8,7 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.engine import Engine
 
 from agentos.provider_catalog.modalities import infer_output_modalities
-from agentos.provider_catalog.models import PricingSummary, ProviderCatalogContext, ProviderModelRecord
+from agentos.provider_catalog.models import PricingSummary, ProviderCatalogContext, ProviderModelRecord, is_custom_provider
 from agentos.provider_catalog.opencode import DEFAULT_OPENCODE_LOCAL_BASE_URL
 
 from .schema import provider_configurations, provider_model_catalog, provider_model_favorites
@@ -60,6 +60,17 @@ class PostgresProviderCatalogRepository:
         key = self._keys.next_available_key(context.user_id, provider)
         value["api_key"] = key.plaintext if key is not None else ""
         return value
+
+    def custom_providers(self, context: ProviderCatalogContext) -> tuple[str, ...]:
+        """Ids of the person's own OpenAI-compatible providers that are enabled."""
+        with self._engine.connect() as connection:
+            names = connection.execute(
+                select(provider_configurations.c.provider).where(
+                    provider_configurations.c.user_id == context.user_id,
+                    provider_configurations.c.enabled.is_(True),
+                ).order_by(provider_configurations.c.id)
+            ).scalars().all()
+        return tuple(str(name) for name in names if is_custom_provider(str(name)))
 
     def next_available_key(
         self,

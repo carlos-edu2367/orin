@@ -4,8 +4,13 @@ import os
 from collections.abc import Iterator
 from pathlib import Path
 import secrets
+import shutil
+import tempfile
 
 import pytest
+
+# Taken before any test replaces `shutil.rmtree`: this cleanup runs while the test's patches are still active.
+_remove_tree = shutil.rmtree
 
 _EPHEMERAL_TEST_ENCRYPTION_KEY = secrets.token_urlsafe(32)
 
@@ -86,7 +91,10 @@ def _isolated_settings_dirs(
 
         fallback_home = _pytest_fallback_root()
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: fallback_home))
-    root: Path = tmp_path_factory.mktemp("settings-home")
+    # On Windows the root is a short folder: pytest-xdist nests tmp_path under popen-gwN, and Orin's deep
+    # theme/checkpoint paths then pass the 260-character MAX_PATH limit.
+    short_root: Path | None = Path(tempfile.mkdtemp(prefix="oh")) if os.name == "nt" else None
+    root: Path = short_root if short_root is not None else tmp_path_factory.mktemp("settings-home")
     for name, sub in (
         ("ORIN_USER_DIR", "orin-user"),
         ("ORIN_CLAUDE_HOME", "claude-user"),
@@ -129,6 +137,8 @@ def _isolated_settings_dirs(
     finally:
         reset_cached_paths()
         clear_fetch_cache()
+        if short_root is not None:
+            _remove_tree(short_root, ignore_errors=True)
 
 
 _REFUSED_CLAUDE_SPAWNS: list[str] = []

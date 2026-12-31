@@ -1255,8 +1255,8 @@ def test_redteam_native_loop_aborts_on_done_builtin_tool_nested_packet_and_unkno
         == "run_command"
     )
 
-    # Case 3: init.tools containing another MCP server's tool
-    unknown_tool_name = "mcp_other_server_write"
+    # Case 3: init.tools containing an unknown non-orin/* tool NOT in FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS
+    unknown_tool_name = "brand_new_undocumented_agy_builtin_tool"
     assert unknown_tool_name not in FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS
     init_with_unknown_tool = json.dumps(
         {
@@ -1405,55 +1405,6 @@ def test_antigravity_media_note_is_inserted_before_system_history_even_when_quot
     deduped = agent_md.read_text(encoding="utf-8").split("# Instructions\n\n", 1)[1]
     dedup_history_pos = deduped.index("# Earlier turns of this conversation\n")
     assert deduped[:dedup_history_pos].count(media_note) == 1
-
-
-def test_new_builtin_only_listed_in_init_does_not_stop_the_turn_but_calling_it_does(caplog: Any) -> None:
-    """agy 1.6.6 listed edit_file/write_file and every turn died before the model read the message."""
-    from agentos.providers.claude_cli.native_loop import find_forbidden_item_kind
-
-    adapter = AntigravityCliAdapter()
-    forbidden = adapter.capabilities.forbidden_item_kinds
-    new_tool = "brand_new_undocumented_agy_builtin_tool"
-    assert new_tool not in FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS
-
-    def init_line(*tools: str) -> str:
-        return json.dumps(
-            {"event": "init", "conversation_id": "c-new", "init": {"model": "gemini-4-neon-xhigh", "tools": list(tools)}}
-        )
-
-    def call_line(tool: str, state: str = "ACTIVE") -> str:
-        return json.dumps(
-            {
-                "event": "step_update",
-                "step_update": {
-                    "conversation_id": "c-new", "step_index": 1, "step_type": "tool", "state": state,
-                    "tool_name": tool, "tool_info": {"name": tool, "parameters": {}},
-                },
-            }
-        )
-
-    line = init_line("run_command", "edit_file", "write_file", "mcp_orin_echo", new_tool)
-    assert find_forbidden_item_kind(forbidden, raw_line=line) is None
-    translator = AntigravityStreamTranslator(model="gemini-4-neon-xhigh")
-    with caplog.at_level("WARNING"):
-        events = translator.feed_line(line)
-    assert [event.kind for event in events] == [CliEventKind.INIT]
-    assert translator.init is not None and translator.init.tools == ("orin/echo",)
-    assert new_tool in caplog.text and "write_file" not in caplog.text
-
-    for tool, expected in (("write_file", "write_file"), ("edit_file", "edit_file"), (new_tool, "forbidden_builtin_tool")):
-        for state in ("ACTIVE", "DONE"):
-            assert find_forbidden_item_kind(forbidden, raw_line=call_line(tool, state)) == expected
-        assert expected not in adapter.capabilities.recoverable_builtin_tools
-    # Orin's own chat-mode tools have the same words after the prefix and stay allowed.
-    for own in ("mcp_orin_write_file", "mcp_orin_edit_file"):
-        assert find_forbidden_item_kind(forbidden, raw_line=call_line(own), tool_name=own.removeprefix("mcp_orin_")) is None
-
-    for foreign in ("mcp_other_server_write", "other/write", "forbidden_builtin_tool"):
-        assert find_forbidden_item_kind(forbidden, raw_line=init_line(foreign)) == "forbidden_builtin_tool"
-        parser = AntigravityStreamTranslator(model="gemini-4-neon-xhigh")
-        parser.feed_line(init_line(foreign))
-        assert parser.init is not None and parser.init.tools == (foreign,)
 
 
 def test_orin_holds_agy_auto_update_unless_the_person_says_otherwise() -> None:

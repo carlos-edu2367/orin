@@ -6,7 +6,6 @@ import { ApiError } from '../../api/errors'
 import { listProjects, type Project } from '../../api/projects'
 import {
   listProviderModels,
-  PROVIDER_NAMES,
   type ProviderModel,
   type ProviderName,
 } from '../../api/providers'
@@ -28,6 +27,7 @@ import {
   type ScheduleRecurrence,
   type ScheduleRun,
 } from '../../api/schedules'
+import { listProviderNames } from '../../api/customProviders'
 import { Brand } from '../../components/Brand'
 import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { resetSettingsBadgeCache } from '../settings/useSettingsBadges'
@@ -256,9 +256,9 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
 
   useEffect(() => {
     const controller = new AbortController()
-    void Promise.allSettled(
-      PROVIDER_NAMES.map((providerName) => listProviderModels(client, providerName, controller.signal)),
-    ).then((results) => {
+    void listProviderNames(client).then((names) => Promise.allSettled(
+      names.map((providerName) => listProviderModels(client, providerName, controller.signal)),
+    )).then((results) => {
       if (controller.signal.aborted) return
       const collected = results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
       const sorted = [...collected].sort((a, b) => {

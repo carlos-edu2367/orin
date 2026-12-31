@@ -8,7 +8,7 @@ import {
 } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
-import { PROVIDER_NAMES, type ProviderName } from '../../api/providers'
+import { isProviderName, type ProviderName } from '../../api/providers'
 import { useSession } from '../../app/useSession'
 import { McpSection } from '../mcp/McpSection'
 import { ProviderDetail } from '../providers/ProviderDetail'
@@ -31,7 +31,7 @@ function isValidIntegrationsTab(value: unknown): value is IntegrationsTab {
 }
 
 function isValidProviderName(value: unknown): value is ProviderName {
-  return typeof value === 'string' && (PROVIDER_NAMES as readonly string[]).includes(value)
+  return isProviderName(value)
 }
 
 function resolveTabFromPath(pathname: string): IntegrationsTab | null {

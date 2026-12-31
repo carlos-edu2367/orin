@@ -237,6 +237,9 @@ def levels_for(
     antigravity_models: Sequence[Any] | None = None,
 ) -> ModelEffortInfo:
     """Return supported effort levels, default level, and thinking protocol flags for a model."""
+    # Imported here: the provider_catalog package itself imports the transport that uses this module.
+    from agentos.provider_catalog.models import is_custom_provider
+
     name = str(provider or "").strip().lower()
     model = _normalize_model(name, model_id)
     cap_names = {str(item).strip().lower() for item in (capabilities or ())}
@@ -266,6 +269,18 @@ def levels_for(
             return ModelEffortInfo(levels=_OPENROUTER_LEVELS, default="medium", source="capabilities")
         if name == "opencode" and (_OPENAI_GPT_REASONING_RE.match(model) or _OPENAI_O_REASONING_RE.match(model)):
             return ModelEffortInfo(levels=_OPENAI_5_LEVELS, default="medium", source="static_table")
+        return ModelEffortInfo(levels=(), default=None, source="unknown")
+
+    if is_custom_provider(name):
+        # A model that merely thinks is not enough: strict servers answer 400 to an unknown
+        # reasoning_effort, so it is offered only where the parameter is known to exist.
+        slug = model.rsplit("/", 1)[-1]
+        if _OPENAI_GPT_REASONING_RE.match(slug):
+            return ModelEffortInfo(levels=_OPENAI_5_LEVELS, default="medium", source="static_table")
+        if _OPENAI_O_REASONING_RE.match(slug) or slug.startswith("gpt-oss"):
+            return ModelEffortInfo(levels=_OPENAI_O_LEVELS, default="medium", source="static_table")
+        if "reasoning_effort" in cap_names:
+            return ModelEffortInfo(levels=_OPENAI_O_LEVELS, default="medium", source="capabilities")
         return ModelEffortInfo(levels=(), default=None, source="unknown")
 
     if name in {"omniroute", "nvidia"}:
