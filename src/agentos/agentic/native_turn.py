@@ -4481,6 +4481,7 @@ class NativeTurnRunner:
                         break
 
                     from .background_wait import (
+                        has_pending_awaited_processes,
                         has_pending_background_work,
                         take_background_notifications,
                         wait_for_background_work,
@@ -4576,14 +4577,47 @@ class NativeTurnRunner:
                                     break
 
                     since_mono = getattr(self.runtime, "_started_mono", None)
-                    if (
+                    pending_background = bool(
                         not closing_sent
                         and not turns_used
                         and not is_subagent_turn
                         and conv_id
                         and has_pending_background_work(conv_id, bg_toolset, since_monotonic=since_mono)
+                    )
+                    released_to_background = False
+                    if not closing_sent and not is_subagent_turn and conv_id:
+                        from .background_agents import BACKGROUND_AGENTS
+                        from .background_watchdog import get_subagent_mode
+                        from .person_request import stops_for_person
+
+                        last_segments = sink.finalized_segments()
+                        last_text = str(last_segments[-1].get("text") or "") if last_segments else sink.settled_assistant_text()
+                        needs_person = stops_for_person(self.turn, last_text)
+                        BACKGROUND_AGENTS.hold_for_person(conv_id, held=needs_person)
+                        if needs_person:
+                            # The question stays last on the screen; what is still running reports on the next turn.
+                            pending_background = False
+                        elif BACKGROUND_AGENTS.consume_release_to_background(conv_id):
+                            pending_background = False
+                            released_to_background = True
+                        elif (
+                            pending_background
+                            and get_subagent_mode(
+                                conv_id,
+                                engine=getattr(getattr(self.runtime, "store", None), "_engine", None),
+                            )
+                            == "background"
+                            and not has_pending_awaited_processes(bg_toolset)
+                            and bool(BACKGROUND_AGENTS.running(conv_id))
+                        ):
+                            # VS Code-style background mode: release turn cleanly while subagents run.
+                            pending_background = False
+                            released_to_background = True
+                    if (
+                        pending_background
                         and self.runtime._bg_continuations < MAX_BACKGROUND_CONTINUATIONS
                     ):
+                        from .background_agents import BACKGROUND_AGENTS
                         from .background_wait import (
                             background_wait_timeout,
                             should_wake_for_queued_turn,
@@ -4616,11 +4650,10 @@ class NativeTurnRunner:
                             bg_toolset,
                             timeout=wait_timeout,
                             cancelled=lambda: self.runtime.cancelled(self.turn),
-                            extra_wake=lambda _conv_id=conv_id: self.runtime._has_queued_inputs(
-                                self.turn
-                            )
-                            or should_wake_for_queued_turn(
-                                _conv_id, self.runtime.store, self.turn
+                            extra_wake=lambda _conv_id=conv_id, _bg=BACKGROUND_AGENTS: (
+                                self.runtime._has_queued_inputs(self.turn)
+                                or should_wake_for_queued_turn(_conv_id, self.runtime.store, self.turn)
+                                or _bg.is_release_requested(_conv_id)
                             ),
                         )
                         if self.runtime.cancelled(self.turn):
@@ -4633,19 +4666,24 @@ class NativeTurnRunner:
                             return self.runtime._cancel(
                                 self.turn, process_count, executor.action_count
                             )
-                        notif_parts: list[str] = []
-                        notif_body = take_background_notifications(
-                            conv_id, bg_toolset, since_monotonic=since_mono
-                        )
-                        if notif_body:
-                            notif_parts.append(notif_body)
-                        queued_now = executor._claim_queued_texts()
-                        if queued_now:
-                            notif_parts.append(
-                                "The user sent a message while you were waiting:\n"
-                                + "\n\n".join(queued_now)
+                        if BACKGROUND_AGENTS.consume_release_to_background(conv_id):
+                            BACKGROUND_AGENTS.hold_for_person(conv_id, held=False)
+                            released_to_background = True
+                            bg_msg = ""
+                        else:
+                            notif_parts: list[str] = []
+                            notif_body = take_background_notifications(
+                                conv_id, bg_toolset, since_monotonic=since_mono
                             )
-                        bg_msg = "\n\n".join(notif_parts).strip()
+                            if notif_body:
+                                notif_parts.append(notif_body)
+                            queued_now = executor._claim_queued_texts()
+                            if queued_now:
+                                notif_parts.append(
+                                    "The user sent a message while you were waiting:\n"
+                                    + "\n\n".join(queued_now)
+                                )
+                            bg_msg = "\n\n".join(notif_parts).strip()
                         if bg_msg:
                             bg_blocks = [{"type": "text", "text": bg_msg}]
                             if persistent_stdin and self._fits_persistent_stdin(bg_blocks):
@@ -4682,13 +4720,7 @@ class NativeTurnRunner:
                             self.runtime._life(self.turn, "running")
                             next_process = True
                             break
-                    elif (
-                        not closing_sent
-                        and not turns_used
-                        and not is_subagent_turn
-                        and conv_id
-                        and has_pending_background_work(conv_id, bg_toolset, since_monotonic=since_mono)
-                    ):
+                    elif pending_background:
                         _LOGGER.warning(
                             "turn %s reached MAX_BACKGROUND_CONTINUATIONS=%d with pending background work: %s",
                             self.turn.get("turn_id"),
@@ -4702,6 +4734,7 @@ class NativeTurnRunner:
                         not settled_reply
                         and not is_subagent_turn
                         and not closing_sent
+                        and not released_to_background
                         and not self.runtime.cancelled(self.turn)
                     ):
                         if empty_turn_retries < MAX_EMPTY_TURN_RETRIES:

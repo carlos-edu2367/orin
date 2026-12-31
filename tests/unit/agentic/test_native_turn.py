@@ -579,10 +579,12 @@ def test_stop_hook_block_sends_follow_up_on_same_handle(tmp_path: Path) -> None:
 def test_waiting_subagents_continues_turn_when_background_agent_finishes(tmp_path: Path) -> None:
     import threading
     from agentos.agentic.background_agents import BACKGROUND_AGENTS, BackgroundAgentEntry
+    from agentos.agentic.background_watchdog import set_subagent_mode
 
     BACKGROUND_AGENTS.clear_for_tests()
     store = FakeStore()
     conv_id = str(store.turn["conversation_id"])
+    set_subagent_mode(conv_id, "inline")
     workspace = ConversationWorkspace(tmp_path, conv_id)
     toolset = _make_toolset(workspace)
 
@@ -2995,6 +2997,9 @@ def test_waiting_subagents_wakes_early_when_user_queues_message(tmp_path: Path) 
     store.claim_queued_inputs = _claim_queued  # type: ignore[attr-defined]
 
     conv_id = str(store.turn["conversation_id"])
+    from agentos.agentic.background_watchdog import set_subagent_mode
+
+    set_subagent_mode(conv_id, "inline")
     workspace = ConversationWorkspace(tmp_path, conv_id)
     toolset = _make_toolset(workspace)
 

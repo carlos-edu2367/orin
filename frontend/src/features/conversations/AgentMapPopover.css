@@ -1,6 +1,6 @@
 /* ==========================================================================
-   AgentMapPopover — Tree view of Main + Subagents and Session Tasks tab
-   100% token-driven via var(--orin-*) across all themes.
+   AgentMapPopover — Horizontal VS Code-style Agent Tree + Separate Background
+   Processes & Session Tasks block. 100% token-driven via var(--orin-*).
    ========================================================================== */
 
 .agent-map-anchor {
@@ -65,6 +65,34 @@
   color: var(--orin-warn);
 }
 
+.agent-map-trigger.has-stalled {
+  --orin-part-button-bg: initial;
+  --orin-part-button-bg-hover: initial;
+  --orin-part-button-color: initial;
+  --orin-part-button-color-hover: initial;
+  --orin-part-button-frame: initial;
+  --orin-part-button-border-color: initial;
+  --orin-part-button-border-color-hover: initial;
+  --orin-part-button-shadow: initial;
+  background: var(--orin-status-warn-bg);
+  border-color: var(--orin-status-warn-border-strong);
+  color: var(--orin-status-warn-fg);
+}
+
+.agent-map-trigger.has-failed {
+  --orin-part-button-bg: initial;
+  --orin-part-button-bg-hover: initial;
+  --orin-part-button-color: initial;
+  --orin-part-button-color-hover: initial;
+  --orin-part-button-frame: initial;
+  --orin-part-button-border-color: initial;
+  --orin-part-button-border-color-hover: initial;
+  --orin-part-button-shadow: initial;
+  background: var(--orin-danger-bg);
+  border-color: var(--orin-danger-border);
+  color: var(--orin-danger);
+}
+
 .agent-map-trigger__dot {
   width: 6px;
   height: 6px;
@@ -72,6 +100,15 @@
   background: var(--orin-warn);
   flex-shrink: 0;
   animation: agent-map-pulse 1.5s ease-in-out infinite;
+}
+
+.agent-map-trigger__dot.is-stalled {
+  background: var(--orin-status-warn-fg);
+}
+
+.agent-map-trigger__dot.is-failed {
+  background: var(--orin-danger);
+  animation: none;
 }
 
 .agent-map-trigger__badge {
@@ -104,6 +141,29 @@
   color: var(--orin-success);
 }
 
+.agent-map-trigger__alert-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: var(--orin-r-pill);
+  font-family: var(--orin-font-mono);
+  font-size: 10px;
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.agent-map-trigger__alert-pill.is-stalled {
+  background: var(--orin-status-warn-fg);
+  color: var(--orin-ink);
+}
+
+.agent-map-trigger__alert-pill.is-failed {
+  background: var(--orin-danger);
+  color: var(--orin-ui-danger-ink);
+}
+
 @keyframes agent-map-pulse {
   0%, 100% {
     opacity: 1;
@@ -121,8 +181,8 @@
   left: 0;
   bottom: calc(100% + 10px);
   z-index: 60;
-  width: min(560px, calc(100vw - 32px));
-  max-height: min(640px, calc(100vh - 140px));
+  width: min(760px, calc(100vw - 32px));
+  max-height: min(680px, calc(100vh - 120px));
   display: flex;
   flex-direction: column;
   border-radius: var(--orin-part-popover-radius, var(--orin-r-14));
@@ -130,7 +190,12 @@
   background: var(--orin-part-popover-bg, var(--orin-surface-3));
   color: var(--orin-part-popover-color, var(--orin-text-primary));
   box-shadow: var(--orin-part-popover-shadow, 0 18px 48px rgb(var(--orin-ink-rgb) / 0.48));
+  font-family: var(--orin-font-sans);
   overflow: hidden;
+}
+
+.agent-map-popover.is-inspecting {
+  width: min(820px, calc(100vw - 32px));
 }
 
 .agent-map-popover__head {
@@ -142,6 +207,7 @@
   border-bottom: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-2);
   flex-shrink: 0;
+  flex-wrap: wrap;
 }
 
 .agent-map-popover__head-left {
@@ -150,13 +216,118 @@
   gap: 8px;
   min-width: 0;
   flex: 1;
+  flex-wrap: wrap;
+}
+
+.agent-map-popover__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: var(--orin-font-weight-semibold);
+  color: var(--orin-text-primary);
+  white-space: nowrap;
+}
+
+.agent-map-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  color: var(--orin-accent);
+  font-family: var(--orin-font-sans);
+  font-size: 11px;
+  font-weight: var(--orin-font-weight-medium);
+  white-space: nowrap;
+}
+
+.agent-map-mode-pill.is-interactive {
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.agent-map-mode-pill.is-interactive:hover {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
+  background: var(--orin-surface-selected);
+  border-color: var(--orin-accent);
 }
 
 .agent-map-popover__head-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
+}
+
+.agent-map-health-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--orin-part-button-radius, var(--orin-r-7));
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-surface-1);
+  color: var(--orin-text-secondary);
+  font-family: var(--orin-font-sans);
+  font-size: 11.5px;
+  font-weight: var(--orin-font-weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.agent-map-health-btn:hover:not(:disabled) {
+  background: var(--orin-surface-hover);
+  border-color: var(--orin-border);
+  color: var(--orin-text-primary);
+}
+
+.agent-map-health-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.agent-map-health-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: var(--orin-border-w) solid var(--orin-border-subtle);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.agent-map-health-banner.is-ok {
+  background: var(--orin-success-bg);
+  color: var(--orin-success);
+}
+
+.agent-map-health-banner.is-warn {
+  background: var(--orin-status-warn-bg);
+  color: var(--orin-status-warn-fg);
+}
+
+.agent-map-health-banner.is-error {
+  background: var(--orin-danger-bg);
+  color: var(--orin-danger);
+}
+
+.agent-map-banner-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0 4px;
+  line-height: 1;
 }
 
 .agent-map-popover__tabs {
@@ -173,12 +344,13 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px;
+  padding: 4px 9px;
   border-radius: var(--orin-part-tab-radius, var(--orin-r-7));
   border: var(--orin-part-tab-border-width, 0) var(--orin-part-tab-border-style, none) var(--orin-part-tab-border-color, currentcolor);
   background: var(--orin-part-tab-bg, transparent);
   color: var(--orin-part-tab-color, var(--orin-text-secondary));
-  font-size: 12px;
+  font-family: var(--orin-font-sans);
+  font-size: 11.5px;
   font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
@@ -235,6 +407,7 @@
   border: var(--orin-part-icon-button-border-width, var(--orin-border-w)) var(--orin-part-icon-button-border-style, solid) var(--orin-part-icon-button-border-color, var(--orin-border-subtle));
   background: var(--orin-part-icon-button-bg, transparent);
   color: var(--orin-part-icon-button-color, var(--orin-text-secondary));
+  font-family: var(--orin-font-sans);
   font-size: 12px;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
@@ -250,71 +423,70 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
-/* Status dots */
-.agent-map-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--orin-r-pill);
-  flex-shrink: 0;
-  background: var(--orin-text-muted);
+/* ==========================================================================
+   Horizontal Agent Tree (VS Code Agent Map style: Main left -> Subagents right)
+   ========================================================================== */
+
+.agent-map-htree {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  min-width: 0;
 }
 
-.agent-map-dot--running {
-  background: var(--orin-warn);
-  animation: agent-map-pulse 1.5s ease-in-out infinite;
-}
-
-.agent-map-dot--completed {
-  background: var(--orin-success);
-}
-
-.agent-map-dot--failed {
-  background: var(--orin-danger);
-}
-
-/* Tree view */
-.agent-map-main-row {
-  width: 100%;
+.agent-map-htree__root {
+  flex: 0 0 212px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
+  min-width: 0;
+}
+
+.agent-map-main-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
   border-radius: var(--orin-r-10);
   border: var(--orin-border-w) solid var(--orin-accent-border);
-  background: var(--orin-accent-bg);
+  background: var(--orin-surface-2);
   color: var(--orin-text-primary);
   text-align: left;
   cursor: pointer;
-  transition: border-color 130ms ease, background-color 130ms ease;
+  font-family: var(--orin-font-sans);
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
-.agent-map-main-row:hover {
+.agent-map-main-card.is-running {
+  border-color: var(--orin-warn-border);
+}
+
+.agent-map-main-card:hover {
+  background: var(--orin-surface-hover);
   border-color: var(--orin-accent);
 }
 
-.agent-map-main-row__info {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.agent-map-main-row__title-line {
+.agent-map-main-card__head {
   display: flex;
   align-items: center;
-  gap: 7px;
-  min-width: 0;
+  gap: 6px;
 }
 
-.agent-map-main-row__title {
+.agent-map-main-card__state {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-family: var(--orin-font-mono);
+  color: var(--orin-text-muted);
+}
+
+.agent-map-main-card__title {
   font-size: 13px;
   font-weight: var(--orin-font-weight-semibold);
   color: var(--orin-text-primary);
@@ -323,37 +495,60 @@
   white-space: nowrap;
 }
 
-.agent-map-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: var(--orin-part-badge-radius, var(--orin-r-6));
-  border: var(--orin-part-badge-border-width, var(--orin-border-w)) var(--orin-part-badge-border-style, solid) var(--orin-part-badge-border-color, var(--orin-border));
-  background: var(--orin-part-badge-bg, var(--orin-surface-1));
-  color: var(--orin-part-badge-color, var(--orin-text-secondary));
+.agent-map-main-card__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
   font-family: var(--orin-font-mono);
-  font-size: 10.5px;
-  flex-shrink: 0;
-}
-
-.agent-map-badge--main {
-  border-color: var(--orin-accent-border);
-  background: var(--orin-surface-2);
-  color: var(--orin-accent);
-}
-
-.agent-map-meta {
-  font-size: 11.5px;
   color: var(--orin-text-secondary);
-  font-family: var(--orin-font-mono);
+}
+
+.agent-map-main-card__model,
+.agent-map-main-card__context {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.agent-map-mini-bar {
+  width: 100%;
+  height: 4px;
+  border-radius: var(--orin-r-pill);
+  background: var(--orin-surface-1);
+  overflow: hidden;
+}
+
+.agent-map-mini-bar__fill {
+  height: 100%;
+  border-radius: var(--orin-r-pill);
+  background: var(--orin-accent);
+}
+
+.agent-map-main-card__counts {
+  padding-top: 4px;
+  border-top: var(--orin-border-w) solid var(--orin-border-subtle);
+  font-size: 11px;
+  color: var(--orin-text-muted);
+}
+
+/* Room between the Main card and the branches; the list draws the line across it, at its own middle */
+.agent-map-htree__stem {
+  flex: 0 0 22px;
+}
+
+.agent-map-htree__branches {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .agent-map-controls {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
 }
@@ -362,57 +557,140 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-wrap: wrap;
 }
 
 .agent-map-filter-btn {
-  padding: 4px 9px;
-  border-radius: var(--orin-part-tab-radius, var(--orin-r-7));
-  border: var(--orin-part-tab-border-width, var(--orin-border-w)) var(--orin-part-tab-border-style, solid) var(--orin-part-tab-border-color, var(--orin-border-subtle));
-  background: var(--orin-part-tab-bg, transparent);
-  color: var(--orin-part-tab-color, var(--orin-text-secondary));
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--orin-r-7);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-surface-1);
+  color: var(--orin-text-secondary);
+  font-family: var(--orin-font-sans);
   font-size: 11.5px;
+  font-weight: var(--orin-font-weight-medium);
   cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.agent-map-filter-btn:hover {
+  background: var(--orin-surface-hover);
+  color: var(--orin-text-primary);
 }
 
 .agent-map-filter-btn.is-active {
   --orin-part-tab-bg: initial;
-  --orin-part-tab-bg-hover: initial;
   --orin-part-tab-color: initial;
-  --orin-part-tab-color-hover: initial;
   --orin-part-tab-frame: initial;
   --orin-part-tab-border-color: initial;
-  --orin-part-tab-border-color-hover: initial;
-  --orin-part-tab-shadow: initial;
-  background: var(--orin-surface-selected);
   border-color: var(--orin-accent-border);
+  background: var(--orin-accent-bg);
   color: var(--orin-text-primary);
-  font-weight: var(--orin-font-weight-medium);
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.agent-map-filter-btn.is-highlight {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  border-color: var(--orin-accent-border);
+  background: var(--orin-surface-2);
+  color: var(--orin-accent);
 }
 
 .agent-map-search {
-  flex: 1 1 160px;
-  min-width: 120px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--orin-r-8);
-  border: var(--orin-border-w) solid var(--orin-border);
+  flex: 1 1 130px;
+  min-width: 110px;
+  max-width: 210px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--orin-part-field-radius, var(--orin-r-7));
+  border: var(--orin-part-field-border-width, var(--orin-border-w)) var(--orin-part-field-border-style, solid) var(--orin-part-field-border-color, var(--orin-border));
+  background: var(--orin-part-field-bg, var(--orin-surface-1));
+  color: var(--orin-part-field-color, var(--orin-text-primary));
+  font-family: var(--orin-font-sans);
+  font-size: 11.5px;
+}
+
+.agent-map-search:focus {
+  outline: none;
+  border-color: var(--orin-border-focus);
+}
+
+.agent-map-branches-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 86px;
+  margin-left: 12px;
+  padding: 12px;
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) dashed var(--orin-border);
   background: var(--orin-surface-1);
-  color: var(--orin-text-primary);
-  font-size: 12px;
 }
 
-.agent-map-search::placeholder {
-  color: var(--orin-text-muted);
-}
-
+/* Stacked right-side branch nodes with clean CSS vertical bus + horizontal twigs */
 .agent-map-tree-list {
+  position: relative;
   list-style: none;
   margin: 0;
-  padding: 0 0 0 12px;
-  border-left: 1.5px solid var(--orin-border);
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+}
+
+.agent-map-tree-item {
+  position: relative;
+  padding: 4px 0 4px calc(18px + var(--node-depth, 0) * 18px);
+}
+
+/* Vertical bus connecting branches */
+.agent-map-tree-item::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--orin-border-w);
+  background: var(--orin-border-strong);
+}
+
+.agent-map-tree-item:first-child::before {
+  top: 50%;
+}
+
+.agent-map-tree-item:last-child::before {
+  bottom: 50%;
+}
+
+.agent-map-tree-list.is-single > .agent-map-tree-item::before {
+  display: none;
+}
+
+/* Horizontal twig entering each subagent card */
+.agent-map-tree-item::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: calc(18px + var(--node-depth, 0) * 18px);
+  height: var(--orin-border-w);
+  background: var(--orin-border-strong);
+}
+
+.agent-map-tree-list::before {
+  content: '';
+  position: absolute;
+  left: -22px;
+  top: 50%;
+  width: 22px;
+  height: var(--orin-border-w);
+  background: var(--orin-border-strong);
 }
 
 .agent-map-node-btn {
@@ -420,7 +698,7 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   padding: 9px 11px;
   border-radius: var(--orin-r-9);
   border: var(--orin-border-w) solid var(--orin-border-subtle);
@@ -428,16 +706,28 @@
   color: var(--orin-text-primary);
   text-align: left;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  font-family: var(--orin-font-sans);
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .agent-map-node-btn:hover {
-  border-color: var(--orin-border-strong);
   background: var(--orin-surface-hover);
+  border-color: var(--orin-accent-border);
 }
 
-.agent-map-node-btn.is-running {
+.agent-map-node-btn.is-tone-running {
   border-color: var(--orin-warn-border);
+}
+
+.agent-map-node-btn.is-tone-stalled,
+.agent-map-node-btn.is-tone-slow {
+  border-color: var(--orin-status-warn-border-strong);
+  background: var(--orin-status-warn-bg-soft);
+}
+
+.agent-map-node-btn.is-tone-failed {
+  border-color: var(--orin-danger-border);
+  background: var(--orin-status-danger-bg-soft);
 }
 
 .agent-map-node-btn__body {
@@ -451,8 +741,7 @@
 .agent-map-node-btn__head {
   display: flex;
   align-items: center;
-  gap: 7px;
-  min-width: 0;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -460,54 +749,384 @@
   font-size: 12.5px;
   font-weight: var(--orin-font-weight-semibold);
   color: var(--orin-text-primary);
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-map-node-btn__task {
-  font-size: 12px;
-  color: var(--orin-text-secondary);
+  font-size: 11.5px;
   line-height: 1.4;
+  color: var(--orin-text-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 
-.agent-map-node-btn__tool {
-  font-family: var(--orin-font-mono);
+.agent-map-node-btn__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agent-map-meta {
   font-size: 11px;
-  color: var(--orin-warn);
+  font-family: var(--orin-font-mono);
+  color: var(--orin-text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.agent-map-chevron {
-  color: var(--orin-text-muted);
-  font-size: 14px;
-  line-height: 1;
+.agent-map-node-btn__hint {
+  font-size: 10.5px;
+  color: var(--orin-accent);
+  opacity: 0;
+  transition: opacity 120ms ease;
+  white-space: nowrap;
+}
+
+.agent-map-node-btn:hover .agent-map-node-btn__hint,
+.agent-map-node-btn:focus-visible .agent-map-node-btn__hint {
+  opacity: 1;
+}
+
+.agent-map-node-btn__tool {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 1px 7px;
+  border-radius: var(--orin-r-7);
+  background: var(--orin-warn-bg);
+  color: var(--orin-warn);
+  font-family: var(--orin-font-mono);
+  font-size: 10.5px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Status dots and badges */
+.agent-map-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--orin-r-pill);
   flex-shrink: 0;
-  align-self: center;
+  background: var(--orin-text-muted);
 }
 
-.agent-map-empty {
-  margin: 0;
-  padding: 18px 12px;
-  text-align: center;
-  font-size: 12.5px;
+.agent-map-dot--running {
+  background: var(--orin-warn);
+  animation: agent-map-pulse 1.5s ease-in-out infinite;
+}
+
+.agent-map-dot--slow,
+.agent-map-dot--stalled {
+  background: var(--orin-status-warn-fg);
+}
+
+.agent-map-dot--completed {
+  background: var(--orin-success);
+}
+
+.agent-map-dot--failed {
+  background: var(--orin-danger);
+}
+
+.agent-map-dot--stopped,
+.agent-map-dot--idle {
+  background: var(--orin-text-muted);
+}
+
+.agent-map-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-surface-1);
+  color: var(--orin-text-secondary);
+  font-family: var(--orin-font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.agent-map-badge--main {
+  border-color: var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  color: var(--orin-accent);
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.agent-map-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--orin-r-pill);
+  font-size: 10.5px;
+  font-weight: var(--orin-font-weight-medium);
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.agent-map-status-pill.is-stalled,
+.agent-map-status-pill.is-slow {
+  border: var(--orin-border-w) solid var(--orin-status-warn-border-strong);
+  background: var(--orin-status-warn-bg);
+  color: var(--orin-status-warn-fg);
+}
+
+.agent-map-status-pill.is-failed {
+  border: var(--orin-border-w) solid var(--orin-danger-border);
+  background: var(--orin-danger-bg);
+  color: var(--orin-danger);
+}
+
+.agent-map-status-pill.is-completed {
+  border: var(--orin-border-w) solid var(--orin-success-border);
+  background: var(--orin-success-bg);
+  color: var(--orin-success);
+}
+
+.agent-map-status-pill.is-stopped {
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-surface-1);
   color: var(--orin-text-muted);
-  border-radius: var(--orin-r-9);
-  border: var(--orin-border-w) dashed var(--orin-border);
 }
 
-/* Detail view */
-.agent-map-detail-title {
+/* ==========================================================================
+   SEPARATE Background Tasks & Session Todos section (NO connector from tree)
+   ========================================================================== */
+
+.agent-map-bg-section {
+  padding-top: 12px;
+  border-top: var(--orin-border-w) solid var(--orin-border);
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-map-bg-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.agent-map-bg-section__title {
+  font-size: 11.5px;
+  font-weight: var(--orin-font-weight-semibold);
+  color: var(--orin-text-primary);
+}
+
+.agent-map-bg-section__summary {
+  font-family: var(--orin-font-mono);
+  font-size: 10.5px;
+  color: var(--orin-text-muted);
+}
+
+.agent-map-bg-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.agent-map-bg-block {
+  padding: 9px 10px;
+  border-radius: var(--orin-r-9);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-surface-1);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.agent-map-bg-block__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.agent-map-bg-block__label {
+  font-size: 10.5px;
+  font-weight: var(--orin-font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--orin-text-muted);
+}
+
+.agent-map-bg-block__pct {
+  font-family: var(--orin-font-mono);
+  font-size: 10.5px;
+  color: var(--orin-text-secondary);
+}
+
+.agent-map-bg-empty {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--orin-text-muted);
+}
+
+.agent-map-proc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-map-proc-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: var(--orin-r-8);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-surface-2);
+}
+
+.agent-map-proc-item__row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.agent-map-proc-item__info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-map-proc-item__label {
+  font-size: 11.5px;
+  font-weight: var(--orin-font-weight-medium);
+  color: var(--orin-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-map-proc-item__meta {
+  font-family: var(--orin-font-mono);
+  font-size: 10px;
+  color: var(--orin-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-map-proc-item__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.agent-map-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--orin-r-7);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-surface-1);
+  color: var(--orin-text-secondary);
+  font-family: var(--orin-font-sans);
+  font-size: 10.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.agent-map-mini-btn:hover:not(:disabled) {
+  background: var(--orin-surface-hover);
+  border-color: var(--orin-border);
+  color: var(--orin-text-primary);
+}
+
+.agent-map-mini-btn.is-danger {
+  --orin-part-button-bg: initial;
+  --orin-part-button-color: initial;
+  --orin-part-button-frame: initial;
+  --orin-part-button-border-color: initial;
+  border-color: var(--orin-danger-border);
+  background: var(--orin-danger-bg);
+  color: var(--orin-danger);
+}
+
+.agent-map-mini-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.agent-map-proc-log {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--orin-r-7);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  background: var(--orin-surface-0);
+  color: var(--orin-mono-readable);
+  font-family: var(--orin-font-mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.agent-map-bg-todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.agent-map-bg-todo-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--orin-text-primary);
+}
+
+.agent-map-bg-todo-item[data-todo-status="completed"] .agent-map-bg-todo-item__text {
+  text-decoration: line-through;
+  color: var(--orin-text-muted);
+}
+
+.agent-map-bg-todo-item__text {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+/* Main detail panel & shared blocks */
+.agent-map-detail-title {
+  display: inline-flex;
   align-items: center;
   gap: 7px;
   min-width: 0;
   font-size: 13px;
   font-weight: var(--orin-font-weight-semibold);
-  color: var(--orin-text-primary);
+}
+
+.agent-map-detail-title > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -546,14 +1165,6 @@
   white-space: nowrap;
 }
 
-.agent-map-subtabs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border-bottom: var(--orin-border-w) solid var(--orin-border-subtle);
-  padding-bottom: 6px;
-}
-
 .agent-map-box {
   border-radius: var(--orin-r-9);
   border: var(--orin-border-w) solid var(--orin-border-subtle);
@@ -572,26 +1183,6 @@
   font-size: 11px;
   font-family: var(--orin-font-mono);
   color: var(--orin-text-muted);
-}
-
-.agent-map-box__head > span {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.agent-map-pre {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-family: var(--orin-font-mono);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--orin-text-primary);
-  max-height: 240px;
-  overflow-y: auto;
 }
 
 .agent-map-activity-list {
@@ -632,75 +1223,11 @@
   color: var(--orin-text-muted);
 }
 
-.agent-map-actions-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: var(--orin-border-w) solid var(--orin-border-subtle);
-}
-
-.agent-map-actions-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.agent-map-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: var(--orin-part-button-radius, var(--orin-r-8));
-  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-border));
-  background: var(--orin-part-button-bg, var(--orin-surface-2));
-  color: var(--orin-part-button-color, var(--orin-text-primary));
+.agent-map-empty {
+  margin: 4px 0;
   font-size: 12px;
-  font-weight: var(--orin-font-weight-medium);
-  cursor: pointer;
-}
-
-.agent-map-btn:hover:not(:disabled) {
-  background: var(--orin-part-button-bg-hover, var(--orin-surface-hover));
-  border-color: var(--orin-part-button-border-color-hover, var(--orin-border-strong));
-}
-
-.agent-map-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.agent-map-btn--danger {
-  border-color: var(--orin-danger-border);
-  background: var(--orin-danger-bg);
-  color: var(--orin-danger);
-}
-
-.agent-map-btn--primary {
-  border-color: var(--orin-part-button-primary-border-color, var(--orin-accent-border));
-  background: var(--orin-part-button-primary-bg, var(--orin-accent-bg));
-  color: var(--orin-part-button-primary-color, var(--orin-accent));
-}
-
-.agent-map-msg-form {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.agent-map-msg-input {
-  flex: 1;
-  min-width: 0;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: var(--orin-part-field-radius, var(--orin-r-8));
-  border: var(--orin-part-field-border-width, var(--orin-border-w)) var(--orin-part-field-border-style, solid) var(--orin-part-field-border-color, var(--orin-border));
-  background: var(--orin-part-field-bg, var(--orin-surface-1));
-  color: var(--orin-part-field-color, var(--orin-text-primary));
-  font-size: 12px;
+  color: var(--orin-text-muted);
+  text-align: center;
 }
 
 .agent-map-feedback {
@@ -808,11 +1335,13 @@
   color: var(--orin-text-muted);
 }
 
-.agent-map-task-item[data-todo-status="completed"] .agent-map-task-item__mark {
+.agent-map-task-item[data-todo-status="completed"] .agent-map-task-item__mark,
+.agent-map-bg-todo-item[data-todo-status="completed"] .agent-map-task-item__mark {
   color: var(--orin-success);
 }
 
-.agent-map-task-item[data-todo-status="in_progress"] .agent-map-task-item__mark {
+.agent-map-task-item[data-todo-status="in_progress"] .agent-map-task-item__mark,
+.agent-map-bg-todo-item[data-todo-status="in_progress"] .agent-map-task-item__mark {
   color: var(--orin-warn);
 }
 
@@ -833,4 +1362,35 @@
   font-size: 11.5px;
   color: var(--orin-warn);
   font-family: var(--orin-font-mono);
+}
+
+@media (max-width: 640px) {
+  .agent-map-htree {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .agent-map-htree__root {
+    flex: 1 1 auto;
+  }
+
+  .agent-map-htree__stem {
+    display: none;
+  }
+
+  .agent-map-tree-item {
+    padding-left: 12px;
+  }
+
+  .agent-map-tree-item::after {
+    width: 12px;
+  }
+
+  .agent-map-tree-list::before {
+    display: none;
+  }
+
+  .agent-map-bg-grid {
+    grid-template-columns: 1fr;
+  }
 }

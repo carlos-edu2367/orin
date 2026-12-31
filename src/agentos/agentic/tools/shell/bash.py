@@ -1169,6 +1169,10 @@ class BashTools:
                 continue
             if info.get("notified_exit"):
                 continue
+            # The manifest is shared by every conversation of a project folder: only the owner hears about its job.
+            owner = str(info.get("conversation_id") or "")
+            if owner and owner != str(getattr(self, "conversation_id", None) or owner):
+                continue
             try:
                 row_pid = int(pid_text)
             except ValueError:

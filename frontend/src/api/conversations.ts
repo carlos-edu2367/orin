@@ -527,6 +527,17 @@ export function stopConversationAgent(
   })
 }
 
+export type SubagentDisplayMode = 'background' | 'inline'
+
+export type SubagentHealthStatus =
+  | 'healthy'
+  | 'slow'
+  | 'stalled'
+  | 'failed'
+  | 'completed'
+  | 'stopped'
+  | 'idle'
+
 export type AgentRunItem = {
   agent_id: string
   user_id: string
@@ -554,6 +565,11 @@ export type AgentRunItem = {
   finished_at: string | null
   stalled: boolean
   merge_state: string | null
+  health?: SubagentHealthStatus
+  idle_seconds?: number | null
+  name?: string | null
+  description?: string | null
+  last_watchdog_alert_at?: string | null
 }
 
 export type ListAgentRunsResponse = {
@@ -575,6 +591,16 @@ export function listAgentRuns(
         .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
         .map((item) => {
           const state = typeof item.state === 'string' ? item.state : 'running'
+          const parsedHealth: SubagentHealthStatus | undefined =
+            item.health === 'healthy' ||
+            item.health === 'slow' ||
+            item.health === 'stalled' ||
+            item.health === 'failed' ||
+            item.health === 'completed' ||
+            item.health === 'stopped' ||
+            item.health === 'idle'
+              ? item.health
+              : undefined
           return {
             agent_id: typeof item.agent_id === 'string' ? item.agent_id : '',
             user_id: typeof item.user_id === 'string' ? item.user_id : '',
@@ -602,6 +628,20 @@ export function listAgentRuns(
             finished_at: typeof item.finished_at === 'string' ? item.finished_at : null,
             stalled: item.stalled === true || state === 'stalled',
             merge_state: typeof item.merge_state === 'string' ? item.merge_state : null,
+            ...(parsedHealth !== undefined ? { health: parsedHealth } : {}),
+            idle_seconds:
+              typeof item.idle_seconds === 'number' && Number.isFinite(item.idle_seconds)
+                ? item.idle_seconds
+                : null,
+            name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : null,
+            description:
+              typeof item.description === 'string' && item.description.trim()
+                ? item.description.trim()
+                : null,
+            last_watchdog_alert_at:
+              typeof item.last_watchdog_alert_at === 'string'
+                ? item.last_watchdog_alert_at
+                : null,
           }
         })
         .filter((item) => Boolean(item.agent_id))
@@ -2993,5 +3033,322 @@ export function deleteConversation(client: ApiClient, conversationId: string, in
     expectedStatus: 204,
     intent,
     parse: () => undefined,
+  })
+}
+
+export type ConversationSubagentModeResponse = {
+  conversation_id: string
+  mode: SubagentDisplayMode
+  default_mode: SubagentDisplayMode
+  has_active_wait: boolean
+  running_subagents: number
+  stalled_subagents: number
+  failed_subagents: number
+  watchdog_active: boolean
+  last_watchdog_check_at: string | null
+  released_wait?: boolean
+}
+
+function parseSubagentModeResponse(
+  value: unknown,
+  conversationId: string,
+): ConversationSubagentModeResponse {
+  const data = record(value)
+  const mode: SubagentDisplayMode = data.mode === 'inline' ? 'inline' : 'background'
+  const defaultMode: SubagentDisplayMode = data.default_mode === 'inline' ? 'inline' : 'background'
+  return {
+    conversation_id: typeof data.conversation_id === 'string' ? data.conversation_id : conversationId,
+    mode,
+    default_mode: defaultMode,
+    has_active_wait: data.has_active_wait === true,
+    running_subagents: typeof data.running_subagents === 'number' ? data.running_subagents : 0,
+    stalled_subagents: typeof data.stalled_subagents === 'number' ? data.stalled_subagents : 0,
+    failed_subagents: typeof data.failed_subagents === 'number' ? data.failed_subagents : 0,
+    watchdog_active: data.watchdog_active === true,
+    last_watchdog_check_at:
+      typeof data.last_watchdog_check_at === 'string' ? data.last_watchdog_check_at : null,
+    ...(typeof data.released_wait === 'boolean' ? { released_wait: data.released_wait } : {}),
+  }
+}
+
+export function getConversationSubagentMode(
+  client: ApiClient,
+  conversationId: string,
+): Promise<ConversationSubagentModeResponse> {
+  return client.request({
+    path: `/v1/conversations/${encodeURIComponent(conversationId)}/subagents/mode`,
+    method: 'GET',
+    parse: (value) => parseSubagentModeResponse(value, conversationId),
+  })
+}
+
+export function setConversationSubagentMode(
+  client: ApiClient,
+  conversationId: string,
+  mode: SubagentDisplayMode,
+  options?: { releaseWaiting?: boolean },
+  intent = client.createMutationIntent(),
+): Promise<ConversationSubagentModeResponse> {
+  return client.request({
+    path: `/v1/conversations/${encodeURIComponent(conversationId)}/subagents/mode`,
+    method: 'PUT',
+    body: {
+      mode,
+      ...(options?.releaseWaiting !== undefined ? { release_waiting: options.releaseWaiting } : {}),
+    },
+    intent,
+    parse: (value) => parseSubagentModeResponse(value, conversationId),
+  })
+}
+
+export type SubagentHealthCheckResponse = {
+  conversation_id: string
+  checked: number
+  stalled: string[]
+  dead: string[]
+  alerts_triggered: number
+}
+
+export function checkConversationSubagentHealth(
+  client: ApiClient,
+  conversationId: string,
+  intent = client.createMutationIntent(),
+): Promise<SubagentHealthCheckResponse> {
+  return client.request({
+    path: `/v1/conversations/${encodeURIComponent(conversationId)}/subagents/check-health`,
+    method: 'POST',
+    intent,
+    parse: (value) => {
+      const data = record(value)
+      return {
+        conversation_id:
+          typeof data.conversation_id === 'string' ? data.conversation_id : conversationId,
+        checked: typeof data.checked === 'number' ? data.checked : 0,
+        stalled: Array.isArray(data.stalled)
+          ? data.stalled.filter((item): item is string => typeof item === 'string')
+          : [],
+        dead: Array.isArray(data.dead)
+          ? data.dead.filter((item): item is string => typeof item === 'string')
+          : [],
+        alerts_triggered: typeof data.alerts_triggered === 'number' ? data.alerts_triggered : 0,
+      }
+    },
+  })
+}
+
+export type SubagentTranscriptEntryKind =
+  | 'prompt'
+  | 'thought'
+  | 'text'
+  | 'tool'
+  | 'status'
+  | 'alert'
+  | 'result'
+
+export type SubagentTranscriptEntry = {
+  id: number
+  event_type: string
+  kind: SubagentTranscriptEntryKind
+  created_at: string | null
+  title: string
+  tool_name: string | null
+  status: string | null
+  duration_ms: number | null
+  input_preview: string | null
+  output_preview: string | null
+  output_truncated: boolean
+  error: string | null
+}
+
+export type SubagentTranscriptResponse = {
+  conversation_id: string
+  agent_id: string
+  name: string
+  subagent_type: string | null
+  state: string
+  health: SubagentHealthStatus
+  idle_seconds: number
+  current_tool: string | null
+  last_activity_at: string | null
+  tool_calls: number
+  input_tokens: number
+  output_tokens: number
+  model_id: string | null
+  provider: string | null
+  prompt: string
+  result_text: string
+  output_file: string | null
+  entries: SubagentTranscriptEntry[]
+  has_more: boolean
+  oldest_id: number | null
+  newest_id: number | null
+}
+
+export function getSubagentTranscript(
+  client: ApiClient,
+  conversationId: string,
+  agentId: string,
+  options?: { limit?: number; beforeId?: number; afterId?: number; eventId?: number },
+): Promise<SubagentTranscriptResponse> {
+  const query: Record<string, string | number | undefined> = {}
+  if (options?.limit !== undefined) query.limit = options.limit
+  if (options?.beforeId !== undefined) query.before_id = options.beforeId
+  if (options?.afterId !== undefined) query.after_id = options.afterId
+  if (options?.eventId !== undefined) query.event_id = options.eventId
+
+  return client.request({
+    path: `/v1/conversations/${encodeURIComponent(conversationId)}/agents/${encodeURIComponent(agentId)}/transcript`,
+    method: 'GET',
+    ...(Object.keys(query).length > 0 ? { query } : {}),
+    parse: (value) => {
+      const data = record(value)
+      const rawEntries = Array.isArray(data.entries) ? data.entries : []
+      const entries: SubagentTranscriptEntry[] = rawEntries
+        .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+        .map((item) => {
+          const kindRaw = typeof item.kind === 'string' ? item.kind : 'status'
+          const kind: SubagentTranscriptEntryKind =
+            kindRaw === 'prompt' ||
+            kindRaw === 'thought' ||
+            kindRaw === 'text' ||
+            kindRaw === 'tool' ||
+            kindRaw === 'status' ||
+            kindRaw === 'alert' ||
+            kindRaw === 'result'
+              ? kindRaw
+              : 'status'
+          return {
+            id: typeof item.id === 'number' ? item.id : 0,
+            event_type: typeof item.event_type === 'string' ? item.event_type : '',
+            kind,
+            created_at: typeof item.created_at === 'string' ? item.created_at : null,
+            title: typeof item.title === 'string' ? item.title : '',
+            tool_name: typeof item.tool_name === 'string' ? item.tool_name : null,
+            status: typeof item.status === 'string' ? item.status : null,
+            duration_ms:
+              typeof item.duration_ms === 'number' && Number.isFinite(item.duration_ms)
+                ? item.duration_ms
+                : null,
+            input_preview: typeof item.input_preview === 'string' ? item.input_preview : null,
+            output_preview: typeof item.output_preview === 'string' ? item.output_preview : null,
+            output_truncated: item.output_truncated === true,
+            error: typeof item.error === 'string' ? item.error : null,
+          }
+        })
+      const healthRaw = typeof data.health === 'string' ? data.health : 'idle'
+      const health: SubagentHealthStatus =
+        healthRaw === 'healthy' ||
+        healthRaw === 'slow' ||
+        healthRaw === 'stalled' ||
+        healthRaw === 'failed' ||
+        healthRaw === 'completed' ||
+        healthRaw === 'stopped' ||
+        healthRaw === 'idle'
+          ? healthRaw
+          : 'idle'
+      return {
+        conversation_id:
+          typeof data.conversation_id === 'string' ? data.conversation_id : conversationId,
+        agent_id: typeof data.agent_id === 'string' ? data.agent_id : agentId,
+        name: typeof data.name === 'string' ? data.name : agentId,
+        subagent_type: typeof data.subagent_type === 'string' ? data.subagent_type : null,
+        state: typeof data.state === 'string' ? data.state : 'idle',
+        health,
+        idle_seconds:
+          typeof data.idle_seconds === 'number' && Number.isFinite(data.idle_seconds)
+            ? data.idle_seconds
+            : 0,
+        current_tool: typeof data.current_tool === 'string' ? data.current_tool : null,
+        last_activity_at: typeof data.last_activity_at === 'string' ? data.last_activity_at : null,
+        tool_calls: typeof data.tool_calls === 'number' ? data.tool_calls : 0,
+        input_tokens: typeof data.input_tokens === 'number' ? data.input_tokens : 0,
+        output_tokens: typeof data.output_tokens === 'number' ? data.output_tokens : 0,
+        model_id: typeof data.model_id === 'string' ? data.model_id : null,
+        provider: typeof data.provider === 'string' ? data.provider : null,
+        prompt: typeof data.prompt === 'string' ? data.prompt : '',
+        result_text: typeof data.result_text === 'string' ? data.result_text : '',
+        output_file: typeof data.output_file === 'string' ? data.output_file : null,
+        entries,
+        has_more: data.has_more === true,
+        oldest_id: typeof data.oldest_id === 'number' ? data.oldest_id : null,
+        newest_id: typeof data.newest_id === 'number' ? data.newest_id : null,
+      }
+    },
+  })
+}
+
+export type BackgroundProcessItem = {
+  pid: number
+  command: string
+  label: string
+  status: 'running' | 'exited' | 'stopped'
+  exit_code: number | null
+  started_at: string | null
+  finished_at: string | null
+  log_path: string | null
+  tail: string | null
+}
+
+export type ConversationBackgroundTasksResponse = {
+  conversation_id: string
+  processes: BackgroundProcessItem[]
+}
+
+export function listConversationBackgroundTasks(
+  client: ApiClient,
+  conversationId: string,
+): Promise<ConversationBackgroundTasksResponse> {
+  return client.request({
+    path: `/v1/conversations/${encodeURIComponent(conversationId)}/background-tasks`,
+    method: 'GET',
+    parse: (value) => {
+      const data = record(value)
+      const rawProcs = Array.isArray(data.processes) ? data.processes : []
+      const processes: BackgroundProcessItem[] = rawProcs
+        .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+        .map((item) => {
+          const stRaw = typeof item.status === 'string' ? item.status : 'exited'
+          const status: 'running' | 'exited' | 'stopped' =
+            stRaw === 'running' || stRaw === 'stopped' ? stRaw : 'exited'
+          return {
+            pid: typeof item.pid === 'number' ? item.pid : 0,
+            command: typeof item.command === 'string' ? item.command : '',
+            label: typeof item.label === 'string' ? item.label : '',
+            status,
+            exit_code: typeof item.exit_code === 'number' ? item.exit_code : null,
+            started_at: typeof item.started_at === 'string' ? item.started_at : null,
+            finished_at: typeof item.finished_at === 'string' ? item.finished_at : null,
+            log_path: typeof item.log_path === 'string' ? item.log_path : null,
+            tail: typeof item.tail === 'string' ? item.tail : null,
+          }
+        })
+        .filter((item) => item.pid > 0)
+      return {
+        conversation_id:
+          typeof data.conversation_id === 'string' ? data.conversation_id : conversationId,
+        processes,
+      }
+    },
+  })
+}
+
+export function stopConversationBackgroundTask(
+  client: ApiClient,
+  conversationId: string,
+  pid: number,
+  intent = client.createMutationIntent(),
+): Promise<{ pid: number; stopped: boolean; status: string }> {
+  return client.request({
+    path: `/v1/conversations/${encodeURIComponent(conversationId)}/background-tasks/${encodeURIComponent(String(pid))}/stop`,
+    method: 'POST',
+    intent,
+    parse: (value) => {
+      const data = record(value)
+      return {
+        pid: typeof data.pid === 'number' ? data.pid : pid,
+        stopped: data.stopped === true,
+        status: typeof data.status === 'string' ? data.status : 'stopped',
+      }
+    },
   })
 }

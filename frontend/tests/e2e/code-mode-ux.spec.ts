@@ -242,6 +242,21 @@ test('Orin Code v0.7.6 renders animated ThoughtBlock, subagent model badge, and 
       return
     }
 
+    if (request.method() === 'GET' && pathname === '/v1/conversations/conv-code-ux/subagents/mode') {
+      await fulfillJson(route, {
+        conversation_id: 'conv-code-ux',
+        mode: 'inline',
+        default_mode: 'background',
+        has_active_wait: false,
+        running_subagents: 0,
+        stalled_subagents: 0,
+        failed_subagents: 0,
+        watchdog_active: false,
+        last_watchdog_check_at: null,
+      })
+      return
+    }
+
     if (pathname.endsWith('/events')) {
       await route.fulfill({
         status: 200,
@@ -510,6 +525,21 @@ test('renders streaming ThoughtBlock collapsed by default, expands on click, pla
       })
       return
     }
+    if (request.method() === 'GET' && pathname === '/v1/conversations/conv-thought-subagents/subagents/mode') {
+      await fulfillJson(route, {
+        conversation_id: 'conv-thought-subagents',
+        mode: 'inline',
+        default_mode: 'background',
+        has_active_wait: false,
+        running_subagents: 0,
+        stalled_subagents: 0,
+        failed_subagents: 0,
+        watchdog_active: false,
+        last_watchdog_check_at: null,
+      })
+      return
+    }
+
     if (pathname.endsWith('/events')) {
       await route.fulfill({
         status: 200,

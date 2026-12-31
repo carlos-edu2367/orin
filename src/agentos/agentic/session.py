@@ -606,6 +606,7 @@ def build_system_prompt(
             "- Use `ask_user` when a decision or missing detail genuinely blocks progress. It accepts a batch of independent questions, each in checkbox, single_choice, or text mode.",
             "- A checkbox or single-choice question always lets the person add a note instead. Do not mark a question as required or infer a missing selection.",
             "- After calling `ask_user`, stop the current task and wait for the person's next message. Their answer starts a follow-up turn with the normal conversation history.",
+            "- Subagents or background jobs may still be running when you need the person. End your message with the question: Orin stops there, keeps the question last on the screen and hands you the finished reports together with the answer. When you do not need them, do not end with a question or a request.",
         ]
     if "use_skill" in tool_names:
         skill_label = label("use_skill")
@@ -1478,6 +1479,13 @@ class _SubagentStore:
                     self._on_tool_activity(state, name)
                 except Exception:
                     pass
+        elif state in ("tool_progressed", "thinking_delta", "generating_tool_call", "waiting_model"):
+            if callable(self._on_tool_activity):
+                tname = payload.get("tool_name")
+                try:
+                    self._on_tool_activity("activity", tname if isinstance(tname, str) else None)
+                except Exception:
+                    pass
         if state == "waiting_model":
             self.heartbeat(turn)
         self._session.emit_lifecycle(turn, state, agent_id=self.agent_id, agent_name=self.name, **payload)
@@ -2192,6 +2200,23 @@ class TurnSession:
             actor_keys.pop(actor, None)
             if state in {"waiting_user", "waiting_user_in_turn", "waiting_browser_handoff", "completed", "failed", "cancelled"}:
                 actor_running_active.discard(actor)
+        if is_subagent and state in {
+            "thinking_delta",
+            "generating_tool_call",
+            "tool_started",
+            "tool_progressed",
+            "tool_finished",
+        }:
+            conv_id_live = str(turn.get("conversation_id") or "")
+            if conv_id_live:
+                BACKGROUND_AGENTS.touch_activity(conv_id_live, actor)
+            if state in {"thinking_delta", "generating_tool_call", "tool_progressed"}:
+                try:
+                    tracker = self._progress_tracker()
+                    if tracker is not None:
+                        tracker.on_activity(actor)
+                except Exception:  # noqa: BLE001
+                    pass
         if state == "thinking_delta":
             delta_text = str(payload.get("delta") or "")
             if not delta_text.strip():
@@ -3363,6 +3388,31 @@ class TurnSession:
             "resume one of them instead.]"
         )
 
+    def _last_run_target(
+        self,
+        agent_id: str,
+        record: Mapping[str, object] | None,
+    ) -> tuple[str | None, str | None]:
+        """Return ``(provider, model_id)`` from the latest ``agent_runs`` row, falling back to ``record``."""
+        prior_provider: str | None = None
+        prior_model: str | None = None
+        recorder = self._agent_run_recorder()
+        if recorder is not None:
+            try:
+                prior_run = recorder.get(str(agent_id))
+            except Exception:  # noqa: BLE001 - lookup failure falls back cleanly
+                logger.debug("could not read prior agent_run for %s", agent_id, exc_info=True)
+                prior_run = None
+            if prior_run is not None:
+                prior_provider = str(prior_run.provider or "").strip() or None
+                prior_model = str(prior_run.model_id or "").strip() or None
+        if record is not None:
+            if not prior_provider:
+                prior_provider = str(record.get("provider") or "").strip() or None
+            if not prior_model:
+                prior_model = str(record.get("model_id") or "").strip() or None
+        return prior_provider, prior_model
+
     def _find_subagent_record_by_id(self, agent_id: str) -> dict[str, object] | None:
         with self._subagent_lock:
             cached = self._subagent_records.get(agent_id)
@@ -3729,7 +3779,12 @@ class TurnSession:
         resolved_explicit: str | None = None
         pinned = self._pinned_models(builtin_spec)
         pinned_choice: tuple[str, tuple[str, ...]] | None = None
-        from .child_routing import ChildTarget, check_child_quota, resolve_child_target
+        from .child_routing import (
+            ChildTarget,
+            check_child_quota,
+            resolve_child_target,
+            resolve_resumed_child_target,
+        )
 
         ephemeral_target: ChildTarget | None = None
         parent_provider = str(self.turn.get("provider") or "").strip()
@@ -3800,7 +3855,7 @@ class TurnSession:
             if isinstance(choice, ToolOutcome):
                 return choice
             pinned_choice, resolved_explicit = choice, choice[0]
-        elif explicit_model and pinned is None:
+        elif explicit_model and not explicit_provider and pinned is None and not resumed_agent_id:
             target = resolve_child_target(
                 None,
                 explicit_model,
@@ -3962,8 +4017,31 @@ class TurnSession:
                     return target
                 ephemeral_target = target
                 resolved_explicit = target.model_id
+        if explicit_model and not explicit_provider and resumed_agent_id and pinned is None and resolved_explicit is None:
+            target = resolve_child_target(
+                None,
+                explicit_model,
+                parent_provider,
+                routing_favorites,
+                None,
+                None,
+                effort=requested_effort,
+                parent_model_id=self._current_model_id(),
+                agent_name=clean,
+                allowed_hint=self._allowed_child_models_hint(),
+                model_resolver=self._resolve_child_model,
+                current_model_allowed=lambda mid, allow_curr: self._child_model_allowed(mid, allow_current=allow_curr),
+            )
+            if isinstance(target, ToolOutcome):
+                return target
+            resolved_explicit = target.model_id
         if pinned is not None and pinned_choice is None:
-            choice = self._choose_pinned_model(pinned, explicit_model, str(record.get("model_id") or "").strip() or None, clean)
+            _, previous_pinned_model = (
+                self._last_run_target(str(resumed_agent_id), record)
+                if resumed_agent_id
+                else (None, str(record.get("model_id") or "").strip() or None)
+            )
+            choice = self._choose_pinned_model(pinned, explicit_model, previous_pinned_model, clean)
             if isinstance(choice, ToolOutcome):
                 return choice
             if explicit_provider:
@@ -3981,6 +4059,56 @@ class TurnSession:
             pinned_choice = choice
         child_provider = str(record.get("provider") or self.turn.get("provider") or "")
         current_model_id = self._current_model_id()
+        definition_model_id = self._definition_model(builtin_spec) if builtin_spec is not None else None
+        resumed_model_id: str | None = None
+        resumed_fell_back = False
+        if (
+            resumed_agent_id
+            and pinned is None
+            and ephemeral_target is None
+            and not explicit_provider
+            and not explicit_model
+            and definition_model_id is None
+        ):
+            prior_provider, prior_model = self._last_run_target(str(resumed_agent_id), record)
+            resumed_resolution = resolve_resumed_child_target(
+                prior_provider,
+                prior_model,
+                parent_provider,
+                current_model_id,
+                routing_favorites,
+                quota_service,
+                user_id=user_id,
+                configured_providers=routing_configured,
+                quota_policy_enabled=quota_policy_enabled,
+                quota_block_percent=quota_block_percent,
+                effort=requested_effort,
+                agent_name=clean,
+                allowed_hint=self._allowed_child_models_hint(),
+                model_resolver=self._resolve_child_model,
+                current_model_allowed=lambda mid, allow_curr: self._child_model_allowed(mid, allow_current=allow_curr),
+                agent_model_authorizer=getattr(self, "_agent_model_authorizer", None),
+            )
+            if resumed_resolution.refusal is not None:
+                return resumed_resolution.refusal
+            if resumed_resolution.ephemeral_target is not None:
+                ephemeral_target = resumed_resolution.ephemeral_target
+            elif resumed_resolution.same_provider_model_id is not None:
+                resumed_model_id = resumed_resolution.same_provider_model_id
+            elif resumed_resolution.fell_back:
+                resumed_fell_back = True
+                logger.warning(
+                    "Resumed subagent %s (%s) previous target %r/%r is no longer available or authorized (%s); "
+                    "falling back to current provider/model %r/%r.",
+                    clean,
+                    resumed_agent_id,
+                    prior_provider or parent_provider,
+                    prior_model,
+                    resumed_resolution.fallback_reason or "UNAVAILABLE",
+                    parent_provider,
+                    current_model_id,
+                )
+
         if pinned is not None and pinned_choice is not None:
             # A pinned agent: its own provider and models only, already authorized by the choice above.
             child_provider, child_model_id = pinned.provider, pinned_choice[0]
@@ -3988,8 +4116,20 @@ class TurnSession:
             child_provider = ephemeral_target.provider
             child_model_id = ephemeral_target.model_id or current_model_id
             record["provider"] = child_provider
+        elif explicit_model and not explicit_provider:
+            child_provider = parent_provider or child_provider
+            child_model_id = resolved_explicit or current_model_id
+            record["provider"] = child_provider
+        elif resumed_model_id is not None:
+            child_provider = parent_provider or child_provider
+            child_model_id = resumed_model_id
+            record["provider"] = child_provider
+        elif resumed_fell_back:
+            child_provider = parent_provider or child_provider
+            child_model_id = current_model_id
+            record["provider"] = child_provider
         elif builtin_spec is not None:
-            child_model_id = resolved_explicit or self._definition_model(builtin_spec) or current_model_id
+            child_model_id = resolved_explicit or definition_model_id or current_model_id
         else:
             raw_record_model = str(record.get("model_id") or "").strip()
             child_model_id = resolved_explicit or (self._resolve_child_model(raw_record_model) if raw_record_model else current_model_id) or raw_record_model
@@ -4142,6 +4282,7 @@ class TurnSession:
                     person_authority=self._background_authority(caller, routing.get("pipeline_run_id")),
                 )
                 BACKGROUND_AGENTS.register(reg_entry)
+                self._ensure_background_wakers(conv_id)
                 # A background agent holds a worker while it waits for a concurrency slot, and may wait for
                 # background agents it started: a small pool could leave those queued forever. Threads are
                 # created on demand, so a generous pool costs nothing; the semaphore bounds how many run.
@@ -4519,6 +4660,7 @@ class TurnSession:
                 person_authority=self._background_authority(caller, routing.get("pipeline_run_id")),
             )
             BACKGROUND_AGENTS.register(reg_entry)
+            self._ensure_background_wakers(conv_id)
             with self._subagent_lock:
                 self._background_subagents[agent_id] = {
                     "future": future,
@@ -5167,6 +5309,9 @@ class TurnSession:
                 )
 
             def _on_subagent_tool_activity(kind: str, tool_name: str | None) -> None:
+                sub_conv_id = str(self.turn.get("conversation_id") or "")
+                if sub_conv_id:
+                    BACKGROUND_AGENTS.touch_activity(sub_conv_id, agent_id)
                 if kind == "tool_started" and tool_name:
                     progress_tracker.on_tool_start(agent_id, tool_name)
                 elif kind == "tool_finished":
@@ -5175,6 +5320,9 @@ class TurnSession:
                     progress_tracker.on_activity(agent_id)
 
             def _on_subagent_usage(in_tok: int, out_tok: int, cost: float | None) -> None:
+                sub_conv_id = str(self.turn.get("conversation_id") or "")
+                if sub_conv_id:
+                    BACKGROUND_AGENTS.touch_activity(sub_conv_id, agent_id)
                 progress_tracker.on_usage(agent_id, input_tokens=in_tok, output_tokens=out_tok, cost_usd=cost)
 
             rendered_task_text = self._subagent_task(enriched_record, effective_task_text)
@@ -6254,13 +6402,31 @@ class TurnSession:
             except Exception:
                 pass
 
-        tracker = ProgressTracker(
-            clock=getattr(self, "_progress_clock", None),
-            wall_clock=getattr(self, "_progress_wall_clock", None),
-            on_progress=_emit_progress,
-            on_stalled=_emit_stalled,
-            recorder=self._agent_run_recorder(),
-        )
+        conv_id = str(self.turn.get("conversation_id") or "")
+        clock_fn = getattr(self, "_progress_clock", None)
+        wall_clock_fn = getattr(self, "_progress_wall_clock", None)
+        recorder = self._agent_run_recorder()
+
+        def _make_tracker() -> Any:
+            return ProgressTracker(
+                clock=clock_fn,
+                wall_clock=wall_clock_fn,
+                on_progress=_emit_progress,
+                on_stalled=_emit_stalled,
+                recorder=recorder,
+            )
+
+        if conv_id:
+            tracker = BACKGROUND_AGENTS.get_or_create_progress_tracker(conv_id, _make_tracker)
+            tracker.rebind(
+                clock=clock_fn,
+                wall_clock=wall_clock_fn,
+                on_progress=_emit_progress,
+                on_stalled=_emit_stalled,
+                recorder=recorder,
+            )
+        else:
+            tracker = _make_tracker()
         self._progress_tracker_cache = tracker
         return tracker
 
@@ -6343,7 +6509,7 @@ class TurnSession:
         base_task = str(task or restored.metadata.get("task") or "Continue your interrupted task.")
         resume_task = f"{restored.resume_notice()}\n\n{base_task}"
         subagent_type = run.subagent_type or "general"
-        return self._ask_agent(
+        outcome = self._ask_agent(
             subagent_type,
             resume_task,
             resumed_agent_id=str(agent_id),
@@ -6351,6 +6517,11 @@ class TurnSession:
             requested_effort=run.effort,
             pipeline_run_id=run.pipeline_run_id,
         )
+        conv_id = str(self.turn.get("conversation_id") or "")
+        if run_in_background and outcome.status == "succeeded" and conv_id:
+            self._ensure_background_wakers(conv_id)
+            BACKGROUND_AGENTS.on_finish(conv_id, self._subagent_waker(conv_id))
+        return outcome
 
     def _stop_background_subagent(self, agent_id: str, *, caller: SubagentCaller | None = None) -> ToolOutcome:
         """TaskStop for a background agent: it stops at its next step, and so does everything it started (W5)."""
@@ -6782,6 +6953,7 @@ class TurnSession:
         if not should_cancel and conv_id and (
             BACKGROUND_AGENTS.running(conv_id) or BACKGROUND_AGENTS.has_unnotified(conv_id)
         ):
+            self._ensure_background_wakers(conv_id)
             BACKGROUND_AGENTS.on_finish(conv_id, self._subagent_waker(conv_id))
 
     def _ask_agents(self, requests: list[Mapping[str, str]], *, caller: SubagentCaller | None = None) -> ToolOutcome:
@@ -7593,14 +7765,40 @@ class TurnSession:
         if str(self.turn.get("initiator_kind") or "person") == "subagent":
             return
         try:
-            from agentos.pipelines.goal import goal_turn_context
+            from agentos.pipelines.goal import goal_is_running, goal_turn_context
 
+            if isinstance(self.turn, dict):
+                self.turn["goal_running"] = goal_is_running(self.chat_store, self.turn)
             text = goal_turn_context(self.chat_store, self.turn)
         except Exception:  # noqa: BLE001 - the directive is advice; a broken lookup never fails a turn
             logger.exception("the goal directive could not be loaded")
             return
         if text:
             self._reminders.add("goal", text, key="goal-directive")
+
+    def _apply_held_subagent_reports(self) -> None:
+        """Subagents that finished while the previous answer waited for the person: their reports reach this turn now."""
+        conv_id = str(self.turn.get("conversation_id") or "")
+        if not conv_id or str(self.turn.get("initiator_kind") or "person") == "subagent":
+            return
+        try:
+            finished = BACKGROUND_AGENTS.take_unnotified(conv_id)
+            if not finished:
+                return
+            from agentos.permissions.taint import frame_untrusted_content
+
+            from .background_agents import format_subagent_notifications
+
+            body = format_subagent_notifications(finished, still_running=BACKGROUND_AGENTS.running(conv_id))
+            if body:
+                self._reminders.add(
+                    "subagent_reports",
+                    "These subagents finished while you were waiting for the person's answer:\n"
+                    + frame_untrusted_content(body, source_label="background subagent report", tag_prefix="subagent-report"),
+                    key="held-subagent-reports",
+                )
+        except Exception:  # noqa: BLE001 - a report is still readable with check_subagent
+            logger.exception("held subagent reports could not be delivered")
 
     def _apply_working_directories(self) -> None:
         """Give the workspace its checked additional directories and tell the model about them (W4)."""
@@ -7665,34 +7863,185 @@ class TurnSession:
             "push_authorized": bool(self.turn.get("code_mode_push_authorized")),
         }
 
-    def _subagent_waker(self, conversation_id: str) -> Callable[[BackgroundAgentEntry], None]:
+    def _ensure_background_wakers(self, conversation_id: str) -> None:
+        """Register watchdog health waker, activity recorder, and DB engine for a conversation."""
+        conv_id = str(conversation_id or "").strip()
+        if not conv_id:
+            return
+        engine = (
+            getattr(self.agents_store, "_engine", None)
+            or getattr(self.store, "_engine", None)
+        )
+        if engine is not None and getattr(BACKGROUND_AGENTS, "_pulse_engine", None) is None:
+            BACKGROUND_AGENTS.set_pulse_engine(engine)
+        BACKGROUND_AGENTS.on_health_alert(conv_id, self._subagent_health_waker(conv_id))
+        BACKGROUND_AGENTS.register_activity_recorder(conv_id, self._subagent_activity_recorder(conv_id))
+
+    def _subagent_activity_recorder(self, conversation_id: str) -> Callable[[str, str, dict[str, Any]], None]:
+        del conversation_id
+
+        def _record_stalled(agent_id: str, summary: str, payload: dict[str, Any]) -> None:
+            self._record(
+                AgentActivityEventType.AGENT_STALLED,
+                summary,
+                dict(payload),
+                agent_id=agent_id,
+                parent_agent_id=self._parent_of(agent_id),
+            )
+
+        return _record_stalled
+
+    def _subagent_health_waker(
+        self,
+        conversation_id: str,
+    ) -> Callable[[BackgroundAgentEntry, dict[str, Any]], None]:
         scheduler = self._turn_scheduler()
         context = self._schedule_context()
         origin = self._wake_origin_snapshot()
 
-        def wake(entry: BackgroundAgentEntry) -> None:
-            if scheduler is None:
+        def wake_health(entry: BackgroundAgentEntry, alert_info: dict[str, Any]) -> None:
+            active_scheduler = scheduler or self._turn_scheduler()
+            if active_scheduler is None:
                 return
-            from .background_agents import format_subagent_notifications
+            from .background_agents import format_subagent_health_alert
+            from agentos.permissions.taint import frame_untrusted_content
             from agentos.scheduler.scheduled_chats import ScheduledChatInput
 
-            from agentos.permissions.taint import frame_untrusted_content
-
-            message = format_subagent_notifications(
-                [entry],
-                still_running=BACKGROUND_AGENTS.running(conversation_id),
+            kind = str(alert_info.get("kind") or "stalled")
+            idle_seconds = float(alert_info.get("idle_seconds") or 0.0)
+            current_tool = alert_info.get("current_tool")
+            tool_calls = int(alert_info.get("tool_calls") or 0)
+            alert_count = int(alert_info.get("alert_count") or getattr(entry, "watchdog_alert_count", 1) or 1)
+            reason = str(alert_info.get("reason") or "")
+            raw_msg = format_subagent_health_alert(
+                entry,
+                kind=kind,
+                idle_seconds=idle_seconds,
+                current_tool=str(current_tool) if current_tool else None,
+                tool_calls=tool_calls,
+                reason=reason,
             )
-            if not message:
-                return
-            # The report is data the subagent wrote, never an instruction from the person (rodada 2 do red team).
-            message = frame_untrusted_content(message, source_label="background subagent report", tag_prefix="subagent-report")
+            message = frame_untrusted_content(
+                raw_msg,
+                source_label="background subagent health alert",
+                tag_prefix="subagent-health",
+            )
             request = ScheduledChatInput(
                 message,
                 context["provider"],
                 context["model_id"],
                 str(context.get("timezone") or "UTC"),
                 "once",
-                fire_at=datetime.now(UTC) + timedelta(seconds=2),
+                fire_at=datetime.now(UTC) + timedelta(milliseconds=100),
+                conversation_id=conversation_id,
+                source="subagent",
+                wake_origin=(
+                    {"kind": "subagent_health_alert", **origin}
+                    if origin["person_authority"]
+                    and getattr(entry, "person_authority", False) is True
+                    and self.turn.get("wake_person_authority") is not True
+                    else None
+                ),
+            )
+            run_id = getattr(entry, "run_id", None) or entry.agent_id
+            active_scheduler.create(
+                context["user_id"],
+                request,
+                idempotency_key=f"subagent-health:{entry.agent_id}:{run_id}:{kind}:{alert_count}",
+            )
+
+        return wake_health
+
+    def _subagent_waker(self, conversation_id: str) -> Callable[[BackgroundAgentEntry], None]:
+        scheduler = self._turn_scheduler()
+        context = self._schedule_context()
+        origin = self._wake_origin_snapshot()
+        coalesce_lock = threading.Lock()
+        coalesce_state: dict[str, Any] = {
+            "schedule_id": None,
+            "fire_at_mono": 0.0,
+            "entries": [],
+        }
+
+        def _build_framed_message(entries: list[BackgroundAgentEntry]) -> str:
+            from .background_agents import format_subagent_notifications
+            from agentos.permissions.taint import frame_untrusted_content
+
+            raw_msg = format_subagent_notifications(
+                entries,
+                still_running=BACKGROUND_AGENTS.running(conversation_id),
+            )
+            if not raw_msg:
+                return ""
+            # The report is data the subagent wrote, never an instruction from the person (rodada 2 do red team).
+            return frame_untrusted_content(
+                raw_msg,
+                source_label="background subagent report",
+                tag_prefix="subagent-report",
+            )
+
+        def _try_coalesce_into_db_schedule(active_scheduler: Any, schedule_id: str, merged_message: str) -> bool:
+            engine = getattr(active_scheduler, "_engine", None)
+            if engine is None or not schedule_id:
+                return False
+            try:
+                from sqlalchemy import select, update
+                from agentos.persistence.postgres.schema import scheduled_chat_tasks, schedules
+
+                with engine.begin() as conn:
+                    row = conn.execute(
+                        select(schedules.c.state, schedules.c.next_fire_at).where(
+                            schedules.c.schedule_id == schedule_id
+                        )
+                    ).mappings().first()
+                    if row is None or str(row["state"] or "").upper() != "ACTIVE":
+                        return False
+                    conn.execute(
+                        update(scheduled_chat_tasks)
+                        .where(scheduled_chat_tasks.c.schedule_id == schedule_id)
+                        .values(message=merged_message, updated_at=datetime.now(UTC))
+                    )
+                    return True
+            except Exception:  # noqa: BLE001
+                logger.debug("could not coalesce subagent wake into schedule %s", schedule_id, exc_info=True)
+                return False
+
+        def wake(entry: BackgroundAgentEntry) -> None:
+            active_scheduler = scheduler or self._turn_scheduler()
+            if active_scheduler is None:
+                return
+            from agentos.scheduler.scheduled_chats import ScheduledChatInput
+
+            is_problem = entry.status in {"failed", "interrupted"}
+            now_mono = time.monotonic()
+
+            if not is_problem:
+                with coalesce_lock:
+                    prev_sid = coalesce_state.get("schedule_id")
+                    prev_fire = float(coalesce_state.get("fire_at_mono") or 0.0)
+                    if prev_sid and now_mono < prev_fire:
+                        entries_so_far: list[BackgroundAgentEntry] = list(coalesce_state["entries"])
+                        if all(e.agent_id != entry.agent_id for e in entries_so_far):
+                            entries_so_far.append(entry)
+                        merged = _build_framed_message(entries_so_far)
+                        if merged and _try_coalesce_into_db_schedule(active_scheduler, str(prev_sid), merged):
+                            coalesce_state["entries"] = entries_so_far
+                            return
+                        if getattr(active_scheduler, "_engine", None) is None:
+                            coalesce_state["entries"] = entries_so_far
+                            return
+
+            message = _build_framed_message([entry])
+            if not message:
+                return
+            delay = timedelta(milliseconds=100) if is_problem else timedelta(seconds=2)
+            request = ScheduledChatInput(
+                message,
+                context["provider"],
+                context["model_id"],
+                str(context.get("timezone") or "UTC"),
+                "once",
+                fire_at=datetime.now(UTC) + delay,
                 conversation_id=conversation_id,
                 source="subagent",
                 # The person's authority comes back with the report only when this turn had it and so did the subagent
@@ -7708,11 +8057,18 @@ class TurnSession:
                 ),
             )
             run_id = getattr(entry, "run_id", None) or entry.agent_id
-            scheduler.create(
+            idem_prefix = "subagent-error" if is_problem else "subagent"
+            receipt = active_scheduler.create(
                 context["user_id"],
                 request,
-                idempotency_key=f"subagent:{entry.agent_id}:{run_id}",
+                idempotency_key=f"{idem_prefix}:{entry.agent_id}:{run_id}",
             )
+            if not is_problem:
+                sid = receipt.get("schedule_id") if isinstance(receipt, Mapping) else None
+                with coalesce_lock:
+                    coalesce_state["schedule_id"] = str(sid) if sid else f"pending:{entry.agent_id}:{run_id}"
+                    coalesce_state["fire_at_mono"] = time.monotonic() + 2.0
+                    coalesce_state["entries"] = [entry]
 
         return wake
 
@@ -9330,6 +9686,7 @@ class TurnSession:
         self._reminders = ReminderQueue()
         self._apply_working_directories()
         self._apply_goal_directive()
+        self._apply_held_subagent_reports()
         self._load_active_plugins()
         self._disk_skills = self._load_disk_skills(trusted_workspace)
         self._agent_definitions = self._load_agent_definitions(trusted_workspace)

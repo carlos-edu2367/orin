@@ -3,8 +3,8 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer,
 import { Link, MemoryRouter, useInRouterContext, useLocation, useNavigate } from 'react-router-dom'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import {
-  cancelConversation, deferConversationQueuedInput, isPulseOrFriendMode, listConversations, moveConversationToProject, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, updateConversationPermissionMode,
-  type Conversation, type ConversationMessage, type ConversationMode, type MessageAttachment,
+  cancelConversation, deferConversationQueuedInput, getConversationSubagentMode, isPulseOrFriendMode, listConversations, moveConversationToProject, sendConversationAgentMessage, sendConversationMessage, setConversationSubagentMode, startConversationPreview, stopConversationAgent, updateConversationPermissionMode,
+  type Conversation, type ConversationMessage, type ConversationMode, type MessageAttachment, type SubagentDisplayMode,
   } from '../../api/conversations'
 import type { PulseInstance } from '../../api/pulses'
 import { ApiError } from '../../api/errors'
@@ -65,6 +65,7 @@ import { PreferencesModal } from '../settings/PreferencesModal'
 import { ActivityStream } from './ActivityStream'
 import { AgentPulse, modeFromEvents, pulseDetailFromEvents } from './AgentPulse'
 import { ChatLiveStatusBar } from './ChatLiveStatusBar'
+import { isMainAgentId, useRunningSubagents, useSubagentHealth } from './liveSubagentsStore'
 import {
   attachUserScrollIntentListeners,
   clearUserScrollUpIntent,
@@ -158,6 +159,10 @@ import {
   updateSessionState,
   useSessionStore,
 } from '../sessions/sessionStore'
+import {
+  beginConversationLoadPriority,
+  reportConversationBackgroundActivity,
+} from '../sessions/sessionBackgroundActivity'
 
 const TOOL_CAPABILITY_NAMES = new Set(['tools', 'tool_use', 'function_calling'])
 const MAX_MESSAGE_CHARACTERS = 16000
@@ -226,6 +231,36 @@ export type ConversationPaneProps = {
   placeholder?: string
   conversationPathOverride?: string
   pulseIdOverride?: string | null
+}
+
+const SUBAGENT_MODE_STORAGE_PREFIX = 'orin.subagentDisplayMode.'
+
+function readCachedSubagentDisplayMode(conversationId: string): SubagentDisplayMode {
+  if (!conversationId || typeof window === 'undefined') return 'background'
+  try {
+    const stored = window.localStorage.getItem(`${SUBAGENT_MODE_STORAGE_PREFIX}${conversationId}`)
+    return stored === 'inline' ? 'inline' : 'background'
+  } catch {
+    return 'background'
+  }
+}
+
+function writeCachedSubagentDisplayMode(conversationId: string, mode: SubagentDisplayMode): void {
+  if (!conversationId || typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(`${SUBAGENT_MODE_STORAGE_PREFIX}${conversationId}`, mode)
+  } catch {
+    // Ignore storage quota or SecurityError in restricted environments.
+  }
+}
+
+function isMainConversationEvent(ev: ConversationActivityEvent): boolean {
+  if (ev.parentAgentId) return false
+  if (typeof ev.payload?.parent_agent_id === 'string' && ev.payload.parent_agent_id.trim()) {
+    return false
+  }
+  if (ev.type === 'agent.progress' || ev.type === 'agent.stalled') return false
+  return isMainAgentId(ev.agentId)
 }
 
 export function ConversationPane(props: ConversationPaneProps) {
@@ -329,6 +364,50 @@ function ConversationPaneInner({
   const [commandNotice, setCommandNotice] = useState<string | null>(null)
   const [modelPickerSignal, setModelPickerSignal] = useState(0)
   const [agentMapOpenSignal, setAgentMapOpenSignal] = useState(0)
+  const [inspectTarget, setInspectTarget] = useState<{
+    conversationId: string
+    agentId: string | null
+  }>({ conversationId, agentId: null })
+  const [subagentDisplayModeState, setSubagentDisplayModeState] = useState<{
+    conversationId: string
+    mode: SubagentDisplayMode
+  }>(() => ({
+    conversationId,
+    mode: readCachedSubagentDisplayMode(conversationId),
+  }))
+  const [subagentModeLoading, setSubagentModeLoading] = useState(false)
+  const [subagentModeStatus, setSubagentModeStatus] = useState<{
+    conversationId: string
+    loaded: boolean
+    hasActiveWait: boolean
+    runningSubagents: number
+    stalledSubagents: number
+    failedSubagents: number
+  }>(() => ({
+    conversationId,
+    loaded: false,
+    hasActiveWait: false,
+    runningSubagents: 0,
+    stalledSubagents: 0,
+    failedSubagents: 0,
+  }))
+  const inspectAgentId =
+    inspectTarget.conversationId === conversationId ? inspectTarget.agentId : null
+  const subagentDisplayMode: SubagentDisplayMode =
+    subagentDisplayModeState.conversationId === conversationId
+      ? subagentDisplayModeState.mode
+      : readCachedSubagentDisplayMode(conversationId)
+  const activeSubagentModeStatus =
+    subagentModeStatus.conversationId === conversationId
+      ? subagentModeStatus
+      : {
+          conversationId,
+          loaded: false,
+          hasActiveWait: false,
+          runningSubagents: 0,
+          stalledSubagents: 0,
+          failedSubagents: 0,
+        }
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const btw = useBtwSession(client, conversationId)
   // W7 Batch D: the message queue, and the rewind picker with the file history it shows.
@@ -499,6 +578,11 @@ function ConversationPaneInner({
     shownNoticesRef,
     codeNoticePrefsRef,
   })
+
+  useEffect(() => {
+    if (!loading) return
+    return beginConversationLoadPriority()
+  }, [loading])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -971,6 +1055,160 @@ function ConversationPaneInner({
       return true
     })
   }, [activeTurn, activity.events])
+
+  const mainActiveTurnEvents = useMemo(
+    () => activeTurnEvents.filter(isMainConversationEvent),
+    [activeTurnEvents],
+  )
+  const storeRunningSubagents = useRunningSubagents(conversationId, Boolean(conversationId))
+  const storeSubagentHealth = useSubagentHealth(conversationId, Boolean(conversationId))
+
+  const subagentSyncSignal = useMemo(() => {
+    let stalledCount = 0
+    let waitCount = 0
+    for (const ev of activeTurnEvents) {
+      if (ev.type === 'agent.stalled' || ev.payload?.stalled === true) stalledCount += 1
+      if (
+        ev.waitingSubagents === true ||
+        ev.payload?.waiting_subagents === true ||
+        ev.payload?.state === 'waiting_subagents'
+      ) {
+        waitCount += 1
+      }
+    }
+    return `${storeRunningSubagents.size}:${stalledCount}:${waitCount}`
+  }, [activeTurnEvents, storeRunningSubagents.size])
+
+  useEffect(() => {
+    if (!conversationId) return
+    let cancelled = false
+    void getConversationSubagentMode(client, conversationId)
+      .then((res) => {
+        if (cancelled) return
+        writeCachedSubagentDisplayMode(conversationId, res.mode)
+        setSubagentDisplayModeState({ conversationId, mode: res.mode })
+        setSubagentModeStatus({
+          conversationId,
+          loaded: true,
+          hasActiveWait: res.has_active_wait,
+          runningSubagents: res.running_subagents,
+          stalledSubagents: res.stalled_subagents,
+          failedSubagents: res.failed_subagents,
+        })
+      })
+      .catch(() => {
+        // Keep cached/default 'background' mode if backend endpoint is unavailable.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [client, conversationId, subagentSyncSignal])
+
+  const handleSetSubagentDisplayMode = useCallback(
+    async (nextMode: SubagentDisplayMode, options?: { releaseWaiting?: boolean }) => {
+      if (!conversationId) return
+      const prevMode = subagentDisplayMode
+      const releaseWaiting = options?.releaseWaiting ?? nextMode === 'background'
+      writeCachedSubagentDisplayMode(conversationId, nextMode)
+      setSubagentDisplayModeState({ conversationId, mode: nextMode })
+      if (releaseWaiting) {
+        setSubagentModeStatus((prev) =>
+          prev.conversationId === conversationId ? { ...prev, hasActiveWait: false } : prev,
+        )
+      }
+      setSubagentModeLoading(true)
+      try {
+        const res = await setConversationSubagentMode(client, conversationId, nextMode, {
+          releaseWaiting,
+        })
+        writeCachedSubagentDisplayMode(conversationId, res.mode)
+        setSubagentDisplayModeState({ conversationId, mode: res.mode })
+        setSubagentModeStatus({
+          conversationId,
+          loaded: true,
+          hasActiveWait: res.has_active_wait,
+          runningSubagents: res.running_subagents,
+          stalledSubagents: res.stalled_subagents,
+          failedSubagents: res.failed_subagents,
+        })
+      } catch {
+        writeCachedSubagentDisplayMode(conversationId, prevMode)
+        setSubagentDisplayModeState({ conversationId, mode: prevMode })
+      } finally {
+        setSubagentModeLoading(false)
+      }
+    },
+    [client, conversationId, subagentDisplayMode],
+  )
+
+  const handleToggleSubagentDisplayMode = useCallback(() => {
+    const nextMode: SubagentDisplayMode = subagentDisplayMode === 'background' ? 'inline' : 'background'
+    void handleSetSubagentDisplayMode(nextMode, { releaseWaiting: nextMode === 'background' })
+  }, [handleSetSubagentDisplayMode, subagentDisplayMode])
+
+  const handleReleaseToBackground = useCallback(() => {
+    void handleSetSubagentDisplayMode('background', { releaseWaiting: true })
+  }, [handleSetSubagentDisplayMode])
+
+  const handleInspectSubagent = useCallback(
+    (agentId: string) => {
+      setInspectTarget({ conversationId, agentId })
+    },
+    [conversationId],
+  )
+
+  const handleExternalOpenHandled = useCallback(() => {
+    setInspectTarget((prev) =>
+      prev.conversationId === conversationId ? { conversationId, agentId: null } : prev,
+    )
+  }, [conversationId])
+
+  const effectiveRunningSubagents =
+    storeRunningSubagents.size > 0
+      ? storeRunningSubagents.size
+      : activeSubagentModeStatus.runningSubagents
+  const effectiveStalledSubagents = Math.max(
+    storeSubagentHealth.stalledIds.size,
+    activeSubagentModeStatus.stalledSubagents,
+  )
+  const effectiveFailedSubagents = Math.max(
+    storeSubagentHealth.failedIds.size,
+    activeSubagentModeStatus.failedSubagents,
+  )
+
+  const hasLoadedSubagentStatus = activeSubagentModeStatus.loaded
+  useEffect(() => {
+    if (!conversationId) return
+    if (!hasLoadedSubagentStatus && storeRunningSubagents.size === 0 && storeSubagentHealth.stalledIds.size === 0) {
+      return
+    }
+    let reportedRunningSubagents = activeSubagentModeStatus.runningSubagents
+    let reportedStalledSubagents = Math.max(
+      storeSubagentHealth.stalledIds.size,
+      activeSubagentModeStatus.stalledSubagents,
+    )
+    if (storeRunningSubagents.size > 0) {
+      let runningOnly = 0
+      for (const agentId of storeRunningSubagents) {
+        if (!storeSubagentHealth.stalledIds.has(agentId)) {
+          runningOnly += 1
+        }
+      }
+      reportedRunningSubagents = runningOnly
+      reportedStalledSubagents = storeSubagentHealth.stalledIds.size
+    }
+    reportConversationBackgroundActivity(conversationId, {
+      runningSubagents: reportedRunningSubagents,
+      stalledSubagents: reportedStalledSubagents,
+    })
+  }, [
+    conversationId,
+    hasLoadedSubagentStatus,
+    storeRunningSubagents,
+    storeSubagentHealth.stalledIds,
+    activeSubagentModeStatus.runningSubagents,
+    activeSubagentModeStatus.stalledSubagents,
+  ])
 
   // Turns a root (non-subagent) terminal event already ended; `anyTurn` when such an event names no turn. A plan or
   // permission event the turn moved past (exit_plan_mode then ask_user in the same native turn) does not end it.
@@ -1461,7 +1699,14 @@ function ConversationPaneInner({
     && RUNNING_STATES.has(activeTurn.state)
     && !isActivityTerminal
 
-  const mode = useMemo(() => modeFromEvents(activity.events, conversation?.state ?? 'queued'), [activity.events, conversation?.state])
+  const mainStatusMode = useMemo(
+    () => modeFromEvents(mainActiveTurnEvents, conversation?.state ?? 'queued'),
+    [conversation?.state, mainActiveTurnEvents],
+  )
+  const mainStatusDetail = useMemo(
+    () => pulseDetailFromEvents(mainActiveTurnEvents, activeTurn?.started_at),
+    [activeTurn?.started_at, mainActiveTurnEvents],
+  )
 
   // Track identities rather than render passes. Snapshot reconciliation can
   // repeat the same items after an SSE event, but it must not inflate the
@@ -3108,6 +3353,8 @@ function ConversationPaneInner({
                       pulseId={resolvedPulseId}
                       onProactiveActionResolved={isPulseConversation ? handleProactiveActionResolved : undefined}
                       hideWorkDuration={isPulseStandardMode}
+                      subagentDisplayMode={subagentDisplayMode}
+                      onInspectSubagent={handleInspectSubagent}
                       pulseAvatar={pulseRowAvatar}
                     />
                   </Fragment>
@@ -3154,6 +3401,7 @@ function ConversationPaneInner({
                     onRetryMcpTool={handleRetryMcpTool}
                     onOpenBrowserTab={handleOpenBrowserTab}
                     browserHumanHandoffEnabled={browserHumanHandoffEnabled}
+                    subagentDisplayMode={subagentDisplayMode}
                   />
                 )
                 : (
@@ -3293,9 +3541,9 @@ function ConversationPaneInner({
                   transition={{ duration: 0.2 }}
                 >
                   <AgentPulse
-                    mode={mode}
-                    state={activity.events.at(-1)?.state ?? 'working'}
-                    detail={pulseDetailFromEvents(activeTurnEvents, activeTurn?.started_at)}
+                    mode={mainStatusMode}
+                    state={mainActiveTurnEvents.at(-1)?.state ?? 'working'}
+                    detail={mainStatusDetail}
                     activeTurnId={activeTurn?.turn_id ?? null}
                   />
                 </motion.div>
@@ -3487,10 +3735,16 @@ function ConversationPaneInner({
             stopping={stopping}
             waitingUser={openQuestionTurnIds.size > 0 || liveTurnAwaitingAnswer}
             pendingApprovalCount={pendingToolPermissions.length}
-            mode={mode}
+            mode={mainStatusMode}
             events={activity.events}
             connection={activity.connection}
-            detail={pulseDetailFromEvents(activeTurnEvents, activeTurn?.started_at)}
+            detail={mainStatusDetail}
+            subagentDisplayMode={subagentDisplayMode}
+            stalledSubagentCount={effectiveStalledSubagents}
+            failedSubagentCount={effectiveFailedSubagents}
+            hasActiveBackgroundWait={activeSubagentModeStatus.hasActiveWait}
+            onReleaseToBackground={handleReleaseToBackground}
+            releasingToBackground={subagentModeLoading}
             onOpenAgentMap={() => setAgentMapOpenSignal((value) => value + 1)}
           />
         )}
@@ -3576,6 +3830,21 @@ function ConversationPaneInner({
                   todos: todosHidden ? [] : activity.todos,
                   liveEvents: activity.events,
                   openSignal: agentMapOpenSignal,
+                  externalOpenAgentId: inspectAgentId,
+                  onExternalOpenHandled: handleExternalOpenHandled,
+                  subagentDisplayMode,
+                  onToggleSubagentDisplayMode: handleToggleSubagentDisplayMode,
+                }
+          }
+          subagentModeControl={
+            isPulseStandardMode || !conversationId
+              ? undefined
+              : {
+                  mode: subagentDisplayMode,
+                  loading: subagentModeLoading,
+                  runningSubagents: effectiveRunningSubagents,
+                  stalledSubagents: effectiveStalledSubagents,
+                  onToggle: handleToggleSubagentDisplayMode,
                 }
           }
           cliAccountControl={

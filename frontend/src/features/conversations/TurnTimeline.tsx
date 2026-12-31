@@ -19,7 +19,7 @@ import { MergeConflictCard, type MergeResolveDetails } from './MergeConflictCard
 import { PlanApprovalCard, extractPlanApprovalDetails } from './PlanApprovalCard'
 import type { ApiClient } from '../../api/client'
 import type { CodePermissionMode } from '../../api/codeMode'
-import { rewindTurn, type ConversationMode } from '../../api/conversations'
+import { rewindTurn, type ConversationMode, type SubagentDisplayMode } from '../../api/conversations'
 import type { ProviderModel, ProviderName } from '../../api/providers'
 import { WorkspaceFileCard, type WorkspaceFilePreviewHandler } from './WorkspaceFileCard'
 import {
@@ -38,7 +38,7 @@ import { AgentMessageBox } from './AgentMessageBox'
 import { AgentProgressRow } from './AgentProgressRow'
 import type { AgentMessagesState } from './agentMessages'
 import type { AgentProgressMap } from './agentTree'
-import { useRunningSubagents } from './liveSubagentsStore'
+import { isMainAgentId, useRunningSubagents } from './liveSubagentsStore'
 import {
   extractFriendDeliveryFromEvent,
   FriendDeliveryCard,
@@ -110,6 +110,13 @@ export type TurnTimelineProps = {
   browserHumanHandoffEnabled?: boolean
   /** Inline subagent message boxes are hidden by default (history lives in AgentMapPopover). */
   showInlineAgentMessages?: boolean
+  /**
+   * Controls whether subagent cards/thoughts appear inline in the chat ('inline')
+   * or stay cleanly in the background / AgentMapPopover ('background').
+   * Defaults to 'inline' when omitted so existing unit tests stay backwards-compatible;
+   * ConversationPane passes the conversation's active mode (defaulting to 'background').
+   */
+  subagentDisplayMode?: SubagentDisplayMode
 }
 
 const CODE_TOOL_NAMES = new Set([
@@ -161,6 +168,171 @@ function isPlanApprovalEvent(
     return true
   }
   return false
+}
+
+function isInteractiveUserPromptEvent(
+  ev: ConversationActivityEvent,
+  permissionMode?: CodePermissionMode,
+): boolean {
+  return Boolean(
+    ev.questions ||
+      ev.toolPermission ||
+      ev.mcpApproval ||
+      ev.pluginApproval ||
+      ev.codeSessionProposal ||
+      isPlanApprovalEvent(ev, permissionMode),
+  )
+}
+
+const SUBAGENT_DELEGATION_TOOL_NAMES = new Set([
+  'run_subagent',
+  'runsubagent',
+  'check_subagent',
+  'checksubagent',
+  'send_message',
+  'sendmessage',
+  'ask_agent',
+  'askagent',
+  'ask_agents',
+  'askagents',
+  'agent',
+])
+
+function isSubagentDelegationToolName(rawName: unknown): boolean {
+  if (typeof rawName !== 'string') return false
+  const trimmed = rawName.trim()
+  if (!trimmed) return false
+  const orinStripped = trimmed.replace(/^mcp__orin__|^mcp_orin_/i, '').toLowerCase()
+  if (SUBAGENT_DELEGATION_TOOL_NAMES.has(orinStripped)) return true
+  const anyMcpStripped = trimmed.replace(/^mcp__[^_]+__/i, '').toLowerCase()
+  return (
+    anyMcpStripped === 'run_subagent' ||
+    anyMcpStripped === 'runsubagent' ||
+    anyMcpStripped === 'check_subagent' ||
+    anyMcpStripped === 'checksubagent' ||
+    anyMcpStripped === 'ask_agent' ||
+    anyMcpStripped === 'askagent' ||
+    anyMcpStripped === 'ask_agents' ||
+    anyMcpStripped === 'askagents'
+  )
+}
+
+function isSubagentBackgroundNoiseEvent(
+  ev: ConversationActivityEvent,
+  primaryAgentId: string | null,
+  permissionMode?: CodePermissionMode,
+): boolean {
+  if (isInteractiveUserPromptEvent(ev, permissionMode)) return false
+  if (ev.parentAgentId) return true
+  if (typeof ev.payload?.parent_agent_id === 'string' && ev.payload.parent_agent_id.trim()) {
+    return true
+  }
+  if (ev.agentId && !isMainAgentId(ev.agentId)) return true
+  if (primaryAgentId && ev.agentId && ev.agentId !== primaryAgentId) return true
+  if (ev.kind === 'agent' || ev.toolKind === 'agent') return true
+  const toolName =
+    resolveEventToolName(ev) ||
+    (typeof ev.payload?.tool_name === 'string' ? ev.payload.tool_name : '')
+  if (isSubagentDelegationToolName(toolName)) return true
+  const typeLower = (ev.type ?? '').toLowerCase()
+  if (
+    typeLower === 'agent.message_sent' ||
+    typeLower === 'agent.message_delivered' ||
+    typeLower === 'agent.message_received' ||
+    typeLower === 'agent.message_queued' ||
+    typeLower === 'agent.message_forwarded' ||
+    typeLower === 'agent.message_expired' ||
+    typeLower === 'agent.progress' ||
+    typeLower === 'agent.stalled' ||
+    typeLower === 'agent.created' ||
+    typeLower === 'waiting_subagents' ||
+    typeLower.startsWith('delegation.') ||
+    typeLower.startsWith('subagent.')
+  ) {
+    return true
+  }
+  if (
+    ev.waitingSubagents === true ||
+    ev.payload?.waiting_subagents === true ||
+    ev.payload?.state === 'waiting_subagents'
+  ) {
+    return true
+  }
+  return false
+}
+
+function isSubagentThoughtHidden(
+  item: Extract<TimelineRenderItem, { kind: 'thought' }>,
+  primaryAgentId: string | null,
+): boolean {
+  const groupAgentId = item.group?.agentId
+  if (
+    item.group?.events?.some(
+      (ev) =>
+        Boolean(ev.parentAgentId) ||
+        (typeof ev.payload?.parent_agent_id === 'string' && ev.payload.parent_agent_id.trim().length > 0),
+    )
+  ) {
+    return true
+  }
+  if (groupAgentId && !isMainAgentId(groupAgentId)) return true
+  if (primaryAgentId && groupAgentId && groupAgentId !== primaryAgentId) return true
+  return false
+}
+
+function isSubagentActivityGroupForPrimary(
+  group: ActivityGroup,
+  primaryAgentId: string | null,
+): boolean {
+  const first = group.events[0]
+  if (!first) return false
+  return (
+    group.kind === 'tool' &&
+    !group.id.startsWith('code-mode:') &&
+    (group.events.some((ev) => Boolean(ev.parentAgentId)) ||
+      Boolean(primaryAgentId && group.agentId && group.agentId !== primaryAgentId))
+  )
+}
+
+function isSubagentGroupHiddenInBackground(
+  group: ActivityGroup,
+  primaryAgentId: string | null,
+  permissionMode?: CodePermissionMode,
+): boolean {
+  if (group.events.some((ev) => isInteractiveUserPromptEvent(ev, permissionMode))) return false
+  if (isSubagentActivityGroupForPrimary(group, primaryAgentId)) return true
+  if (group.kind === 'agent') return true
+  const hasNonMainIdentity =
+    !group.id.startsWith('code-mode:') &&
+    (group.events.some(
+      (ev) =>
+        Boolean(ev.parentAgentId) ||
+        (typeof ev.payload?.parent_agent_id === 'string' && ev.payload.parent_agent_id.trim().length > 0),
+    ) ||
+      Boolean(group.agentId && !isMainAgentId(group.agentId)) ||
+      Boolean(primaryAgentId && group.agentId && group.agentId !== primaryAgentId))
+  if (hasNonMainIdentity) return true
+  if (
+    group.events.length > 0 &&
+    group.events.every((ev) => isSubagentBackgroundNoiseEvent(ev, primaryAgentId, permissionMode))
+  ) {
+    return true
+  }
+  return false
+}
+
+function filterGroupForBackgroundMode(
+  group: ActivityGroup,
+  primaryAgentId: string | null,
+  permissionMode?: CodePermissionMode,
+): ActivityGroup | null {
+  if (isSubagentGroupHiddenInBackground(group, primaryAgentId, permissionMode)) return null
+  const filteredEvents = group.events.filter(
+    (ev) => !isSubagentBackgroundNoiseEvent(ev, primaryAgentId, permissionMode),
+  )
+  if (filteredEvents.length === 0) return null
+  if (filteredEvents.length === group.events.length) return group
+  return { ...group, events: filteredEvents, count: filteredEvents.length }
 }
 
 function isCodeToolEvent(
@@ -811,7 +983,9 @@ export const TurnTimeline = memo(function TurnTimeline({
   onOpenBrowserTab,
   browserHumanHandoffEnabled = false,
   showInlineAgentMessages = false,
+  subagentDisplayMode = 'inline',
 }: TurnTimelineProps) {
+  const hideSubagentsInChat = subagentDisplayMode === 'background'
   const [confirmingRewind, setConfirmingRewind] = useState(false)
   const [rewinding, setRewinding] = useState(false)
   const [rewound, setRewound] = useState(false)
@@ -1200,14 +1374,7 @@ export const TurnTimeline = memo(function TurnTimeline({
   }
 
   function isSubagentActivityGroup(group: ActivityGroup): boolean {
-    const first = group.events[0]
-    if (!first) return false
-    return (
-      group.kind === 'tool' &&
-      !group.id.startsWith('code-mode:') &&
-      (group.events.some((ev) => Boolean(ev.parentAgentId)) ||
-        Boolean(primaryAgentId && group.agentId && group.agentId !== primaryAgentId))
-    )
+    return isSubagentActivityGroupForPrimary(group, primaryAgentId)
   }
 
   function maybeWrapSubagentGroup(group: ActivityGroup, content: ReactNode): ReactNode {
@@ -1365,7 +1532,11 @@ export const TurnTimeline = memo(function TurnTimeline({
     )
   }
 
-  function renderTimelineGroup(group: ActivityGroup): ReactNode {
+  function renderTimelineGroup(rawGroup: ActivityGroup): ReactNode {
+    const group = hideSubagentsInChat
+      ? filterGroupForBackgroundMode(rawGroup, primaryAgentId, permissionMode)
+      : rawGroup
+    if (!group) return null
     const first = group.events[0]
     if (!first) return null
 
@@ -1774,6 +1945,19 @@ export const TurnTimeline = memo(function TurnTimeline({
         let idx = 0
         while (idx < resolvedItems.length) {
           const item = resolvedItems[idx]
+          if (hideSubagentsInChat) {
+            if (item.kind === 'thought' && isSubagentThoughtHidden(item, primaryAgentId)) {
+              idx += 1
+              continue
+            }
+            if (
+              item.kind === 'activity' &&
+              isSubagentGroupHiddenInBackground(item.group, primaryAgentId, permissionMode)
+            ) {
+              idx += 1
+              continue
+            }
+          }
           if (item.kind === 'activity' && isSubagentActivityGroup(item.group)) {
             const subagentWave: Array<{ id: string; group: ActivityGroup; node: ReactNode }> = []
             const interstitialAgentNodes: ReactNode[] = []

@@ -5014,6 +5014,68 @@ class PostgresChatStore:
                 raise ApplicationNotFoundError(agent_id)
         return self._agent_controls().list_for_agent(user_id, conversation_id, agent_id)
 
+    def get_agent_transcript(
+        self,
+        conversation_id: str,
+        user_id: str,
+        agent_id: str,
+        *,
+        limit: int = 60,
+        before_id: int | None = None,
+        after_id: int | None = None,
+        event_id: int | None = None,
+        workspace_root: Path | str | None = None,
+    ) -> dict[str, object]:
+        from agentos.conversations.subagent_views import get_agent_transcript as _get_agent_transcript
+
+        return _get_agent_transcript(
+            self._engine,
+            conversation_id,
+            user_id,
+            agent_id,
+            limit=limit,
+            before_id=before_id,
+            after_id=after_id,
+            event_id=event_id,
+            workspace_root=workspace_root,
+        )
+
+    def list_background_tasks(
+        self,
+        conversation_id: str,
+        user_id: str,
+        *,
+        workspace_root: Path | str | None = None,
+        include_tails: bool = True,
+    ) -> dict[str, object]:
+        from agentos.conversations.subagent_views import list_background_tasks as _list_background_tasks
+
+        return _list_background_tasks(
+            self._engine,
+            conversation_id,
+            user_id,
+            workspace_root=workspace_root,
+            include_tails=include_tails,
+        )
+
+    def stop_background_task(
+        self,
+        conversation_id: str,
+        user_id: str,
+        pid: int,
+        *,
+        workspace_root: Path | str | None = None,
+    ) -> dict[str, object]:
+        from agentos.conversations.subagent_views import stop_background_task as _stop_background_task
+
+        return _stop_background_task(
+            self._engine,
+            conversation_id,
+            user_id,
+            pid,
+            workspace_root=workspace_root,
+        )
+
     def cancel_requested(self, turn_id: str) -> bool:
         with self._engine.connect() as c:
             state = c.execute(select(conversation_turns.c.state).where(conversation_turns.c.turn_id == turn_id)).scalar()
@@ -5694,6 +5756,59 @@ class ChatApplication:
         self, conversation_id: str, user_id: str, agent_id: str
     ) -> list[dict[str, object]]:
         return self.store.list_agent_messages(conversation_id, user_id, agent_id)
+
+    def get_agent_transcript(
+        self,
+        conversation_id: str,
+        user_id: str,
+        agent_id: str,
+        *,
+        limit: int = 60,
+        before_id: int | None = None,
+        after_id: int | None = None,
+        event_id: int | None = None,
+        workspace_root: Path | str | None = None,
+    ) -> dict[str, object]:
+        return self.store.get_agent_transcript(
+            conversation_id,
+            user_id,
+            agent_id,
+            limit=limit,
+            before_id=before_id,
+            after_id=after_id,
+            event_id=event_id,
+            workspace_root=workspace_root,
+        )
+
+    def list_background_tasks(
+        self,
+        conversation_id: str,
+        user_id: str,
+        *,
+        workspace_root: Path | str | None = None,
+        include_tails: bool = True,
+    ) -> dict[str, object]:
+        return self.store.list_background_tasks(
+            conversation_id,
+            user_id,
+            workspace_root=workspace_root,
+            include_tails=include_tails,
+        )
+
+    def stop_background_task(
+        self,
+        conversation_id: str,
+        user_id: str,
+        pid: int,
+        *,
+        workspace_root: Path | str | None = None,
+    ) -> dict[str, object]:
+        return self.store.stop_background_task(
+            conversation_id,
+            user_id,
+            pid,
+            workspace_root=workspace_root,
+        )
     def _has_live_turn(self, conversation_id: str, user_id: str) -> bool:
         with self.store._engine.connect() as connection:
             return connection.execute(select(conversation_turns.c.turn_id).where(

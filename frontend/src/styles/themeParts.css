@@ -132,7 +132,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.characters-section__btn),
 :where(.schedules-action-btn),
 :where(.session-context-popover__btn),
-:where(.agent-map-btn),
 :where(.agent-msg-box__btn),
 :where(.agent-msg-box__trigger),
 :where(.btw-card__action-btn),
@@ -172,6 +171,11 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.workspace-folder__button),
 :where(.connections-ref13__add-server-btn),
 :where(.session-context-popover__trigger),
+:where(.agent-map-health-btn),
+:where(.agent-map-mini-btn),
+:where(.chat-live-status__action-btn),
+:where(.subagent-inspector__btn),
+:where(.subagent-inspector__mini-btn),
 :where(.orin-pc-btn--secondary),
 :where(.project-navigation__action--secondary),
 :where(.orin-pc-btn--ghost),
@@ -192,7 +196,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.characters-section__btn),
 :where(.schedules-action-btn),
 :where(.session-context-popover__btn),
-:where(.agent-map-btn),
 :where(.agent-msg-box__btn),
 :where(.agent-msg-box__trigger),
 :where(.btw-card__action-btn),
@@ -232,6 +235,11 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.workspace-folder__button),
 :where(.connections-ref13__add-server-btn),
 :where(.session-context-popover__trigger),
+:where(.agent-map-health-btn),
+:where(.agent-map-mini-btn),
+:where(.chat-live-status__action-btn),
+:where(.subagent-inspector__btn),
+:where(.subagent-inspector__mini-btn),
 :where(.orin-pc-btn--secondary),
 :where(.project-navigation__action--secondary),
 :where(.orin-pc-btn--ghost),
@@ -253,7 +261,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.characters-section__btn:not(input, select, textarea)),
 :where(.schedules-action-btn:not(input, select, textarea)),
 :where(.session-context-popover__btn:not(input, select, textarea)),
-:where(.agent-map-btn:not(input, select, textarea)),
 :where(.agent-msg-box__btn:not(input, select, textarea)),
 :where(.agent-msg-box__trigger:not(input, select, textarea)),
 :where(.btw-card__action-btn:not(input, select, textarea)),
@@ -293,6 +300,11 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.workspace-folder__button:not(input, select, textarea)),
 :where(.connections-ref13__add-server-btn:not(input, select, textarea)),
 :where(.session-context-popover__trigger:not(input, select, textarea)),
+:where(.agent-map-health-btn:not(input, select, textarea)),
+:where(.agent-map-mini-btn:not(input, select, textarea)),
+:where(.chat-live-status__action-btn:not(input, select, textarea)),
+:where(.subagent-inspector__btn:not(input, select, textarea)),
+:where(.subagent-inspector__mini-btn:not(input, select, textarea)),
 :where(.orin-pc-btn--secondary:not(input, select, textarea)),
 :where(.project-navigation__action--secondary:not(input, select, textarea)),
 :where(.orin-pc-btn--ghost:not(input, select, textarea)),
@@ -313,7 +325,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a):where(.characters-section__btn),
 :is(button, a):where(.schedules-action-btn),
 :is(button, a):where(.session-context-popover__btn),
-:is(button, a):where(.agent-map-btn),
 :is(button, a):where(.agent-msg-box__btn),
 :is(button, a):where(.agent-msg-box__trigger),
 :is(button, a):where(.btw-card__action-btn),
@@ -353,6 +364,11 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a):where(.workspace-folder__button),
 :is(button, a):where(.connections-ref13__add-server-btn),
 :is(button, a):where(.session-context-popover__trigger),
+:is(button, a):where(.agent-map-health-btn),
+:is(button, a):where(.agent-map-mini-btn),
+:is(button, a):where(.chat-live-status__action-btn),
+:is(button, a):where(.subagent-inspector__btn),
+:is(button, a):where(.subagent-inspector__mini-btn),
 :is(button, a):where(.orin-pc-btn--secondary),
 :is(button, a):where(.project-navigation__action--secondary),
 :is(button, a):where(.orin-pc-btn--ghost),
@@ -373,7 +389,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a, input, select, textarea):where(.characters-section__btn),
 :is(button, a, input, select, textarea):where(.schedules-action-btn),
 :is(button, a, input, select, textarea):where(.session-context-popover__btn),
-:is(button, a, input, select, textarea):where(.agent-map-btn),
 :is(button, a, input, select, textarea):where(.agent-msg-box__btn),
 :is(button, a, input, select, textarea):where(.agent-msg-box__trigger),
 :is(button, a, input, select, textarea):where(.btw-card__action-btn),
@@ -413,6 +428,11 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a, input, select, textarea):where(.workspace-folder__button),
 :is(button, a, input, select, textarea):where(.connections-ref13__add-server-btn),
 :is(button, a, input, select, textarea):where(.session-context-popover__trigger),
+:is(button, a, input, select, textarea):where(.agent-map-health-btn),
+:is(button, a, input, select, textarea):where(.agent-map-mini-btn),
+:is(button, a, input, select, textarea):where(.chat-live-status__action-btn),
+:is(button, a, input, select, textarea):where(.subagent-inspector__btn),
+:is(button, a, input, select, textarea):where(.subagent-inspector__mini-btn),
 :is(button, a, input, select, textarea):where(.orin-pc-btn--secondary),
 :is(button, a, input, select, textarea):where(.project-navigation__action--secondary),
 :is(button, a, input, select, textarea):where(.orin-pc-btn--ghost),
@@ -426,63 +446,67 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
   border: var(--orin-part-button-border-width, 0px) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, #e5e7eb);
 }
 
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .button:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .button--secondary:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .button--quiet:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .ghost-button:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .orin-glass-button:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .orin-pc-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .vcp-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .memory-review__btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .characters-section__btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .schedules-action-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .session-context-popover__btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-map-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-msg-box__btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-msg-box__trigger:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .btw-card__action-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .code-workbench__retry-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .composer__dictation-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .composer__action:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .project-navigation__action:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .project-navigation__footer-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .voice-button:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .turn-timeline__rewind-button:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .chat__load-older-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .chat__new-activity:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .chat__team-toggle-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .palette-trigger:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .providers-ref14__connect-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .memory-card-v6__edit-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .memory-card-v6__more-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .schedules-drawer__test-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .schedules-drawer__close-edit:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .pulse-studio__preset-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .project-dashboard__context-action-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .skill-example-card__btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .security-ref15__add-folder-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .security-ref15__folder-remove:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-map-trigger:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-rail__expand:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .cli-account-switcher__trigger:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .cli-account-switcher__mini-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .code-workbench__footer-files-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .goal-banner__toggle:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .live-stage__engines:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .markdown-code-block__copy:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .session-dialog__cancel:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .session-tabs__pin-current:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .workspace-file-preview__diff-mode:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .workspace-file-preview__close:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .workspace-folder__button:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .connections-ref13__add-server-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .session-context-popover__trigger:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .orin-pc-btn--secondary:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .project-navigation__action--secondary:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .orin-pc-btn--ghost:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .vcp-btn--ghost:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .orin-pc-btn--sm:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .vcp-btn--sm:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .agent-map-btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action)) {
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .button:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .button--secondary:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .button--quiet:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .ghost-button:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .orin-glass-button:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .orin-pc-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .vcp-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .memory-review__btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .characters-section__btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .schedules-action-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .session-context-popover__btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-msg-box__btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-msg-box__trigger:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .btw-card__action-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .code-workbench__retry-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .composer__dictation-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .composer__action:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .project-navigation__action:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .project-navigation__footer-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .voice-button:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .turn-timeline__rewind-button:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .chat__load-older-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .chat__new-activity:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .chat__team-toggle-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .palette-trigger:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .providers-ref14__connect-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .memory-card-v6__edit-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .memory-card-v6__more-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .schedules-drawer__test-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .schedules-drawer__close-edit:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .pulse-studio__preset-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .project-dashboard__context-action-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .skill-example-card__btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .security-ref15__add-folder-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .security-ref15__folder-remove:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-map-trigger:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-rail__expand:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .cli-account-switcher__trigger:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .cli-account-switcher__mini-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .code-workbench__footer-files-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .goal-banner__toggle:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .live-stage__engines:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .markdown-code-block__copy:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .session-dialog__cancel:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .session-tabs__pin-current:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .workspace-file-preview__diff-mode:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .workspace-file-preview__close:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .workspace-folder__button:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .connections-ref13__add-server-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .session-context-popover__trigger:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-map-health-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-map-mini-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .chat-live-status__action-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .subagent-inspector__btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .subagent-inspector__mini-btn:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .orin-pc-btn--secondary:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .project-navigation__action--secondary:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .orin-pc-btn--ghost:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .vcp-btn--ghost:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .orin-pc-btn--sm:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .vcp-btn--sm:not(:where(.button--danger, .w7-danger-button, .orin-pc-btn--danger, .vcp-btn--danger, .vcp-btn--danger-ghost, .memory-review__btn--danger, .characters-section__btn--danger, .pipelines-btn--danger, .merge-card__action--danger, .pulse-studio__danger-btn, .session-dialog__danger, .connections-inspector__disconnect-btn, .btw-card__action-btn--stop, .composer__action--stop, .is-danger, .is-danger-ghost, .is-active, .is-selected, [aria-pressed="true"], .plugin-card__remove, .agents-studio__danger-link, .rewind-picker__main, .workspace-folder__risk-action, .subagent-inspector__btn--danger)) {
   border-image: var(--orin-part-button-frame, none);
 }
 
@@ -497,7 +521,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .characters-section__btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .schedules-action-btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .session-context-popover__btn:hover:not(:disabled)),
-:where(html[data-custom-theme] .agent-map-btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .agent-msg-box__btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .agent-msg-box__trigger:hover:not(:disabled)),
 :where(html[data-custom-theme] .btw-card__action-btn:hover:not(:disabled)),
@@ -537,6 +560,11 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .workspace-folder__button:hover:not(:disabled)),
 :where(html[data-custom-theme] .connections-ref13__add-server-btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .session-context-popover__trigger:hover:not(:disabled)),
+:where(html[data-custom-theme] .agent-map-health-btn:hover:not(:disabled)),
+:where(html[data-custom-theme] .agent-map-mini-btn:hover:not(:disabled)),
+:where(html[data-custom-theme] .chat-live-status__action-btn:hover:not(:disabled)),
+:where(html[data-custom-theme] .subagent-inspector__btn:hover:not(:disabled)),
+:where(html[data-custom-theme] .subagent-inspector__mini-btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .orin-pc-btn--secondary:hover:not(:disabled)),
 :where(html[data-custom-theme] .project-navigation__action--secondary:hover:not(:disabled)),
 :where(html[data-custom-theme] .orin-pc-btn--ghost:hover:not(:disabled)),
@@ -560,7 +588,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .characters-section__btn:active:not(:disabled)),
 :where(html[data-custom-theme] .schedules-action-btn:active:not(:disabled)),
 :where(html[data-custom-theme] .session-context-popover__btn:active:not(:disabled)),
-:where(html[data-custom-theme] .agent-map-btn:active:not(:disabled)),
 :where(html[data-custom-theme] .agent-msg-box__btn:active:not(:disabled)),
 :where(html[data-custom-theme] .agent-msg-box__trigger:active:not(:disabled)),
 :where(html[data-custom-theme] .btw-card__action-btn:active:not(:disabled)),
@@ -600,6 +627,11 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .workspace-folder__button:active:not(:disabled)),
 :where(html[data-custom-theme] .connections-ref13__add-server-btn:active:not(:disabled)),
 :where(html[data-custom-theme] .session-context-popover__trigger:active:not(:disabled)),
+:where(html[data-custom-theme] .agent-map-health-btn:active:not(:disabled)),
+:where(html[data-custom-theme] .agent-map-mini-btn:active:not(:disabled)),
+:where(html[data-custom-theme] .chat-live-status__action-btn:active:not(:disabled)),
+:where(html[data-custom-theme] .subagent-inspector__btn:active:not(:disabled)),
+:where(html[data-custom-theme] .subagent-inspector__mini-btn:active:not(:disabled)),
 :where(html[data-custom-theme] .orin-pc-btn--secondary:active:not(:disabled)),
 :where(html[data-custom-theme] .project-navigation__action--secondary:active:not(:disabled)),
 :where(html[data-custom-theme] .orin-pc-btn--ghost:active:not(:disabled)),
@@ -631,7 +663,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .characters-section__btn:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .schedules-action-btn:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .session-context-popover__btn:is(:disabled, [aria-disabled="true"])),
-:where(html[data-custom-theme] .agent-map-btn:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .agent-msg-box__btn:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .agent-msg-box__trigger:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .btw-card__action-btn:is(:disabled, [aria-disabled="true"])),
@@ -671,6 +702,11 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .workspace-folder__button:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .connections-ref13__add-server-btn:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .session-context-popover__trigger:is(:disabled, [aria-disabled="true"])),
+:where(html[data-custom-theme] .agent-map-health-btn:is(:disabled, [aria-disabled="true"])),
+:where(html[data-custom-theme] .agent-map-mini-btn:is(:disabled, [aria-disabled="true"])),
+:where(html[data-custom-theme] .chat-live-status__action-btn:is(:disabled, [aria-disabled="true"])),
+:where(html[data-custom-theme] .subagent-inspector__btn:is(:disabled, [aria-disabled="true"])),
+:where(html[data-custom-theme] .subagent-inspector__mini-btn:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .orin-pc-btn--secondary:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .project-navigation__action--secondary:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .orin-pc-btn--ghost:is(:disabled, [aria-disabled="true"])),
@@ -704,7 +740,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.memory-review__btn--primary),
 :where(.characters-section__btn--primary),
 :where(.session-context-popover__btn--primary),
-:where(.agent-map-btn--primary),
 :where(.agent-msg-box__btn--primary),
 :where(.composer__dictation-btn--primary),
 :where(.composer__action--send),
@@ -719,7 +754,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.projects-gallery__new-btn),
 :where(.skills-ref12__create-btn),
 :where(.connections-ref13__add-btn),
-:where(.rewind-time-machine__restore-btn) {
+:where(.rewind-time-machine__restore-btn),
+:where(.subagent-inspector__btn--primary) {
   color: var(--orin-part-button-primary-color, inherit);
 }
 
@@ -731,7 +767,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.memory-review__btn--primary),
 :where(.characters-section__btn--primary),
 :where(.session-context-popover__btn--primary),
-:where(.agent-map-btn--primary),
 :where(.agent-msg-box__btn--primary),
 :where(.composer__dictation-btn--primary),
 :where(.composer__action--send),
@@ -746,7 +781,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.projects-gallery__new-btn),
 :where(.skills-ref12__create-btn),
 :where(.connections-ref13__add-btn),
-:where(.rewind-time-machine__restore-btn) {
+:where(.rewind-time-machine__restore-btn),
+:where(.subagent-inspector__btn--primary) {
   border-radius: var(--orin-part-button-primary-radius, 0px);
   box-shadow: var(--orin-part-button-primary-shadow, none);
 }
@@ -759,7 +795,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.memory-review__btn--primary:not(input, select, textarea)),
 :where(.characters-section__btn--primary:not(input, select, textarea)),
 :where(.session-context-popover__btn--primary:not(input, select, textarea)),
-:where(.agent-map-btn--primary:not(input, select, textarea)),
 :where(.agent-msg-box__btn--primary:not(input, select, textarea)),
 :where(.composer__dictation-btn--primary:not(input, select, textarea)),
 :where(.composer__action--send:not(input, select, textarea)),
@@ -774,7 +809,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.projects-gallery__new-btn:not(input, select, textarea)),
 :where(.skills-ref12__create-btn:not(input, select, textarea)),
 :where(.connections-ref13__add-btn:not(input, select, textarea)),
-:where(.rewind-time-machine__restore-btn:not(input, select, textarea)) {
+:where(.rewind-time-machine__restore-btn:not(input, select, textarea)),
+:where(.subagent-inspector__btn--primary:not(input, select, textarea)) {
   background: var(--orin-part-button-primary-bg, transparent);
 }
 
@@ -786,7 +822,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a):where(.memory-review__btn--primary),
 :is(button, a):where(.characters-section__btn--primary),
 :is(button, a):where(.session-context-popover__btn--primary),
-:is(button, a):where(.agent-map-btn--primary),
 :is(button, a):where(.agent-msg-box__btn--primary),
 :is(button, a):where(.composer__dictation-btn--primary),
 :is(button, a):where(.composer__action--send),
@@ -801,7 +836,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a):where(.projects-gallery__new-btn),
 :is(button, a):where(.skills-ref12__create-btn),
 :is(button, a):where(.connections-ref13__add-btn),
-:is(button, a):where(.rewind-time-machine__restore-btn) {
+:is(button, a):where(.rewind-time-machine__restore-btn),
+:is(button, a):where(.subagent-inspector__btn--primary) {
   background: var(--orin-part-button-primary-bg, transparent);
 }
 
@@ -813,7 +849,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a, input, select, textarea):where(.memory-review__btn--primary),
 :is(button, a, input, select, textarea):where(.characters-section__btn--primary),
 :is(button, a, input, select, textarea):where(.session-context-popover__btn--primary),
-:is(button, a, input, select, textarea):where(.agent-map-btn--primary),
 :is(button, a, input, select, textarea):where(.agent-msg-box__btn--primary),
 :is(button, a, input, select, textarea):where(.composer__dictation-btn--primary),
 :is(button, a, input, select, textarea):where(.composer__action--send),
@@ -828,7 +863,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a, input, select, textarea):where(.projects-gallery__new-btn),
 :is(button, a, input, select, textarea):where(.skills-ref12__create-btn),
 :is(button, a, input, select, textarea):where(.connections-ref13__add-btn),
-:is(button, a, input, select, textarea):where(.rewind-time-machine__restore-btn) {
+:is(button, a, input, select, textarea):where(.rewind-time-machine__restore-btn),
+:is(button, a, input, select, textarea):where(.subagent-inspector__btn--primary) {
   color: var(--orin-part-button-primary-color, inherit);
 }
 
@@ -844,7 +880,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .memory-review__btn--primary,
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .characters-section__btn--primary,
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .session-context-popover__btn--primary,
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-map-btn--primary,
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-msg-box__btn--primary,
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .composer__dictation-btn--primary,
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .composer__action--send,
@@ -859,7 +894,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .projects-gallery__new-btn,
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .skills-ref12__create-btn,
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .connections-ref13__add-btn,
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .rewind-time-machine__restore-btn {
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .rewind-time-machine__restore-btn,
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .subagent-inspector__btn--primary {
   border-image: var(--orin-part-button-primary-frame, none);
 }
 
@@ -871,7 +907,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .memory-review__btn--primary:hover:not(:disabled)),
 :where(html[data-custom-theme] .characters-section__btn--primary:hover:not(:disabled)),
 :where(html[data-custom-theme] .session-context-popover__btn--primary:hover:not(:disabled)),
-:where(html[data-custom-theme] .agent-map-btn--primary:hover:not(:disabled)),
 :where(html[data-custom-theme] .agent-msg-box__btn--primary:hover:not(:disabled)),
 :where(html[data-custom-theme] .composer__dictation-btn--primary:hover:not(:disabled)),
 :where(html[data-custom-theme] .composer__action--send:hover:not(:disabled)),
@@ -886,7 +921,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .projects-gallery__new-btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .skills-ref12__create-btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .connections-ref13__add-btn:hover:not(:disabled)),
-:where(html[data-custom-theme] .rewind-time-machine__restore-btn:hover:not(:disabled)) {
+:where(html[data-custom-theme] .rewind-time-machine__restore-btn:hover:not(:disabled)),
+:where(html[data-custom-theme] .subagent-inspector__btn--primary:hover:not(:disabled)) {
   --orin-part-button-primary-bg: var(--orin-part-button-primary-bg-hover);
   --orin-part-button-primary-color: var(--orin-part-button-primary-color-hover);
   --orin-part-button-primary-border-color: var(--orin-part-button-primary-border-color-hover);
@@ -901,7 +937,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .memory-review__btn--primary:active:not(:disabled)),
 :where(html[data-custom-theme] .characters-section__btn--primary:active:not(:disabled)),
 :where(html[data-custom-theme] .session-context-popover__btn--primary:active:not(:disabled)),
-:where(html[data-custom-theme] .agent-map-btn--primary:active:not(:disabled)),
 :where(html[data-custom-theme] .agent-msg-box__btn--primary:active:not(:disabled)),
 :where(html[data-custom-theme] .composer__dictation-btn--primary:active:not(:disabled)),
 :where(html[data-custom-theme] .composer__action--send:active:not(:disabled)),
@@ -916,7 +951,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .projects-gallery__new-btn:active:not(:disabled)),
 :where(html[data-custom-theme] .skills-ref12__create-btn:active:not(:disabled)),
 :where(html[data-custom-theme] .connections-ref13__add-btn:active:not(:disabled)),
-:where(html[data-custom-theme] .rewind-time-machine__restore-btn:active:not(:disabled)) {
+:where(html[data-custom-theme] .rewind-time-machine__restore-btn:active:not(:disabled)),
+:where(html[data-custom-theme] .subagent-inspector__btn--primary:active:not(:disabled)) {
   --orin-part-button-primary-bg: var(--orin-part-button-primary-bg-active);
   --orin-part-button-primary-color: var(--orin-part-button-primary-color-active);
   --orin-part-button-primary-border-color: var(--orin-part-button-primary-border-color-active);
@@ -939,7 +975,6 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .memory-review__btn--primary:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .characters-section__btn--primary:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .session-context-popover__btn--primary:is(:disabled, [aria-disabled="true"])),
-:where(html[data-custom-theme] .agent-map-btn--primary:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .agent-msg-box__btn--primary:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .composer__dictation-btn--primary:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .composer__action--send:is(:disabled, [aria-disabled="true"])),
@@ -954,7 +989,8 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .projects-gallery__new-btn:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .skills-ref12__create-btn:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .connections-ref13__add-btn:is(:disabled, [aria-disabled="true"])),
-:where(html[data-custom-theme] .rewind-time-machine__restore-btn:is(:disabled, [aria-disabled="true"])) {
+:where(html[data-custom-theme] .rewind-time-machine__restore-btn:is(:disabled, [aria-disabled="true"])),
+:where(html[data-custom-theme] .subagent-inspector__btn--primary:is(:disabled, [aria-disabled="true"])) {
   --orin-part-button-primary-bg: var(--orin-part-button-primary-bg-disabled);
   --orin-part-button-primary-color: var(--orin-part-button-primary-color-disabled);
   --orin-part-button-primary-border-color: var(--orin-part-button-primary-border-color-disabled);
@@ -1000,7 +1036,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.quota-popover__close),
 :where(.unified-settings__close-btn),
 :where(.update-banner__close),
-:where(.workspace-navigation__mobile-trigger) {
+:where(.workspace-navigation__mobile-trigger),
+:where(.agent-map-banner-close),
+:where(.subagent-inspector__icon-btn) {
   color: var(--orin-part-icon-button-color, inherit);
 }
 
@@ -1030,7 +1068,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.quota-popover__close),
 :where(.unified-settings__close-btn),
 :where(.update-banner__close),
-:where(.workspace-navigation__mobile-trigger) {
+:where(.workspace-navigation__mobile-trigger),
+:where(.agent-map-banner-close),
+:where(.subagent-inspector__icon-btn) {
   border-radius: var(--orin-part-icon-button-radius, 0px);
   box-shadow: var(--orin-part-icon-button-shadow, none);
 }
@@ -1061,7 +1101,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.quota-popover__close:not(input, select, textarea)),
 :where(.unified-settings__close-btn:not(input, select, textarea)),
 :where(.update-banner__close:not(input, select, textarea)),
-:where(.workspace-navigation__mobile-trigger:not(input, select, textarea)) {
+:where(.workspace-navigation__mobile-trigger:not(input, select, textarea)),
+:where(.agent-map-banner-close:not(input, select, textarea)),
+:where(.subagent-inspector__icon-btn:not(input, select, textarea)) {
   background: var(--orin-part-icon-button-bg, transparent);
 }
 
@@ -1091,7 +1133,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a):where(.quota-popover__close),
 :is(button, a):where(.unified-settings__close-btn),
 :is(button, a):where(.update-banner__close),
-:is(button, a):where(.workspace-navigation__mobile-trigger) {
+:is(button, a):where(.workspace-navigation__mobile-trigger),
+:is(button, a):where(.agent-map-banner-close),
+:is(button, a):where(.subagent-inspector__icon-btn) {
   background: var(--orin-part-icon-button-bg, transparent);
 }
 
@@ -1121,7 +1165,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a, input, select, textarea):where(.quota-popover__close),
 :is(button, a, input, select, textarea):where(.unified-settings__close-btn),
 :is(button, a, input, select, textarea):where(.update-banner__close),
-:is(button, a, input, select, textarea):where(.workspace-navigation__mobile-trigger) {
+:is(button, a, input, select, textarea):where(.workspace-navigation__mobile-trigger),
+:is(button, a, input, select, textarea):where(.agent-map-banner-close),
+:is(button, a, input, select, textarea):where(.subagent-inspector__icon-btn) {
   color: var(--orin-part-icon-button-color, inherit);
 }
 
@@ -1155,7 +1201,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .quota-popover__close:not(:where(.is-end, .is-danger-ghost, .is-active, [aria-pressed="true"])),
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .unified-settings__close-btn:not(:where(.is-end, .is-danger-ghost, .is-active, [aria-pressed="true"])),
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .update-banner__close:not(:where(.is-end, .is-danger-ghost, .is-active, [aria-pressed="true"])),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .workspace-navigation__mobile-trigger:not(:where(.is-end, .is-danger-ghost, .is-active, [aria-pressed="true"])) {
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .workspace-navigation__mobile-trigger:not(:where(.is-end, .is-danger-ghost, .is-active, [aria-pressed="true"])),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-map-banner-close:not(:where(.is-end, .is-danger-ghost, .is-active, [aria-pressed="true"])),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .subagent-inspector__icon-btn:not(:where(.is-end, .is-danger-ghost, .is-active, [aria-pressed="true"])) {
   border-image: var(--orin-part-icon-button-frame, none);
 }
 
@@ -1185,7 +1233,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .quota-popover__close:hover:not(:disabled)),
 :where(html[data-custom-theme] .unified-settings__close-btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .update-banner__close:hover:not(:disabled)),
-:where(html[data-custom-theme] .workspace-navigation__mobile-trigger:hover:not(:disabled)) {
+:where(html[data-custom-theme] .workspace-navigation__mobile-trigger:hover:not(:disabled)),
+:where(html[data-custom-theme] .agent-map-banner-close:hover:not(:disabled)),
+:where(html[data-custom-theme] .subagent-inspector__icon-btn:hover:not(:disabled)) {
   --orin-part-icon-button-bg: var(--orin-part-icon-button-bg-hover);
   --orin-part-icon-button-color: var(--orin-part-icon-button-color-hover);
   --orin-part-icon-button-border-color: var(--orin-part-icon-button-border-color-hover);
@@ -1218,7 +1268,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .quota-popover__close:active:not(:disabled)),
 :where(html[data-custom-theme] .unified-settings__close-btn:active:not(:disabled)),
 :where(html[data-custom-theme] .update-banner__close:active:not(:disabled)),
-:where(html[data-custom-theme] .workspace-navigation__mobile-trigger:active:not(:disabled)) {
+:where(html[data-custom-theme] .workspace-navigation__mobile-trigger:active:not(:disabled)),
+:where(html[data-custom-theme] .agent-map-banner-close:active:not(:disabled)),
+:where(html[data-custom-theme] .subagent-inspector__icon-btn:active:not(:disabled)) {
   --orin-part-icon-button-bg: var(--orin-part-icon-button-bg-active);
   --orin-part-icon-button-color: var(--orin-part-icon-button-color-active);
   --orin-part-icon-button-border-color: var(--orin-part-icon-button-border-color-active);
@@ -1259,7 +1311,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .quota-popover__close:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .unified-settings__close-btn:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .update-banner__close:is(:disabled, [aria-disabled="true"])),
-:where(html[data-custom-theme] .workspace-navigation__mobile-trigger:is(:disabled, [aria-disabled="true"])) {
+:where(html[data-custom-theme] .workspace-navigation__mobile-trigger:is(:disabled, [aria-disabled="true"])),
+:where(html[data-custom-theme] .agent-map-banner-close:is(:disabled, [aria-disabled="true"])),
+:where(html[data-custom-theme] .subagent-inspector__icon-btn:is(:disabled, [aria-disabled="true"])) {
   --orin-part-icon-button-bg: var(--orin-part-icon-button-bg-disabled);
   --orin-part-icon-button-color: var(--orin-part-icon-button-color-disabled);
   --orin-part-icon-button-border-color: var(--orin-part-icon-button-border-color-disabled);
@@ -1526,7 +1580,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.chat-header-workbench-btn),
 :where(.chat-header-pulse-settings-btn),
 :where(.chat-header-more-btn),
-:where(.project-navigation__new-code-btn) {
+:where(.project-navigation__new-code-btn),
+:where(.agent-map-mode-pill),
+:where(.composer__subagent-mode) {
   color: var(--orin-part-chip-color, inherit);
 }
 
@@ -1562,7 +1618,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.chat-header-workbench-btn),
 :where(.chat-header-pulse-settings-btn),
 :where(.chat-header-more-btn),
-:where(.project-navigation__new-code-btn) {
+:where(.project-navigation__new-code-btn),
+:where(.agent-map-mode-pill),
+:where(.composer__subagent-mode) {
   border-radius: var(--orin-part-chip-radius, 0px);
   box-shadow: var(--orin-part-chip-shadow, none);
 }
@@ -1599,7 +1657,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.chat-header-workbench-btn:not(input, select, textarea)),
 :where(.chat-header-pulse-settings-btn:not(input, select, textarea)),
 :where(.chat-header-more-btn:not(input, select, textarea)),
-:where(.project-navigation__new-code-btn:not(input, select, textarea)) {
+:where(.project-navigation__new-code-btn:not(input, select, textarea)),
+:where(.agent-map-mode-pill:not(input, select, textarea)),
+:where(.composer__subagent-mode:not(input, select, textarea)) {
   background: var(--orin-part-chip-bg, transparent);
 }
 
@@ -1635,7 +1695,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a):where(.chat-header-workbench-btn),
 :is(button, a):where(.chat-header-pulse-settings-btn),
 :is(button, a):where(.chat-header-more-btn),
-:is(button, a):where(.project-navigation__new-code-btn) {
+:is(button, a):where(.project-navigation__new-code-btn),
+:is(button, a):where(.agent-map-mode-pill),
+:is(button, a):where(.composer__subagent-mode) {
   background: var(--orin-part-chip-bg, transparent);
 }
 
@@ -1671,7 +1733,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a, input, select, textarea):where(.chat-header-workbench-btn),
 :is(button, a, input, select, textarea):where(.chat-header-pulse-settings-btn),
 :is(button, a, input, select, textarea):where(.chat-header-more-btn),
-:is(button, a, input, select, textarea):where(.project-navigation__new-code-btn) {
+:is(button, a, input, select, textarea):where(.project-navigation__new-code-btn),
+:is(button, a, input, select, textarea):where(.agent-map-mode-pill),
+:is(button, a, input, select, textarea):where(.composer__subagent-mode) {
   color: var(--orin-part-chip-color, inherit);
 }
 
@@ -1711,7 +1775,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .chat-header-workbench-btn:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .chat-header-pulse-settings-btn:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
 html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .chat-header-more-btn:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
-html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .project-navigation__new-code-btn:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)) {
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .project-navigation__new-code-btn:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .agent-map-mode-pill:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)),
+html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme] .composer__subagent-mode:not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)) {
   border-image: var(--orin-part-chip-frame, none);
 }
 
@@ -1747,7 +1813,9 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .chat-header-workbench-btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .chat-header-pulse-settings-btn:hover:not(:disabled)),
 :where(html[data-custom-theme] .chat-header-more-btn:hover:not(:disabled)),
-:where(html[data-custom-theme] .project-navigation__new-code-btn:hover:not(:disabled)) {
+:where(html[data-custom-theme] .project-navigation__new-code-btn:hover:not(:disabled)),
+:where(html[data-custom-theme] .agent-map-mode-pill:hover:not(:disabled)),
+:where(html[data-custom-theme] .composer__subagent-mode:hover:not(:disabled)) {
   --orin-part-chip-bg: var(--orin-part-chip-bg-hover);
   --orin-part-chip-color: var(--orin-part-chip-color-hover);
   --orin-part-chip-border-color: var(--orin-part-chip-border-color-hover);
@@ -4363,7 +4431,7 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.memory-inspector__textarea),
 :where(.memory-ref11__search-input),
 :where(.skills-ref12__search-input),
-:where(.agent-map-msg-input),
+:where(.subagent-inspector__msg-input),
 :where(.agent-msg-box__input),
 :where(.code-workbench__url-input),
 :where(.discord-inspector__input),
@@ -4399,7 +4467,7 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.memory-inspector__textarea),
 :where(.memory-ref11__search-input),
 :where(.skills-ref12__search-input),
-:where(.agent-map-msg-input),
+:where(.subagent-inspector__msg-input),
 :where(.agent-msg-box__input),
 :where(.code-workbench__url-input),
 :where(.discord-inspector__input),
@@ -4436,7 +4504,7 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(.memory-inspector__textarea:not(input, select, textarea)),
 :where(.memory-ref11__search-input:not(input, select, textarea)),
 :where(.skills-ref12__search-input:not(input, select, textarea)),
-:where(.agent-map-msg-input:not(input, select, textarea)),
+:where(.subagent-inspector__msg-input:not(input, select, textarea)),
 :where(.agent-msg-box__input:not(input, select, textarea)),
 :where(.code-workbench__url-input:not(input, select, textarea)),
 :where(.discord-inspector__input:not(input, select, textarea)),
@@ -4472,7 +4540,7 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a):where(.memory-inspector__textarea),
 :is(button, a):where(.memory-ref11__search-input),
 :is(button, a):where(.skills-ref12__search-input),
-:is(button, a):where(.agent-map-msg-input),
+:is(button, a):where(.subagent-inspector__msg-input),
 :is(button, a):where(.agent-msg-box__input),
 :is(button, a):where(.code-workbench__url-input),
 :is(button, a):where(.discord-inspector__input),
@@ -4508,7 +4576,7 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :is(button, a, input, select, textarea):where(.memory-inspector__textarea),
 :is(button, a, input, select, textarea):where(.memory-ref11__search-input),
 :is(button, a, input, select, textarea):where(.skills-ref12__search-input),
-:is(button, a, input, select, textarea):where(.agent-map-msg-input),
+:is(button, a, input, select, textarea):where(.subagent-inspector__msg-input),
 :is(button, a, input, select, textarea):where(.agent-msg-box__input),
 :is(button, a, input, select, textarea):where(.code-workbench__url-input),
 :is(button, a, input, select, textarea):where(.discord-inspector__input),
@@ -4544,7 +4612,7 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .memory-inspector__textarea:hover:not(:disabled)),
 :where(html[data-custom-theme] .memory-ref11__search-input:hover:not(:disabled)),
 :where(html[data-custom-theme] .skills-ref12__search-input:hover:not(:disabled)),
-:where(html[data-custom-theme] .agent-map-msg-input:hover:not(:disabled)),
+:where(html[data-custom-theme] .subagent-inspector__msg-input:hover:not(:disabled)),
 :where(html[data-custom-theme] .agent-msg-box__input:hover:not(:disabled)),
 :where(html[data-custom-theme] .code-workbench__url-input:hover:not(:disabled)),
 :where(html[data-custom-theme] .discord-inspector__input:hover:not(:disabled)),
@@ -4583,7 +4651,7 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .memory-inspector__textarea:focus-within:not(:disabled)),
 :where(html[data-custom-theme] .memory-ref11__search-input:focus-within:not(:disabled)),
 :where(html[data-custom-theme] .skills-ref12__search-input:focus-within:not(:disabled)),
-:where(html[data-custom-theme] .agent-map-msg-input:focus-within:not(:disabled)),
+:where(html[data-custom-theme] .subagent-inspector__msg-input:focus-within:not(:disabled)),
 :where(html[data-custom-theme] .agent-msg-box__input:focus-within:not(:disabled)),
 :where(html[data-custom-theme] .code-workbench__url-input:focus-within:not(:disabled)),
 :where(html[data-custom-theme] .discord-inspector__input:focus-within:not(:disabled)),
@@ -4622,7 +4690,7 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
 :where(html[data-custom-theme] .memory-inspector__textarea:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .memory-ref11__search-input:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .skills-ref12__search-input:is(:disabled, [aria-disabled="true"])),
-:where(html[data-custom-theme] .agent-map-msg-input:is(:disabled, [aria-disabled="true"])),
+:where(html[data-custom-theme] .subagent-inspector__msg-input:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .agent-msg-box__input:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .code-workbench__url-input:is(:disabled, [aria-disabled="true"])),
 :where(html[data-custom-theme] .discord-inspector__input:is(:disabled, [aria-disabled="true"])),

@@ -118,6 +118,18 @@ class RestoredHistory:
         return " ".join(parts)
 
 
+def _replace_with_retry(source: Path | str, target: Path, *, attempts: int = 8) -> None:
+    """``os.replace`` that outlives a reader (or an antivirus scan) holding the target open on Windows for a moment."""
+    for attempt in range(attempts):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+
+
 def _redact_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     sanitized: list[dict[str, Any]] = []
     for item in messages:
@@ -129,6 +141,41 @@ def _redact_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     return sanitized
 
 
+def _is_tool_traffic(message: Mapping[str, Any]) -> bool:
+    if message.get("role") == "tool" or message.get("tool_calls"):
+        return True
+    content = message.get("content")
+    if isinstance(content, str):
+        return content.startswith(("[tool_calls:", "[tool_result "))
+    if isinstance(content, list) and content:
+        return all(isinstance(b, Mapping) and b.get("type") in {"tool_use", "tool_result"} for b in content)
+    return False
+
+
+def _drop_oldest_tool_traffic(messages: list[dict[str, Any]], *, limit: int, max_bytes: int) -> list[dict[str, Any]]:
+    """Make room by dropping the oldest tool calls and results; what was asked and answered stays.
+
+    A subagent stopped in the middle of a long round used to come back with only the tail of its tool output, without
+    the task it was given. A call and its results leave together, so no result is ever left without its call.
+    """
+    sizes = [len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1 for item in messages]
+    total, count = sum(sizes), len(messages)
+    drop: set[int] = set()
+    index = 0
+    while index < len(messages) and (count > limit or total > max_bytes):
+        if not _is_tool_traffic(messages[index]):
+            index += 1
+            continue
+        end = index + 1
+        while end < len(messages) and _is_tool_traffic(messages[end]) and messages[end].get("role") != "assistant":
+            end += 1
+        drop.update(range(index, end))
+        total -= sum(sizes[index:end])
+        count -= end - index
+        index = end
+    return [item for position, item in enumerate(messages) if position not in drop]
+
+
 def _trim_messages_to_limit(
     messages: list[dict[str, Any]],
     *,
@@ -136,8 +183,6 @@ def _trim_messages_to_limit(
     max_bytes: int,
     metadata: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    trimmed = list(messages[-max(1, int(max_messages)) :]) if messages else []
-
     def _encoded_size(items: list[dict[str, Any]]) -> int:
         payload = {
             "version": HISTORY_SCHEMA_VERSION,
@@ -146,8 +191,12 @@ def _trim_messages_to_limit(
         }
         return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
+    limit = max(1, int(max_messages))
+    trimmed = _drop_oldest_tool_traffic(list(messages), limit=limit, max_bytes=max_bytes - _encoded_size([]))
+    if len(trimmed) > limit:
+        trimmed = [trimmed[0], *trimmed[-(limit - 1) :]] if limit > 1 else trimmed[-1:]
     while len(trimmed) > 1 and _encoded_size(trimmed) > max_bytes:
-        trimmed.pop(0)
+        trimmed.pop(1 if len(trimmed) > 2 else 0)
 
     if len(trimmed) == 1 and _encoded_size(trimmed) > max_bytes:
         single = dict(trimmed[0])
@@ -230,7 +279,7 @@ class AgentRunRecorder:
                     pass
             finally:
                 os.close(fd)
-            os.replace(tmp_path, contained)
+            _replace_with_retry(tmp_path, contained)
             tmp_path = None
         finally:
             if tmp_path is not None:
