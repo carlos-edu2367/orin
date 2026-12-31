@@ -652,7 +652,7 @@ def test_wire_tool_server_and_build_command_isolation(tmp_path: Path) -> None:
     assert AntigravityCliAdapter.capabilities.max_tool_call_seconds == 180
     # agy cuts a longer stdin user message at the end, so a turn's history must fit in it.
     assert AntigravityCliAdapter.capabilities.max_user_message_bytes == 190_791
-    wiring_with_timeout = wire_antigravity_tool_server(
+    wire_antigravity_tool_server(
         handle,
         workdir,
         server_name="orin",
@@ -1407,5 +1407,8 @@ def test_antigravity_media_note_is_inserted_before_system_history_even_when_quot
     assert deduped[:dedup_history_pos].count(media_note) == 1
 
 
-
-
+def test_orin_holds_agy_auto_update_unless_the_person_says_otherwise() -> None:
+    assert build_isolated_antigravity_env({"PATH": "x"})["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+    assert build_isolated_antigravity_env({}, sandbox_home="/home/orin")["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+    kept = build_isolated_antigravity_env({"PATH": "x", "AGY_CLI_DISABLE_AUTO_UPDATE": "false"})
+    assert kept["AGY_CLI_DISABLE_AUTO_UPDATE"] == "false"

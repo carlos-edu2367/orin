@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 import io
+from collections.abc import Mapping, Sequence
 import json
 import os
 from pathlib import Path
@@ -2236,11 +2237,11 @@ def test_choose_remote_mcp_port_avoids_recent_collisions_and_excluded() -> None:
     """Verify choose_remote_mcp_port avoids collisions across bursts and respects excluded ports."""
     from agentos.cli_accounts.remote_ssh import choose_remote_mcp_port
 
-    excluded = {38_000, 40_000, 45_000}
+    excluded = {10_500, 11_000, 12_000}
     seen: list[int] = []
     for _ in range(128):
         p = choose_remote_mcp_port(exclude=excluded)
-        assert 38_000 <= p <= 58_000
+        assert 10_500 <= p <= 14_900
         assert p not in excluded
         seen.append(p)
     assert len(set(seen)) == len(seen)
@@ -2526,3 +2527,171 @@ def test_remote_ssh_runner_sigterm_escalates_to_sigkill_and_cleans_orphans(tmp_p
                     os.kill(pid_val, signal.SIGKILL)
                 except OSError:
                     pass
+
+
+def _extract_remote_forward_port(argv: Sequence[str]) -> int | None:
+    for idx, arg in enumerate(argv):
+        if arg == "-R" and idx + 1 < len(argv):
+            spec = argv[idx + 1]
+            parts = spec.split(":")
+            if len(parts) >= 2:
+                try:
+                    return int(parts[1])
+                except ValueError:
+                    return None
+    return None
+
+
+class _FakeCliProcess:
+    """Minimal Popen double with deterministic stdout/stderr streams for native_loop tests."""
+
+    def __init__(self, *, stdout_lines: Sequence[str] = (), stderr_text: str = "", returncode: int = 0) -> None:
+        import io
+
+        self.stdin = io.StringIO()
+        self.stdout = io.StringIO("".join(stdout_lines))
+        self.stderr = io.StringIO(stderr_text)
+        self._returncode = returncode
+        self.pid = 42424
+
+    def poll(self) -> int:
+        return self._returncode
+
+    def wait(self, timeout: float | None = None) -> int:  # noqa: ARG002
+        return self._returncode
+
+    def terminate(self) -> None:
+        return None
+
+    def kill(self) -> None:
+        return None
+
+
+class _RecordingSink:
+    def __init__(self) -> None:
+        self.inits: list[Any] = []
+        self.texts: list[str] = []
+
+    def on_init(self, init: Any) -> None:
+        self.inits.append(init)
+
+    def on_text(self, text: str) -> None:
+        self.texts.append(text)
+
+    def on_thinking(self, text: str) -> None:
+        return None
+
+    def on_tool_use_started(self, tool_use_id: str, tool_name: str, message_id: str | None = None) -> None:
+        return None
+
+    def on_tool_input_progress(self, tool_use_id: str, tool_name: str, byte_count: int) -> None:
+        return None
+
+    def on_tool_use_complete(
+        self, tool_use_id: str, tool_name: str, tool_input: Mapping[str, Any], message_id: str | None = None
+    ) -> None:
+        return None
+
+    def on_assistant_usage(self, message_id: str, usage: Any) -> None:
+        return None
+
+    def on_rate_limit(self, state: Any) -> None:
+        return None
+
+
+def test_taken_ssh_tunnel_port_is_a_retryable_network_error_and_never_opens_the_breaker(
+    tmp_path: Path,
+) -> None:
+    """The turn starts over with another port (the runtime retries a transport error); the CLI breaker stays closed."""
+    from agentos.cli_accounts.remote_ssh import SshRouteProbeResult
+    from agentos.providers.claude_cli.errors import NativeLoopUnavailable, ProviderTransportError
+    from agentos.providers.claude_cli.provider import _is_circuit_open, clear_circuit_breaker
+
+    clear_circuit_breaker()
+    try:
+        engine = _make_engine()
+        svc = CliAccountService(
+            engine,
+            cipher=_make_cipher(),
+            ssh_probe_fn=lambda routes: SshRouteProbeResult(ok=True, route=routes[0], latency_ms=5),
+            local_login_check_fn=lambda: False,
+        )
+        acc_remote = svc.create_account(
+            user_id="u-pf-nobackup",
+            provider="google-antigravity",
+            label="Única VPS",
+            account_kind="ssh_remote",
+            config={"ssh_host": "vps-only.internal"},
+            email="only@example.com",
+        )
+        svc.update_routing(
+            user_id="u-pf-nobackup",
+            provider="google-antigravity",
+            scope="global",
+            mode="auto",
+            fallback_to_local=False,
+        )
+
+        class _StubAdapter(AntigravityCliAdapter):
+            def resolve_binary(self, env=None):
+                return ("/usr/local/bin/agy", (1, 6, 0))
+
+        ports: list[int | None] = []
+
+        def fake_popen(argv, **_kwargs):
+            port = _extract_remote_forward_port(argv)
+            ports.append(port)
+            return _FakeCliProcess(
+                stdout_lines=(),
+                stderr_text=f"Error: remote port forwarding failed for listen port {port}\n",
+                returncode=255,
+            )
+
+        now_val = 7000.0
+        provider = ClaudeCliProvider(
+            binary="/usr/local/bin/agy",
+            model="gemini-4-neon-xhigh",
+            adapter=_StubAdapter(),
+            clock=lambda: now_val,
+            popen_factory=fake_popen,
+            cli_account_service=svc,
+            account_user_id="u-pf-nobackup",
+            account_provider_id="google-antigravity",
+        )
+        req = NativeTurnRequest(
+            system_prompt="test",
+            prior_history="",
+            user_content=[{"type": "text", "text": "ping"}],
+            executor=SimpleNamespace(
+                list_tools=lambda: [],
+                is_known_tool=lambda _n: False,
+                call_tool=lambda _r: None,
+            ),
+            model="gemini-4-neon-xhigh",
+            effort="xhigh",
+            max_turns=2,
+            cwd=tmp_path,
+            conversation_id="conv-pf-nobackup",
+            user_id="u-pf-nobackup",
+            workspace_root=tmp_path,
+            deadline_monotonic=now_val + 60.0,
+            cancel_check=lambda: False,
+        )
+        for _ in range(2):
+            handle = provider.start_native_turn(req)
+            try:
+                with pytest.raises(ProviderTransportError) as exc_info:
+                    handle.run_until_result(_RecordingSink())
+            finally:
+                handle.close()
+
+        assert not isinstance(exc_info.value, NativeLoopUnavailable)
+        assert exc_info.value.end_reason == "remote_port_forwarding_failed"
+        assert exc_info.value.status_code == 503
+        assert len(set(ports)) == 2
+        assert all(port is not None and 10_500 <= port <= 14_900 for port in ports)
+        assert _is_circuit_open("ssh-remote:agy", now=now_val, scope_key=f"account:{acc_remote.id}") is False
+        assert _is_circuit_open("ssh-remote:agy", now=now_val) is False
+        assert _is_circuit_open("/usr/local/bin/agy", now=now_val) is False
+    finally:
+        clear_circuit_breaker()

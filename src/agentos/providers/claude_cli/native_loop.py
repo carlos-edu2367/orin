@@ -10,7 +10,6 @@ import re
 import subprocess
 import sys
 import threading
-import time
 from typing import Any, Callable, Mapping, Protocol, Sequence
 from uuid import uuid4
 
@@ -18,12 +17,10 @@ from agentos.installation.paths import orin_paths
 from agentos.providers.claude_cli.command import (
     IDLE_TIMEOUT_SECONDS as _DEFAULT_IDLE_TIMEOUT_SECONDS,
     VALIDATED_CLI_RANGE,
-    build_claude_command,
     build_isolated_claude_env,
     claude_cli_version,
     create_process_cwd,
     ensure_isolated_cwd,
-    is_version_validated,
     merge_with_system_env,
     remove_process_cwd,
     user_event_line,
@@ -40,7 +37,6 @@ from agentos.providers.claude_cli.errors import (
     NativeLoopUnavailable,
     ProviderTransportError,
     RateLimitState,
-    classify_result_error,
     error_info_to_transport_error,
 )
 from agentos.providers.claude_cli.stream import (
@@ -49,7 +45,6 @@ from agentos.providers.claude_cli.stream import (
     CliInit,
     CliResult,
     CliUsage,
-    StreamJsonParser,
 )
 from agentos.providers.cli_adapter import (
     CliAgentAdapter,
@@ -1720,6 +1715,19 @@ class NativeTurnHandle:
                     error_kind=CliErrorKind.AUTH,
                 )
         if not self._had_visible_output and self._parser.init is None:
+            from agentos.cli_accounts.remote_ssh import is_remote_port_forwarding_failed
+
+            if is_remote_port_forwarding_failed(stderr_tail):
+                # The tunnel port was taken on the remote host. The turn starts over with another port, like any network
+                # failure, and the CLI's circuit breaker stays closed: nothing is wrong with the CLI.
+                raise ProviderTransportError(
+                    f"SSH remote port forwarding failed (code={self._exit_code}): {stderr_tail}",
+                    status_code=503,
+                    exhausted=False,
+                    end_reason="remote_port_forwarding_failed",
+                    output_tail=tail,
+                    exit_code=self._exit_code,
+                )
             raise NativeLoopUnavailable(
                 f"Claude CLI exited before initialization (code={self._exit_code}): {stderr_tail}",
                 status_code=503,
