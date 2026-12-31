@@ -816,14 +816,42 @@ function reconcileSnapshotEvents(
   }
 
   const existingIds = new Set(mergedEvents.map((item) => item.eventId))
+  const missing: ConversationActivityEvent[] = []
   for (const item of snapshotEvents) {
     if (!existingIds.has(item.eventId) && !usedSnapshotIds.has(item.eventId)) {
-      mergedEvents.push(item)
+      missing.push(item)
       existingIds.add(item.eventId)
     }
   }
 
-  return mergedEvents
+  return insertByCursor(mergedEvents, missing)
+}
+
+/**
+ * Puts each snapshot event the screen did not have where it happened. The local list can lack the START of a turn
+ * (the tab cache keeps only the newest events): appending would show those first steps below the final answer.
+ * An event whose cursor cannot be ordered keeps the old place, after everything else.
+ */
+function insertByCursor(
+  existing: ConversationActivityEvent[],
+  missing: ConversationActivityEvent[],
+): ConversationActivityEvent[] {
+  if (missing.length === 0) return existing
+  const existingOrder = existing.map((item) => cursorIndex(item.cursor ?? ''))
+  const result: ConversationActivityEvent[] = []
+  let next = 0
+  for (const item of missing) {
+    const order = cursorIndex(item.cursor ?? '')
+    while (next < existing.length) {
+      const current = existingOrder[next] ?? null
+      if (order !== null && current !== null && current > order) break
+      result.push(existing[next]!)
+      next += 1
+    }
+    result.push(item)
+  }
+  for (; next < existing.length; next += 1) result.push(existing[next]!)
+  return result
 }
 
 const STRUCTURAL_RESUME_SUMMARY_PREFIX = 'Conexão com o modelo caiu; retomando'
