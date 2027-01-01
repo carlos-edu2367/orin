@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,7 @@ from sqlalchemy.engine import Engine
 
 from agentos.bootstrap.production import ProductionSettings
 from agentos.conversations.chat import PostgresChatStore
+from agentos.conversations.sequence import is_sqlite_lock_error
 from agentos.memory.instruction_lint import (
     INSTRUCTION_LINT_INTERVAL,
     InstructionLinter,
@@ -42,6 +44,7 @@ PULSE_TASK_WAKEUP_CHECK_INTERVAL_SECONDS = 3.0
 PULSE_NOTIFICATION_FLUSH_INTERVAL_SECONDS = 15.0
 PULSE_EVENT_PRUNE_INTERVAL_SECONDS = 6 * 3600.0
 OPTIMIZE_INITIAL_DELAY_SECONDS = 120.0
+PRUNE_INITIAL_DELAY_SECONDS = 180.0
 QUOTA_SNAPSHOT_RETENTION_DAYS = 14
 DEFAULT_TOMBSTONE_RETENTION_DAYS = 90
 
@@ -71,29 +74,51 @@ def _maybe_prune_activity_events(
 ) -> float:
     if now_mono < next_prune_mono:
         return next_prune_mono
-    deleted = chat_store.prune_transient_activity_events(
-        batch_size=batch_size,
-        max_batches=max_batches,
-    )
+    logger = logging.getLogger("agentos.workers.scheduler")
+    locked = False
+    try:
+        deleted = chat_store.prune_transient_activity_events(
+            batch_size=batch_size,
+            max_batches=max_batches,
+        )
+    except Exception as exc:
+        deleted = 0
+        if is_sqlite_lock_error(exc):
+            locked = True
+            logger.warning("activity event prune skipped due to transient SQLite lock: %s", exc)
+        else:
+            logger.exception("activity event prune failed")
     if quota_store is not None:
         try:
             quota_store.prune(datetime.now(UTC) - timedelta(days=QUOTA_SNAPSHOT_RETENTION_DAYS))
-        except Exception:
-            logging.getLogger("agentos.workers.scheduler").exception("quota snapshot prune failed")
+        except Exception as exc:
+            if is_sqlite_lock_error(exc):
+                locked = True
+                logger.warning("quota snapshot prune skipped due to transient SQLite lock: %s", exc)
+            else:
+                logger.exception("quota snapshot prune failed")
     if memory_lifecycle is not None:
         try:
             retention_days = _resolve_tombstone_retention_days(tombstone_retention_days)
             memory_lifecycle.purge_tombstones(datetime.now(UTC) - timedelta(days=retention_days))
-        except Exception:
-            logging.getLogger("agentos.workers.scheduler").exception("memory tombstone purge failed")
+        except Exception as exc:
+            if is_sqlite_lock_error(exc):
+                locked = True
+                logger.warning("memory tombstone purge skipped due to transient SQLite lock: %s", exc)
+            else:
+                logger.exception("memory tombstone purge failed")
     if promotion_gate is not None:
         try:
             promotion_gate.expire_proposals(datetime.now(UTC) - timedelta(days=PROPOSAL_EXPIRATION_DAYS))
-        except Exception:
-            logging.getLogger("agentos.workers.scheduler").exception("memory proposal expiration failed")
+        except Exception as exc:
+            if is_sqlite_lock_error(exc):
+                locked = True
+                logger.warning("memory proposal expiration skipped due to transient SQLite lock: %s", exc)
+            else:
+                logger.exception("memory proposal expiration failed")
     interval = (
         ACTIVITY_PRUNE_BACKLOG_INTERVAL_SECONDS
-        if deleted >= batch_size * max_batches
+        if locked or deleted >= batch_size * max_batches
         else ACTIVITY_PRUNE_IDLE_INTERVAL_SECONDS
     )
     return now_mono + interval
@@ -108,10 +133,14 @@ def _maybe_prune_pipeline_runs(
     """Delete finished pipeline runs older than the retention window, at most once per interval."""
     if now_mono < next_prune_mono:
         return next_prune_mono
+    logger = logging.getLogger("agentos.workers.scheduler")
     try:
         pipeline_store.prune(datetime.now(UTC) - timedelta(days=PIPELINE_RETENTION_DAYS))
-    except Exception:
-        logging.getLogger("agentos.workers.scheduler").exception("pipeline run prune failed")
+    except Exception as exc:
+        if is_sqlite_lock_error(exc):
+            logger.warning("pipeline run prune skipped due to transient SQLite lock: %s", exc)
+            return now_mono + ACTIVITY_PRUNE_BACKLOG_INTERVAL_SECONDS
+        logger.exception("pipeline run prune failed")
     return now_mono + PIPELINE_PRUNE_INTERVAL_SECONDS
 
 
@@ -265,6 +294,7 @@ def _maybe_optimize_database(
     now_mono: float,
     interval_seconds: float = OPTIMIZE_INTERVAL_SECONDS,
     pulse_state: dict[str, object] | None = None,
+    prune_state: dict[str, object] | None = None,
 ) -> bool:
     """Non-blocking ``PRAGMA optimize`` scheduled outside the Pulse cycle critical path."""
     in_flight = state.get("future")
@@ -279,13 +309,97 @@ def _maybe_optimize_database(
 
     if now_mono < float(state.get("next_run_mono") or 0.0):
         return False
-    # Never contend on SQLite write lock while a Pulse cycle is actively running.
+    # Never contend on SQLite write lock while a Pulse cycle or periodic prune is actively running.
     if pulse_state is not None:
         pulse_future = pulse_state.get("future")
         if isinstance(pulse_future, Future) and not pulse_future.done():
             return False
+    if prune_state is not None:
+        prune_future = prune_state.get("future")
+        if isinstance(prune_future, Future) and not prune_future.done():
+            return False
     state["future"] = executor.submit(optimize_database, engine)
     state["next_run_mono"] = now_mono + max(60.0, float(interval_seconds))
+    return True
+
+
+def _maybe_schedule_periodic_prunes(
+    engine: Engine,
+    chat_store: PostgresChatStore,
+    pipeline_store: PipelineStore,
+    executor: ThreadPoolExecutor,
+    state: dict[str, object],
+    *,
+    now_mono: float,
+    pulse_state: dict[str, object] | None = None,
+    optimize_state: dict[str, object] | None = None,
+    quota_store: QuotaSnapshotStore | None = None,
+    memory_lifecycle: MemoryLifecycle | None = None,
+    promotion_gate: MemoryPromotionGate | None = None,
+    notification_router: object | None = None,
+) -> bool:
+    """Run periodic database prunes on ``maintenance_executor`` so the scheduler heartbeat never blocks."""
+    logger = logging.getLogger("agentos.workers.scheduler")
+    in_flight = state.get("future")
+    if isinstance(in_flight, Future):
+        if not in_flight.done():
+            return False
+        try:
+            next_activity, next_pipeline, next_pulse = in_flight.result()
+            state["next_activity_prune_mono"] = float(next_activity)
+            state["next_pipeline_prune_mono"] = float(next_pipeline)
+            state["next_pulse_prune_mono"] = float(next_pulse)
+        except Exception as exc:
+            if is_sqlite_lock_error(exc):
+                logger.warning("background database prune skipped due to transient SQLite lock: %s", exc)
+            else:
+                logger.exception("background database prune failed")
+            retry_at = now_mono + ACTIVITY_PRUNE_BACKLOG_INTERVAL_SECONDS
+            for key in ("next_activity_prune_mono", "next_pipeline_prune_mono", "next_pulse_prune_mono"):
+                if float(state.get(key) or 0.0) <= now_mono:
+                    state[key] = retry_at
+        finally:
+            state["future"] = None
+
+    activity_due = float(state.get("next_activity_prune_mono") or 0.0)
+    pipeline_due = float(state.get("next_pipeline_prune_mono") or 0.0)
+    pulse_due = float(state.get("next_pulse_prune_mono") or 0.0)
+    if now_mono < activity_due and now_mono < pipeline_due and now_mono < pulse_due:
+        return False
+
+    # Never contend on SQLite write lock while a Pulse cycle or PRAGMA optimize is actively running.
+    if pulse_state is not None:
+        pulse_future = pulse_state.get("future")
+        if isinstance(pulse_future, Future) and not pulse_future.done():
+            return False
+    if optimize_state is not None:
+        optimize_future = optimize_state.get("future")
+        if isinstance(optimize_future, Future) and not optimize_future.done():
+            return False
+
+    def _run_prunes() -> tuple[float, float, float]:
+        next_activity = _maybe_prune_activity_events(
+            chat_store,
+            now_mono=now_mono,
+            next_prune_mono=activity_due,
+            quota_store=quota_store,
+            memory_lifecycle=memory_lifecycle,
+            promotion_gate=promotion_gate,
+        )
+        next_pipeline = _maybe_prune_pipeline_runs(
+            pipeline_store,
+            now_mono=now_mono,
+            next_prune_mono=pipeline_due,
+        )
+        next_pulse = _maybe_prune_pulse_events(
+            engine,
+            now_mono=now_mono,
+            next_prune_mono=pulse_due,
+            notification_router=notification_router,
+        )
+        return next_activity, next_pipeline, next_pulse
+
+    state["future"] = executor.submit(_run_prunes)
     return True
 
 
@@ -371,6 +485,8 @@ def _maybe_prune_pulse_events(
     """Periodically prune aged/overflow rows from ``pulse_events`` and Wave 5 delivery/presence/binding tables."""
     if now_mono < next_prune_mono:
         return next_prune_mono
+    logger = logging.getLogger("agentos.workers.scheduler")
+    locked = False
     try:
         from agentos.pulse.store import PulseStore
 
@@ -379,16 +495,25 @@ def _maybe_prune_pulse_events(
             max_per_user=max_per_user,
             now=datetime.now(UTC),
         )
-    except Exception:
-        logging.getLogger("agentos.workers.scheduler").exception("pulse events prune failed")
+    except Exception as exc:
+        if is_sqlite_lock_error(exc):
+            locked = True
+            logger.warning("pulse events prune skipped due to transient SQLite lock: %s", exc)
+        else:
+            logger.exception("pulse events prune failed")
     if notification_router is not None:
         prune_fn = getattr(notification_router, "prune_stale_data", None)
         if callable(prune_fn):
             try:
                 prune_fn(now=datetime.now(UTC))
-            except Exception:
-                logging.getLogger("agentos.workers.scheduler").exception("notification stale data prune failed")
-    return now_mono + PULSE_EVENT_PRUNE_INTERVAL_SECONDS
+            except Exception as exc:
+                if is_sqlite_lock_error(exc):
+                    locked = True
+                    logger.warning("notification stale data prune skipped due to transient SQLite lock: %s", exc)
+                else:
+                    logger.exception("notification stale data prune failed")
+    interval = ACTIVITY_PRUNE_BACKLOG_INTERVAL_SECONDS if locked else PULSE_EVENT_PRUNE_INTERVAL_SECONDS
+    return now_mono + interval
 
 
 def _discover_lint_targets(engine: Engine) -> list[tuple[str, Path, str | None]]:
@@ -504,7 +629,6 @@ def run_scheduler_loop(
 ) -> None:
     """Run the scheduled-chat and periodic maintenance loop until ``stop_event`` is set."""
     import threading
-    import time
 
     event = stop_event if isinstance(stop_event, threading.Event) else threading.Event()
     if configure_logging:
@@ -534,8 +658,10 @@ def run_scheduler_loop(
     memory_lifecycle = MemoryLifecycle(engine)
     promotion_gate = MemoryPromotionGate(engine)
     pipeline_store = PipelineStore(engine)
-    next_pipeline_prune_mono = 0.0
-    next_pulse_prune_mono = 0.0
+    initial_prune_mono = time.monotonic() + PRUNE_INITIAL_DELAY_SECONDS
+    next_prune_mono = initial_prune_mono
+    next_pipeline_prune_mono = initial_prune_mono
+    next_pulse_prune_mono = initial_prune_mono
     pulse_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
     notif_flush_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
     discord_mirror_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
@@ -543,12 +669,17 @@ def run_scheduler_loop(
         "future": None,
         "next_run_mono": time.monotonic() + OPTIMIZE_INITIAL_DELAY_SECONDS,
     }
+    prune_state: dict[str, object] = {
+        "future": None,
+        "next_activity_prune_mono": next_prune_mono,
+        "next_pipeline_prune_mono": next_pipeline_prune_mono,
+        "next_pulse_prune_mono": next_pulse_prune_mono,
+    }
     _resolve_pulse_runtime_security(pulse_state)
     pulse_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="orin-pulse-cycle")
     discord_mirror_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="orin-discord-mirror")
-    maintenance_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="orin-db-optimize")
+    maintenance_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="orin-db-maintenance")
     lint_state = InstructionLintState()
-    next_prune_mono = 0.0
     last_heartbeat_mono: float | None = None
     # P1-2: Run autonomous reconciliation once at scheduler startup for crash recovery.
     _reconcile_pending_pulse_action_dispatches(
@@ -590,24 +721,20 @@ def run_scheduler_loop(
                     optimize_state,
                     now_mono=time.monotonic(),
                     pulse_state=pulse_state,
+                    prune_state=prune_state,
                 )
-                next_prune_mono = _maybe_prune_activity_events(
+                _maybe_schedule_periodic_prunes(
+                    engine,
                     chat_store,
+                    pipeline_store,
+                    maintenance_executor,
+                    prune_state,
                     now_mono=time.monotonic(),
-                    next_prune_mono=next_prune_mono,
+                    pulse_state=pulse_state,
+                    optimize_state=optimize_state,
                     quota_store=quota_store,
                     memory_lifecycle=memory_lifecycle,
                     promotion_gate=promotion_gate,
-                )
-                next_pipeline_prune_mono = _maybe_prune_pipeline_runs(
-                    pipeline_store,
-                    now_mono=time.monotonic(),
-                    next_prune_mono=next_pipeline_prune_mono,
-                )
-                next_pulse_prune_mono = _maybe_prune_pulse_events(
-                    engine,
-                    now_mono=time.monotonic(),
-                    next_prune_mono=next_pulse_prune_mono,
                     notification_router=notification_router,
                 )
                 _maybe_run_instruction_lint(engine, state=lint_state)
